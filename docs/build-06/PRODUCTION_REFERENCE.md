@@ -620,6 +620,26 @@ or start containers. Add live enrollment, Windows acquisition, independent
 HIS receipt and recovery evidence during site acceptance.
 
 
+### Match the Windows and cloud release evidence
+
+After the [Windows preflight and installer rehearsal](../../README.md#windows-pilot-handoff)
+and the live cloud image check, compare the reports with the reviewed OCI
+inventory. Select the final installed Windows version. If the run includes
+an upgrade, the check matches the upgraded candidate.
+
+```bash
+python3 -B ops/production/check-pilot-release-evidence.py --version 0.2.1 \
+  --image-inventory /protected/device-connect-candidate/pilot-image-inventory.json \
+  --running-evidence /protected/pilot-running-images.json \
+  --windows-preflight /protected/windows-pilot-preflight.json \
+  --windows-installer /protected/windows-installer-evidence.json
+```
+
+A passing report establishes consistency across the supplied files for the
+selected cloud project and Windows candidate. Keep the source evidence in
+the approved store and collect the separate instrument, HIS, load and
+recovery records for pilot acceptance.
+
 ### Measure one site load rehearsal
 
 Use one approved V2 assignment generation, one HIS route and a controlled
