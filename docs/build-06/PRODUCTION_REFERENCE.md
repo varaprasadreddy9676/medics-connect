@@ -25,6 +25,14 @@ mapping. This layout provisions no cloud infrastructure.
 | Separate local parser runtime | Approved Unix socket to the worker. Run the parser with no network, a read-only package and limits on processes, memory and CPU. |
 | Database/secret management | Private operator management segment and independently scoped maintenance identity |
 
+Run `python3 -B ops/production/test-verify-plan.py` to render the base and
+worker profiles with dummy values and check the static guard. This command
+requires Compose v2, uses an intentionally unavailable Docker socket, and
+starts no services. The `deployment-plan` CI selection runs the same checks.
+The parser runtime directory belongs under `/run` or `/var/run` and must be
+separate from the secret root. Host permissions and actual network reachability
+require separate site verification.
+
 The host runs Docker Engine with Compose v2 and normal host UID mapping.
 Restrict host administration and Docker socket access to the site's deployment
 operators. The site provides distinct external ingress, control and optional

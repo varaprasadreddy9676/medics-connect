@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, reference, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, reference, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -493,6 +493,16 @@ jobs:
           if test -f .dev/compose.env; then
             ./ops/compose.sh down --volumes --remove-orphans
           fi
+  deployment-plan:
+    name: Private deployment profile and negative guard checks
+    if: inputs.selection == 'deployment-plan' || startsWith(github.ref, 'refs/tags/build-06-checkpoint-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -B ops/production/test-verify-plan.py
   dependency-audit:
     name: Locked source dependency audit and CycloneDX SBOMs
     if: inputs.selection == 'dependency-audit' || startsWith(github.ref, 'refs/tags/build-06-checkpoint-')

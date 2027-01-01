@@ -1,0 +1,126 @@
+"""Render and exercise the checked-in production Compose guard without a Docker daemon."""
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent
+DUMMY_DIGEST = "b" * 64
+
+
+def resolved_plan(compose, environment, env_file, worker):
+    args = [*compose, "--env-file", str(env_file), "-f", str(HERE / "compose.yaml")]
+    if worker:
+        args += ["-f", str(HERE / "compose.worker.yaml")]
+    result = subprocess.run([*args, "config", "--format", "json"], env=environment,
+                            check=True, capture_output=True, text=True, timeout=20)
+    return json.loads(result.stdout)
+
+
+def verify(plan):
+    return subprocess.run([sys.executable, str(HERE / "verify-plan.py")], input=json.dumps(plan),
+                          text=True, capture_output=True, timeout=10)
+
+
+def reject(label, source, keys, replacement, expected):
+    plan = copy.deepcopy(source)
+    node = plan
+    for key in keys[:-1]:
+        node = node[key]
+    node[keys[-1]] = replacement
+    result = verify(plan)
+    if result.returncode != 1 or expected not in result.stderr or result.stdout:
+        raise AssertionError(f"Plan guard did not reject the {label} fixture as expected.")
+    print(f"PASS rejected {label}")
+
+
+def main():
+    standalone = os.environ.get("DC_PROD_TEST_COMPOSE_BIN")
+    compose = [str(Path(standalone).resolve())] if standalone else ["docker", "compose"]
+
+    with tempfile.TemporaryDirectory(prefix="dc-production-static-") as scratch:
+        root = Path(scratch)
+        env_file = root / "site.env"
+        seed = (HERE / "site.env.example").read_text()
+        for component in ("ingress", "control", "worker"):
+            key = f"DC_PROD_{component.upper()}_IMAGE="
+            seed = seed.replace(key + "\n", f"{key}example.invalid/device-connect/{component}@sha256:{DUMMY_DIGEST}\n")
+        for suffix, index in (("TENANT", 1), ("FACILITY", 2), ("ACTOR", 3)):
+            key = f"DC_PROD_WORKER_{suffix}="
+            seed = seed.replace(key + "\n", f"{key}12000000-0000-4000-8000-00000000000{index}\n")
+        env_file.write_text(seed)
+        # A fresh home protects against local Docker contexts, and this socket does not exist.
+        environment = {"PATH": os.defpath + os.pathsep + os.environ.get("PATH", ""),
+                       "HOME": scratch, "DOCKER_HOST": f"unix://{root / 'no-engine.sock'}"}
+        base = resolved_plan(compose, environment, env_file, worker=False)
+        worker = resolved_plan(compose, environment, env_file, worker=True)
+    for label, model in (("ingress/control", base), ("ingress/control and scoped worker", worker)):
+        result = verify(model)
+        if result.returncode or not result.stdout.startswith("PASS"):
+            raise AssertionError(f"Checked-in {label} profile did not pass. {result.stderr}")
+        print(f"PASS rendered {label}")
+
+    ingress = ("services", "ingress")
+    control = ("services", "control")
+    runner = ("services", "worker")
+    negative = [
+        ("mutable image", base, ingress + ("image",), "example.invalid/ingress:latest", "immutable digest"),
+        ("public listener", base, ingress + ("ports", 0, "host_ip"), "0.0.0.0", "loopback HTTPS port"),
+        ("extra listener", base, control + ("ports",), base["services"]["control"]["ports"] * 2, "loopback HTTPS port"),
+        ("writable host mount", base, ingress + ("volumes",), [
+            {"type": "bind", "source": "/srv/fixture", "target": "/app", "read_only": False}], "must not mount"),
+        ("shared network name", base, ("networks", "control_private", "name"), base["networks"]["ingress_private"]["name"],
+         "network names must be distinct"),
+        ("privileged service", base, ingress + ("privileged",), True, "runtime privileges"),
+        ("removed privilege restriction", base, ingress + ("security_opt",), [], "runtime privileges"),
+        ("extra capabilities", base, ingress + ("cap_add",), ["NET_ADMIN"], "runtime privileges"),
+        ("remote container logs", base, ingress + ("logging",), {"driver": "syslog"}, "runtime privileges"),
+        ("unapproved executable", base, ingress + ("entrypoint",), ["/bin/sh"], "runtime privileges"),
+        ("unbounded memory", base, ingress + ("mem_limit",), "0", "resource limits"),
+        ("unbounded worker processes", worker, runner + ("pids_limit",), -1, "resource limits"),
+        ("environment secret source", base, ("secrets", "ingress_tls"), {"environment": "SYNTHETIC_KEY"}, "secret files"),
+        ("wrong role's secret file", base, ("secrets", "control_pgpass", "file"),
+         base["secrets"]["ingress_pgpass"]["file"], "role-specific paths"),
+        ("shadowed secret mount", base, control + ("secrets", 0, "target"), "/app/DeviceConnect.Cloud.ControlApi.dll",
+         "unexpected secret mounts"),
+        ("credential-bearing OIDC URL", base, control + ("environment", "DC_OIDC_AUTHORITY"),
+         "https://fixture@oidc.example.invalid/realms/device-connect", "fixed HTTPS DNS issuer"),
+        ("HTTP OIDC URL", base, control + ("environment", "DC_OIDC_AUTHORITY"),
+         "http://oidc.example.invalid/realms/device-connect", "fixed HTTPS DNS issuer"),
+        ("OIDC backchannel override", base, control + ("environment", "DC_OIDC_BACKCHANNEL_HOST"),
+         "fixture.example.invalid", "environment differs"),
+        ("optional integration enabled", base, control + ("environment", "DC_ENABLE_STUDIO_SYNTHETIC"), "true",
+         "environment differs"),
+        ("writable parser socket mount", worker, runner + ("volumes", 0, "read_only"), False, "existing read-only bind"),
+        ("automatically created parser mount", worker, runner + ("volumes", 0, "bind"), {"create_host_path": True},
+         "existing read-only bind"),
+        ("Docker socket as parser source", worker, runner + ("volumes", 0, "source"), "/var/run/docker.sock",
+         "dedicated parser directory"),
+        ("host configuration directory as parser source", worker, runner + ("volumes", 0, "source"), "/etc/device-connect",
+         "dedicated parser directory"),
+        ("uncanonical worker scope", worker, runner + ("environment", "DC_WORKER_TENANT_ID"),
+         "00000000-0000-0000-0000-000000000000", "IDs must be canonical"),
+        ("worker parser definition outside scoped IPC", worker, runner + ("environment", "DC_WORKER_PARSERS_FILE"),
+         "/tmp/deployments.json", "environment differs"),
+    ]
+    key = "DC_INGRESS_DATABASE"
+    dsn = base["services"]["ingress"]["environment"][key]
+    for label, altered in (
+        ("database password in rendered model", dsn + ";Password=synthetic-fixture"),
+        ("repeated database parameter", dsn + ";SSL Mode=VerifyFull"),
+        ("database TLS downgrade", dsn.replace("VerifyFull", "Require")),
+        ("database parameter logging", dsn.replace("Log Parameters=false", "Log Parameters=true")),
+        ("database user substitution", dsn.replace("dc_ingress_login", "dc_control_login")),
+    ):
+        negative.append((label, base, ingress + ("environment", key), altered, "verified TLS"))
+    for case in negative:
+        reject(*case)
+    print(f"PASS private production Compose model and {len(negative)} negative static cases.")
+
+
+if __name__ == "__main__":
+    main()

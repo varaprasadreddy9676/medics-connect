@@ -6,26 +6,126 @@ from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 from uuid import UUID
 
+IMAGES = {
+    "ingress": "DeviceConnect.Cloud.Api",
+    "control": "DeviceConnect.Cloud.ControlApi",
+    "worker": "DeviceConnect.Cloud.Worker",
+}
+SECRET_FILES = {
+    "ingress_settings": "ingress/appsettings.Production.json",
+    "ingress_tls": "ingress/server.pfx",
+    "ingress_pgpass": "ingress/pgpass",
+    "control_settings": "control/appsettings.Production.json",
+    "control_tls": "control/server.pfx",
+    "control_pgpass": "control/pgpass",
+    "worker_pgpass": "worker/pgpass",
+    "gateway_ca": "trust/gateway-ca.pem",
+    "oidc_ca": "trust/oidc-ca.pem",
+    "postgres_ca": "trust/postgres-ca.pem",
+}
+SECRET_SOURCES = {
+    "ingress": {"ingress_settings", "ingress_tls", "ingress_pgpass", "gateway_ca", "postgres_ca"},
+    "control": {"control_settings", "control_tls", "control_pgpass", "oidc_ca", "postgres_ca"},
+    "worker": {"worker_pgpass", "postgres_ca"},
+}
+DATABASE_KEYS = {"ingress": "DC_INGRESS_DATABASE", "control": "DC_CONTROL_DATABASE", "worker": "DC_WORKER_POSTGRES"}
+SCOPED_IDS = {"DC_WORKER_TENANT_ID", "DC_WORKER_FACILITY_ID", "DC_WORKER_ACTOR_ID"}
+HTTPS_ENV = {
+    "DOTNET_EnableDiagnostics": "0",
+    "ASPNETCORE_ENVIRONMENT": "Production",
+    "Logging__LogLevel__Default": "Warning",
+    "Logging__LogLevel__Microsoft.AspNetCore": "Warning",
+    "Logging__LogLevel__Microsoft.IdentityModel": "Warning",
+    "Logging__LogLevel__Npgsql": "Warning",
+    **{f"DC_ENABLE_{feature}": "false" for feature in (
+        "ARTIFACT_V2", "ISSUANCE_V2", "OWNERSHIP_V2", "CAPTURE_V2", "STUDIO_SYNTHETIC")},
+}
+SERVICE_ENV = {
+    "ingress": {
+        **HTTPS_ENV, "DC_INGRESS_BIND_ADDRESS": "0.0.0.0", "DC_INGRESS_PORT": "8443",
+        "DC_CLIENT_CA": "/run/secrets/gateway_ca", "DC_SERVER_PFX": "/run/secrets/ingress_tls",
+    },
+    "control": {
+        **HTTPS_ENV, "DC_CONTROL_BIND_ADDRESS": "0.0.0.0", "DC_CONTROL_PORT": "8444",
+        "DC_CONTROL_PFX": "/run/secrets/control_tls", "DC_OIDC_CA": "/run/secrets/oidc_ca",
+    },
+    "worker": {"DOTNET_EnableDiagnostics": "0", "DC_WORKER_PARSERS_FILE": "/ipc/deployments.json"},
+}
+SERVICE_KEYS = {
+    "cap_drop", "cpus", "command", "entrypoint", "environment", "image", "init", "logging", "mem_limit",
+    "networks", "pids_limit", "ports", "read_only", "restart", "secrets", "security_opt", "stop_grace_period",
+    "tmpfs", "user", "working_dir", "volumes", "group_add",
+}
+
 
 def require(condition, message):
     if not condition:
         raise SystemExit("Invalid private deployment plan. " + message)
 
 
-def validate_database(environment, key, service):
-    fields = environment[key].split(";")
+def dns_name(host):
+    return host and re.fullmatch(
+        r"(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{0,62}", host
+    )
+
+
+def mounted_path(text):
+    path = PurePosixPath(text)
+    require(path.is_absolute() and path.anchor == "/" and path != PurePosixPath("/")
+            and str(path) == text and ".." not in path.parts and not any(c.isspace() for c in text),
+            "Mount paths must be normalized absolute directories or files.")
+    return path
+
+
+def validate_database(environment, name):
+    fields = environment[DATABASE_KEYS[name]].split(";")
     parameters = dict(field.split("=", 1) for field in fields)
-    require(len(parameters) == len(fields), f"{service} contains duplicate database parameters.")
-    require(set(parameters) == {
-        "Host", "Database", "Username", "Passfile", "SSL Mode", "Root Certificate", "Timeout",
-        "Command Timeout", "Maximum Pool Size", "Log Parameters", "Include Error Detail",
-    }, f"{service} has unexpected database settings.")
-    require(re.fullmatch(r"(?=.{1,253}$)[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9-]+", parameters["Host"])
-            and parameters["Database"] == "device_connect" and parameters["Username"] == f"dc_{service}_login"
-            and parameters["Passfile"] == f"/run/secrets/{service}_pgpass"
-            and parameters["SSL Mode"] == "VerifyFull" and parameters["Root Certificate"] == "/run/secrets/postgres_ca"
-            and parameters["Log Parameters"] == "false" and parameters["Include Error Detail"] == "false",
-            f"{service} must use its scoped database login and verified TLS without parameter logging.")
+    host = parameters.pop("Host", "")
+    pools = {"ingress": "40", "control": "24", "worker": "8"}
+    require(len(parameters) == len(fields) - 1 and dns_name(host) and parameters == {
+        "Database": "device_connect", "Username": f"dc_{name}_login", "Passfile": f"/run/secrets/{name}_pgpass",
+        "SSL Mode": "VerifyFull", "Root Certificate": "/run/secrets/postgres_ca",
+        "Timeout": "5", "Command Timeout": "20", "Maximum Pool Size": pools[name],
+        "Log Parameters": "false", "Include Error Detail": "false",
+    }, f"{name} must use its exact scoped database login, bounds and verified TLS without parameter logging.")
+
+
+def validate_environment(environment, name):
+    static = SERVICE_ENV[name]
+    specific = {"DC_OIDC_AUTHORITY", "DC_OIDC_AUDIENCE"} if name == "control" else SCOPED_IDS if name == "worker" else set()
+    require(set(environment) == set(static) | specific | {DATABASE_KEYS[name]}
+            and all(environment[key] == value for key, value in static.items()),
+            f"{name} environment differs from the approved private profile.")
+    validate_database(environment, name)
+    if name == "control":
+        text = environment["DC_OIDC_AUTHORITY"]
+        issuer = urlsplit(text)
+        require(text.startswith("https://") and dns_name(issuer.hostname) and issuer.username is None
+                and issuer.password is None and not issuer.query and not issuer.fragment
+                and not any(char.isspace() or char in "\\?#" for char in text)
+                and issuer.port != 0 and re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", environment["DC_OIDC_AUDIENCE"]),
+                "OIDC requires a fixed HTTPS DNS issuer and explicit audience.")
+    if name == "worker":
+        for key in SCOPED_IDS:
+            identity = UUID(environment[key])
+            require(identity.int != 0 and str(identity) == environment[key], "Worker scope and actor IDs must be canonical.")
+
+
+def validate_worker_mount(service, secret_root):
+    require(service.get("group_add") == ["16530"] and not service.get("ports"), "Worker network or group access differs.")
+    mounts = service.get("volumes", [])
+    require(len(mounts) == 1, "Worker requires exactly one scoped IPC directory mount.")
+    mount = mounts[0]
+    require(set(mount) <= {"type", "source", "target", "read_only", "bind"} and mount.get("type") == "bind"
+            and mount.get("target") == "/ipc" and mount.get("read_only") is True
+            # Compose can omit an explicit false because it is the default for the long bind syntax.
+            and mount.get("bind") in ({}, {"create_host_path": False}), "Worker IPC must be an existing read-only bind.")
+    source = mounted_path(mount["source"])
+    runtime_roots = {PurePosixPath("/run"), PurePosixPath("/var/run")}
+    require(bool(runtime_roots.intersection(source.parents))
+            and source.name not in {"docker.sock", "containerd.sock"}
+            and source != secret_root and source not in secret_root.parents and secret_root not in source.parents,
+            "Worker IPC must reference a dedicated parser directory.")
 
 
 def validate(plan):
@@ -33,57 +133,64 @@ def validate(plan):
     networks = plan["networks"]
     secrets = plan["secrets"]
     names = set(services)
-    require(names in ({"ingress", "control"}, {"ingress", "control", "worker"}), "Unexpected enabled services.")
+    require(all(key in {"name", "services", "networks", "secrets"} or key.startswith("x-") for key in plan)
+            and names in ({"ingress", "control"}, {"ingress", "control", "worker"}), "Unexpected deployment resources.")
     require(set(networks) == {f"{name}_private" for name in names}, "Unexpected network attachments.")
     external_names = {network.get("name") for network in networks.values()}
     require(None not in external_names and "" not in external_names and len(external_names) == len(names)
-            and all(network.get("external") is True for network in networks.values()), "Private network names must be distinct.")
+            and all(network.get("external") is True and set(network) <= {"name", "external", "ipam"}
+                    and not network.get("ipam") for network in networks.values()), "Private network names must be distinct.")
 
-    uids = {"ingress": "16541:16541", "control": "16542:16542", "worker": "16543:16543"}
-    database_keys = {"ingress": "DC_INGRESS_DATABASE", "control": "DC_CONTROL_DATABASE", "worker": "DC_WORKER_POSTGRES"}
-    expected_mounts = {
-        "ingress": {"ingress_settings", "ingress_tls", "ingress_pgpass", "gateway_ca", "postgres_ca"},
-        "control": {"control_settings", "control_tls", "control_pgpass", "oidc_ca", "postgres_ca"},
-        "worker": {"worker_pgpass", "postgres_ca"},
-    }
-    require(set(secrets) == set().union(*(expected_mounts[name] for name in names)), "Unexpected secret references.")
-    paths = []
-    for secret in secrets.values():
+    require(set(secrets) == set().union(*(SECRET_SOURCES[name] for name in names)), "Unexpected secret references.")
+    roots = set()
+    for name, secret in secrets.items():
         require(set(secret) <= {"name", "file"} and "file" in secret, "Use externally supplied secret files.")
-        path = PurePosixPath(secret["file"])
-        require(path.is_absolute() and ".." not in path.parts, "Secret paths must be absolute.")
-        paths.append(path)
-    require(len(paths) == len(set(paths)), "Use separate role-specific secret files.")
+        path = mounted_path(secret["file"])
+        require(path.relative_to(path.parent.parent).as_posix() == SECRET_FILES[name],
+                "Secret files must use their separate role-specific paths.")
+        roots.add(path.parent.parent)
+    require(len(roots) == 1 and PurePosixPath("/") not in roots, "Use one dedicated external secret root.")
 
     for name, service in services.items():
         require(re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", service["image"]), f"{name} image requires an immutable digest.")
-        require(service["user"] == uids[name] and service.get("read_only") is True and service.get("cap_drop") == ["ALL"]
-                and not service.get("privileged") and not service.get("network_mode"),
-                f"{name} runtime privileges differ from the private baseline.")
-        require(set(service["networks"]) == {f"{name}_private"}, f"{name} must use its own private network.")
-        require({mount["source"] for mount in service["secrets"]} == expected_mounts[name], f"{name} has unexpected secrets.")
-        environment = service["environment"]
-        validate_database(environment, database_keys[name], name)
-        require(all(value == "false" for key, value in environment.items() if key.startswith("DC_ENABLE_")),
-                f"{name} unexpectedly enables an optional integration.")
-        ports = service.get("ports", [])
+        uid = {"ingress": 16541, "control": 16542, "worker": 16543}[name]
+        require(set(service) <= SERVICE_KEYS and service["user"] == f"{uid}:{uid}"
+                and service.get("read_only") is True and service.get("cap_drop") == ["ALL"]
+                and service.get("security_opt") == ["no-new-privileges:true"]
+                and service.get("tmpfs") == ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+                and service.get("logging") == {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}
+                and service.get("entrypoint") == ["dotnet", f"/app/{IMAGES[name]}.dll"]
+                and not service.get("command") and service.get("working_dir") == "/app",
+                f"{name} runtime privileges or executable differ from the private baseline.")
+        require(service.get("init") is True and service.get("restart") == "unless-stopped"
+                and service.get("stop_grace_period") == "35s" and service.get("cpus") == 1
+                and str(service.get("mem_limit")) == "536870912"
+                and service.get("pids_limit") == (96 if name == "worker" else 128),
+                f"{name} resource limits or lifecycle differ from the private baseline.")
+        require(set(service["networks"]) == {f"{name}_private"} and not any(service["networks"].values()),
+                f"{name} must use its own private network without overrides.")
+        expected = {source: "/app/appsettings.Production.json" if source.endswith("_settings") else f"/run/secrets/{source}"
+                    for source in SECRET_SOURCES[name]}
+        mounts = service["secrets"]
+        require(len(mounts) == len(expected) and all(set(mount) == {"source", "target"} for mount in mounts)
+                and {mount["source"]: mount["target"] for mount in mounts} == expected,
+                f"{name} has unexpected secret mounts.")
+        validate_environment(service["environment"], name)
         if name == "worker":
-            require(not ports, "The worker must not publish a port.")
-            for key in ("DC_WORKER_TENANT_ID", "DC_WORKER_FACILITY_ID", "DC_WORKER_ACTOR_ID"):
-                identity = UUID(environment[key])
-                require(identity.int != 0 and str(identity) == environment[key], "Worker scope and actor IDs must be canonical.")
+            validate_worker_mount(service, next(iter(roots)))
             continue
+        require(not service.get("volumes") and not service.get("group_add"), f"{name} must not mount host directories or add groups.")
         target = 8443 if name == "ingress" else 8444
-        require(len(ports) == 1 and ports[0].get("host_ip") == "127.0.0.1" and int(ports[0]["target"]) == target
+        ports = service.get("ports", [])
+        require(len(ports) == 1 and set(ports[0]) <= {"host_ip", "target", "published", "protocol", "mode"}
+                and ports[0].get("host_ip") == "127.0.0.1" and int(ports[0]["target"]) == target
                 and str(ports[0]["published"]) == f"1{target}" and ports[0].get("protocol", "tcp") == "tcp",
                 f"{name} may publish only its assigned loopback HTTPS port.")
-    issuer = urlsplit(services["control"]["environment"]["DC_OIDC_AUTHORITY"])
-    require(issuer.scheme == "https" and issuer.hostname and issuer.username is None and issuer.password is None
-            and not issuer.query and not issuer.fragment, "OIDC requires an approved fixed HTTPS issuer.")
 
 
-try:
-    validate(json.load(sys.stdin))
-except (KeyError, TypeError, ValueError):
-    raise SystemExit("Invalid private deployment plan. Supply the resolved JSON Compose model.") from None
-print("PASS private deployment model: pinned images, loopback listeners, separated roles, networks and file-based secrets.")
+if __name__ == "__main__":
+    try:
+        validate(json.load(sys.stdin))
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        raise SystemExit("Invalid private deployment plan. Supply the resolved JSON Compose model.") from None
+    print("PASS private deployment model: pinned images, loopback listeners, separated roles, networks and file-based secrets.")
