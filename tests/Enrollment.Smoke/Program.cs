@@ -60,7 +60,10 @@ using var alien = RSA.Create(3072);
 var request = SignRequest(grant, initialKey);
 var incorrect = SignRequest(grant, initialKey, alien);
 Check((await enrollment.RedeemAsync(incorrect, null, ct)).Certificate is null, "wrong proof key");
-Check((await enrollment.RedeemAsync(request with { Code = new string('a', 43) }, null, ct)).Certificate is null, "wrong one-use code");
+foreach (var malformed in new[] { new string('a', 43), "?" + grant.Code[1..], "é" + grant.Code[1..], grant.Code + "=" })
+    Check((await enrollment.RedeemAsync(request with { Code = malformed }, null, ct)).Certificate is null, "malformed one-use code");
+Check((await enrollment.RedeemAsync(request with { CsrDerBase64 = "????" }, null, ct)).Certificate is null, "malformed CSR encoding");
+Check((await enrollment.RedeemAsync(request with { ProofBase64 = "????" }, null, ct)).Certificate is null, "malformed proof encoding");
 
 var contenders = await Task.WhenAll(enrollment.RedeemAsync(request, null, ct), enrollment.RedeemAsync(request, null, ct));
 var original = contenders[0].Certificate ?? throw new InvalidOperationException("Initial enrollment did not issue.");

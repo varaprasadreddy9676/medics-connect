@@ -192,7 +192,8 @@ try
         """, ("tenant", expected.TenantId), ("facility", expected.FacilityId), ("command", onDemandCommand),
         ("event", Guid.NewGuid()), ("session", session), ("assignment", assignment), ("gateway", gateway),
         ("device", device), ("profile", profile), ("context", context), ("proof", correlation));
-    var onDemandRaw = await Accept(10, "ON-DEMAND-FINAL", "FINAL", "16.20", commandId: onDemandCommand);
+    var onDemandRaw = await Accept(10, ReferenceCaptureFrameV2.SourceIdForCommand(onDemandCommand),
+        "FINAL", "16.20", commandId: onDemandCommand);
     Check(await worker.ClaimAsync(expected, ct) is null, "on-demand source awaits completed command");
     Check((await policy.EvaluateAsync(onDemandRaw, "before-command-complete")).Code == "CAPTURE_PARSE_PENDING",
         "on-demand pending evidence cannot advance review");

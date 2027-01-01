@@ -13,8 +13,14 @@ public static class EnrollmentV2
         bytes = [];
         if (value is not { Length: 43 })
             return false;
+        Span<char> padded = stackalloc char[44];
+        for (var index = 0; index < value.Length; index++)
+        {
+            padded[index] = value[index] switch { '-' => '+', '_' => '/', var character => character };
+        }
+        padded[^1] = '=';
         Span<byte> parsed = stackalloc byte[32];
-        if (!Base64Url.TryDecodeFromChars(value, parsed, out var count) || count != parsed.Length ||
+        if (!Convert.TryFromBase64Chars(padded, parsed, out var count) || count != parsed.Length ||
             !value.Equals(Base64Url.EncodeToString(parsed), StringComparison.Ordinal))
             return false;
         bytes = parsed.ToArray();
