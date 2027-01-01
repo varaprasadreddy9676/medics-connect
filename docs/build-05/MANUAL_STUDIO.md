@@ -25,7 +25,8 @@ separate from fixture-engine verification.
 
 Prepare the synthetic capture and web overlays, with `--studio` on
 `ops/web/setup.py` before realm import. After capture seeding, run
-`./ops/studio/seed.sh`. Start control with `ops/compose.studio.yaml` added
+`./ops/studio/seed.sh` to grant facility permissions and register the exact
+checked-in fixture bytes. Start control with `ops/compose.studio.yaml` added
 to the capture and web overlays. Use the existing synthetic operator for
 facility A.
 
@@ -48,5 +49,6 @@ field from a fixed pair and must return a matching bounded reason code.
 The interface sends only a synthetic profile-family label, available field
 names and fixture count. Samples and their digests, identities, site
 identifiers and credentials stay local. The returned suggestion runs the
-same fixture comparison and remains a draft for human review. Actual provider
+same fixture comparison and remains a draft for human review. The host-approved synthetic digest list applies to
+provider-assisted drafts as well. Actual provider
 and durable quota wiring require explicit deployment configuration.
