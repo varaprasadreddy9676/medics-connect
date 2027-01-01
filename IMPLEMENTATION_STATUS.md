@@ -20,10 +20,16 @@ All 77 acceptance gates and PV-01 through PV-45 remain in scope. The
 Build 02 source includes V2 acquisition, recovery, enrollment and native
 ownership checks. The local batch with targeted reruns and the hosted HTTPS/mTLS capture probe passed. The operations console passed real
 Keycloak browser verification on desktop and mobile. The private relay passed
-its isolated receiving application proof.
+its isolated receiving application browser proof and the restore drill for an
+older transport-accepted relay inbox.
 
 See [Build 01 evidence](docs/BUILD_01_EVIDENCE.md) for pinned test runs and their verified scope.
 
 See [Build 02 evidence](docs/BUILD_02_EVIDENCE.md) for the executed local checks and target gaps.
 
 See [browser evidence](docs/BUILD_03_EVIDENCE.md) and [private relay evidence](docs/BUILD_04_EVIDENCE.md) for their tested scope.
+
+See [Studio evidence](docs/BUILD_05_EVIDENCE.md) for the protected manual
+workflow. The [history and restore evidence](docs/build-06/HISTORY.md) and
+[ingress scale evidence](docs/build-06/INGRESS_SCALE.md) record the hosted
+synthetic subsets and the remaining full-scale requirements.
