@@ -7,6 +7,8 @@ param(
     [string]$SigningCertificateThumbprint,
     [string]$SigningTool,
     [switch]$RequireTrustedSigning,
+    [ValidatePattern('^(?:[a-f0-9]{40}|[a-f0-9]{64})$')]
+    [string]$ExpectedSourceRevision,
     [Parameter(Mandatory)]
     [string]$AssignmentAuthorityCertificate
 )
@@ -29,6 +31,28 @@ if ($msiVersion.Major -gt 255 -or $msiVersion.Minor -gt 255 -or $msiVersion.Buil
     throw 'Use a Windows Installer version within the supported component ranges.'
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+function Get-ReleaseRevision {
+    param([switch]$IncludeUntracked)
+
+    $revision = & git -C $repo rev-parse --verify 'HEAD^{commit}'
+    if ($LASTEXITCODE -ne 0 -or $revision -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$') {
+        throw 'A pilot candidate must be built from a known Git revision.'
+    }
+    $untracked = if ($IncludeUntracked) { 'normal' } else { 'no' }
+    $changes = @(& git -C $repo status --porcelain "--untracked-files=$untracked")
+    if ($LASTEXITCODE -ne 0 -or $changes.Count -ne 0) {
+        throw 'A pilot candidate requires a clean Git checkout.'
+    }
+    return $revision
+}
+
+$sourceRevision = $null
+if ($RequireTrustedSigning -or $ExpectedSourceRevision) {
+    $sourceRevision = Get-ReleaseRevision -IncludeUntracked
+    if ($ExpectedSourceRevision -and $sourceRevision -cne $ExpectedSourceRevision) {
+        throw 'The checkout does not match the expected Windows release revision.'
+    }
+}
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $release = Join-Path $output $Version
 if (Test-Path -LiteralPath $release) {
@@ -74,6 +98,14 @@ try {
     Invoke-DotNet @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '--no-restore', '-p:UseCurrentRuntimeIdentifier=false',
         '-p:NuGetLockFilePath=packages.win-x64.lock.json', "-p:Version=$Version", '--artifacts-path', $desktopBuild, '-o', $desktop)
 
+    if ($sourceRevision) {
+        $releaseSource = [ordered]@{ schemaVersion = '1.0'; version = $Version; sourceRevision = $sourceRevision }
+        $releaseText = $releaseSource | ConvertTo-Json -Compress
+        foreach ($component in @($edge, $desktop)) {
+            [IO.File]::WriteAllText((Join-Path $component 'release-source.json'), $releaseText, [Text.UTF8Encoding]::new($false))
+        }
+    }
+
     # WiX 7 enforces EULA acceptance itself. Use the build account's authorized WiX acceptance.
     $msiProject = 'installer/wix/Msi/DeviceConnect.wixproj'
     $bundleProject = 'installer/wix/Bundle/DeviceConnectSetup.wixproj'
@@ -103,9 +135,13 @@ try {
             signerThumbprint = if ($signature.SignerCertificate) { $signature.SignerCertificate.Thumbprint } else { $null }
         }
     }
+    if ($sourceRevision -and (Get-ReleaseRevision) -cne $sourceRevision) {
+        throw 'The checkout revision changed during the installer build.'
+    }
     $manifest = [ordered]@{
         version = $Version
         platform = 'win-x64'
+        sourceRevision = $sourceRevision
         channel = if ($RequireTrustedSigning) { 'pilot-candidate' } else { 'development' }
         artifacts = @($inventory)
     }

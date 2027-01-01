@@ -10,9 +10,13 @@ param(
     [string]$ExpectedSignerThumbprint,
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
     [string]$ExpectedVersion,
+    [ValidatePattern('^(?:[a-f0-9]{40}|[a-f0-9]{64})$')]
+    [string]$ExpectedSourceRevision,
     [string]$UpgradeSetup,
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
     [string]$UpgradeVersion,
+    [ValidatePattern('^(?:[a-f0-9]{40}|[a-f0-9]{64})$')]
+    [string]$UpgradeSourceRevision,
     [string]$EvidenceFile
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
@@ -40,7 +44,7 @@ function Confirm-ArtifactSignature {
 }
 
 function Confirm-CandidateManifest {
-    param([Parameter(Mandatory)][string]$SetupPath, [Parameter(Mandatory)][string]$Version)
+    param([Parameter(Mandatory)][string]$SetupPath, [Parameter(Mandatory)][string]$Version, [string]$ExpectedRevision)
 
     $folder = Split-Path -Parent $SetupPath
     $manifestPath = Join-Path $folder 'installer-manifest.json'
@@ -52,7 +56,13 @@ function Confirm-CandidateManifest {
         throw 'Choose an unmodified Windows x64 pilot release folder for the selected version.'
     }
 
-    foreach ($name in @('DeviceConnect.msi', 'DeviceConnectSetup.exe')) {
+    $revision = $manifest['sourceRevision']
+    if (($null -ne $revision -and ($revision -isnot [string] -or $revision -cnotmatch '^(?:[a-f0-9]{40}|[a-f0-9]{64})$')) -or
+        ($ExpectedRevision -and $revision -cne $ExpectedRevision)) {
+        throw 'The installer manifest does not identify the expected release revision.'
+    }
+
+    $verifiedArtifacts = foreach ($name in @('DeviceConnect.msi', 'DeviceConnectSetup.exe')) {
         $entries = @($manifest['artifacts'] | Where-Object {
             $_ -is [System.Collections.IDictionary] -and $_['file'] -ceq $name
         })
@@ -70,27 +80,37 @@ function Confirm-CandidateManifest {
         $signer = Confirm-ArtifactSignature -Path $artifactPath
         [ordered]@{ file = $name; byteLength = $artifact.Length; sha256 = $digest; signerThumbprint = $signer }
     }
+    return [pscustomobject]@{ SourceRevision = $revision; Artifacts = @($verifiedArtifacts) }
 }
 
 function Get-AuthorizedSetup {
-    param([Parameter(Mandatory)][string]$Path, [string]$Version)
+    param([Parameter(Mandatory)][string]$Path, [string]$Version, [string]$ExpectedRevision)
     $fullPath = (Resolve-Path -LiteralPath $Path).Path
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
         [IO.Path]::GetExtension($fullPath) -ine '.exe') {
         throw 'Select a Device Connect Setup EXE.'
     }
     $artifacts = @()
+    $revision = $null
     if ($RequireCandidateManifest) {
-        $artifacts = @(Confirm-CandidateManifest -SetupPath $fullPath -Version $Version)
+        $candidate = Confirm-CandidateManifest -SetupPath $fullPath -Version $Version -ExpectedRevision $ExpectedRevision
+        $artifacts = $candidate.Artifacts
+        $revision = $candidate.SourceRevision
     }
     elseif ($ExpectedSignerThumbprint) {
         Confirm-ArtifactSignature -Path $fullPath | Out-Null
     }
-    return [pscustomobject]@{ Path = $fullPath; Version = $Version; Artifacts = $artifacts }
+    return [pscustomobject]@{ Path = $fullPath; Version = $Version; SourceRevision = $revision; Artifacts = $artifacts }
 }
 
 if ($RequireCandidateManifest -and (-not $ExpectedVersion -or -not $ExpectedSignerThumbprint)) {
     throw 'Candidate manifest verification requires the explicit installer version and trusted signer thumbprint.'
+}
+if (($ExpectedSourceRevision -or $UpgradeSourceRevision) -and -not $RequireCandidateManifest) {
+    throw 'Source revision verification requires candidate manifests.'
+}
+if ($UpgradeSourceRevision -and -not $UpgradeSetup) {
+    throw 'An expected upgrade revision requires an upgrade Setup EXE.'
 }
 $reportPath = $null
 if ($EvidenceFile) {
@@ -103,7 +123,7 @@ if ($EvidenceFile) {
         throw 'Choose a new JSON evidence file in an existing directory.'
     }
 }
-$baseline = Get-AuthorizedSetup -Path $Setup -Version $ExpectedVersion
+$baseline = Get-AuthorizedSetup -Path $Setup -Version $ExpectedVersion -ExpectedRevision $ExpectedSourceRevision
 $setupPath = $baseline.Path
 $upgrade = $null
 $upgradePath = $null
@@ -112,7 +132,7 @@ if ($UpgradeSetup -or $UpgradeVersion) {
         [version]$UpgradeVersion -le [version]$ExpectedVersion) {
         throw 'Upgrade validation requires an explicit baseline version and a strictly newer Setup EXE and version.'
     }
-    $upgrade = Get-AuthorizedSetup -Path $UpgradeSetup -Version $UpgradeVersion
+    $upgrade = Get-AuthorizedSetup -Path $UpgradeSetup -Version $UpgradeVersion -ExpectedRevision $UpgradeSourceRevision
     $upgradePath = $upgrade.Path
     if ($upgradePath -ieq $setupPath -or
         (Get-FileHash -LiteralPath $upgradePath -Algorithm SHA256).Hash -eq
@@ -182,7 +202,7 @@ function Invoke-Setup {
 }
 
 function Confirm-BootstrapInstalled {
-    param([string]$Version)
+    param([string]$Version, [string]$SourceRevision)
     Wait-DeviceConnectServiceState Running
     $record = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
     $registry = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$ServiceName"
@@ -201,6 +221,22 @@ function Confirm-BootstrapInstalled {
                 throw "The $path binary version differs from the expected installer version $Version."
             }
         }
+    }
+    if ($SourceRevision) {
+        foreach ($component in @('Edge', 'Desktop')) {
+            $releaseFile = Get-Item -LiteralPath (Join-Path $install "$component\release-source.json")
+            Assert-OrdinaryItem $releaseFile.FullName
+            if ($releaseFile -isnot [IO.FileInfo] -or $releaseFile.Length -lt 1 -or $releaseFile.Length -gt 512) {
+                throw "Installed $component release metadata is outside its expected size."
+            }
+            $metadata = Get-Content -LiteralPath $releaseFile.FullName -Raw | ConvertFrom-Json -AsHashtable
+            if ($metadata -isnot [System.Collections.IDictionary] -or $metadata.Count -ne 3 -or
+                $metadata['schemaVersion'] -cne '1.0' -or
+                $metadata['version'] -cne $Version -or $metadata['sourceRevision'] -cne $SourceRevision) {
+                throw "Installed $component release metadata differs from the trusted candidate inventory."
+            }
+        }
+        $verifiedRevisions.Add($Version) | Out-Null
     }
 }
 
@@ -242,6 +278,8 @@ function Write-InstallerEvidence {
 
 $activeSetup = $setupPath
 $activeVersion = $ExpectedVersion
+$activeRevision = $baseline.SourceRevision
+$verifiedRevisions = [Collections.Generic.HashSet[string]]::new()
 $marker = Join-Path $RuntimeData 'synthetic-retention-probe.txt'
 $markerDigest = $null
 $completed = [System.Collections.Generic.List[string]]::new()
@@ -252,7 +290,7 @@ $cleanup = 'not-required'
 $stage = 'install'
 try {
     Invoke-Setup -Path $activeSetup
-    Confirm-BootstrapInstalled -Version $activeVersion
+    Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
     [IO.File]::WriteAllText($marker, 'Device Connect synthetic installer retention probe')
     $markerDigest = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
     $completed.Add($stage)
@@ -262,7 +300,8 @@ try {
         Invoke-Setup -Path $upgradePath
         $activeSetup = $upgradePath
         $activeVersion = $UpgradeVersion
-        Confirm-BootstrapInstalled -Version $activeVersion
+        $activeRevision = $upgrade.SourceRevision
+        Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
         Confirm-Retention
         $completed.Add($stage)
         Write-Host "Windows Burn upgrade $ExpectedVersion to $UpgradeVersion passed with the exact retention marker."
@@ -270,7 +309,7 @@ try {
 
     $stage = 'repair'
     Invoke-Setup -Path $activeSetup -Operation '/repair'
-    Confirm-BootstrapInstalled -Version $activeVersion
+    Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
     Confirm-Retention
     $completed.Add($stage)
 
@@ -282,7 +321,7 @@ try {
 
     $stage = 'reinstall'
     Invoke-Setup -Path $activeSetup
-    Confirm-BootstrapInstalled -Version $activeVersion
+    Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
     Confirm-Retention
     $completed.Add($stage)
 }
@@ -317,8 +356,20 @@ finally {
                     windowsVersion = [Environment]::OSVersion.Version.ToString()
                     startedAtUtc = $startedAt
                     endedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
-                    baseline = [ordered]@{ version = $baseline.Version; artifacts = $baseline.Artifacts }
-                    upgrade = if ($upgrade) { [ordered]@{ version = $upgrade.Version; artifacts = $upgrade.Artifacts } } else { $null }
+                    baseline = [ordered]@{
+                        version = $baseline.Version
+                        sourceRevision = $baseline.SourceRevision
+                        sourceRevisionVerified = $verifiedRevisions.Contains($baseline.Version)
+                        artifacts = $baseline.Artifacts
+                    }
+                    upgrade = if ($upgrade) {
+                        [ordered]@{
+                            version = $upgrade.Version
+                            sourceRevision = $upgrade.SourceRevision
+                            sourceRevisionVerified = $verifiedRevisions.Contains($upgrade.Version)
+                            artifacts = $upgrade.Artifacts
+                        }
+                    } else { $null }
                     completedStages = $completed.ToArray()
                     failedStage = $failedStage
                     cleanup = $cleanup

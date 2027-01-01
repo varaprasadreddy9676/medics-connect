@@ -65,14 +65,15 @@ Use another fresh VM for the signed installer check.
 On the Windows x64 signing workstation, use the SDK in `global.json`, the
 approved public assignment-authority certificate, authorized WiX 7 build
 access and an authorized Windows SDK signing tool. The installer publishes
-an inventory with the SHA-256 and signer status for both the MSI and Setup
-EXE. Treat each version directory as a separate candidate.
+an inventory with the source revision, SHA-256 and signer status for both the
+MSI and Setup EXE. Use the reviewed commit from the pilot image inventory
+as the expected source revision for the matching Windows candidate.
 
 ```powershell
 ./scripts/build-windows-installer.ps1 -Version 0.2.0 `
   -AssignmentAuthorityCertificate $AssignmentAuthorityCertificate `
   -SigningCertificateThumbprint $SignerThumbprint -SigningTool $SignTool `
-  -RequireTrustedSigning
+  -RequireTrustedSigning -ExpectedSourceRevision $BaselineRevision
 ```
 
 Run the installer check on a fresh disposable Windows x64 VM or PC. Keep
@@ -87,13 +88,16 @@ signatures before starting either installer.
 ./scripts/test-windows-installer.ps1 -DisposableWindowsHost -Interactive -RequireCandidateManifest `
   -Setup ./artifacts/windows/installer/0.2.0/DeviceConnectSetup.exe `
   -ExpectedVersion 0.2.0 -ExpectedSignerThumbprint $SignerThumbprint `
+  -ExpectedSourceRevision $BaselineRevision `
   -UpgradeSetup ./artifacts/windows/installer/0.2.1/DeviceConnectSetup.exe `
-  -UpgradeVersion 0.2.1 -EvidenceFile ./windows-installer-evidence.json
+  -UpgradeVersion 0.2.1 -UpgradeSourceRevision $UpgradeRevision `
+  -EvidenceFile ./windows-installer-evidence.json
 ```
 
 The optional JSON evidence file records the checked artifact names, sizes,
 SHA-256 hashes, signer thumbprints, Windows version, completed stages and
-cleanup outcome. It excludes the workstation name, file paths and signing
+cleanup outcome. For new candidates it also records the source revision
+verified against both installed components. It excludes the workstation name, file paths and signing
 credentials. A refusal before an installer launches is reported in the
 console.
 
