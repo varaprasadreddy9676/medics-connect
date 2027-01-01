@@ -4,6 +4,8 @@ using System.Net.Http.Json;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+
 using DeviceConnect.Contracts;
 using DeviceConnect.Edge.Core;
 using Microsoft.Data.Sqlite;
