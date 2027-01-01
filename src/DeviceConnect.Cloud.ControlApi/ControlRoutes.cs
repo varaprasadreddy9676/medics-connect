@@ -57,6 +57,10 @@ internal static class ControlRoutes
             WithId(http, id, result => Write<ReprocessRequest>(http, store, "technical:reprocess", "HUMAN", true, r => r.IsValid(),
                 (tx, p, body, key) => ReviewStore.ReprocessAsync(tx, p, result, body, key, ct), ct)));
 
+        api.MapGet("/operations/health", (HttpContext http, ReviewStore store, CancellationToken ct) =>
+            Run(http, store, "ops:read", "HUMAN", (tx, p) =>
+                ReviewStore.OperationalHealthAsync(tx, p, ct), ct));
+
         api.MapGet("/deliveries/{id}", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
             WithId(http, id, eventId => Run(http, store, "delivery:read", "HUMAN",
                 (tx, p) => ReviewStore.DeliveryAsync(tx, p, eventId, ct), ct)));

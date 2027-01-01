@@ -1473,6 +1473,32 @@
           }
         ]
       }
+    },
+    "/api/v1/operations/health": {
+      "get": {
+        "operationId": "getFacilityOperationalHealth",
+        "security": [
+          {
+            "oidc": [
+              "ops:read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Facility-scoped redacted queue, hold, delivery and receipt metrics"
+          },
+          "401": {
+            "description": "Identity required"
+          },
+          "403": {
+            "description": "Scope forbidden"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
     }
   },
   "components": {

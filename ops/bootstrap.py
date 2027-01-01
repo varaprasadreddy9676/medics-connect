@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DEV = ROOT / ".dev"
 ISSUER = "https://localhost:8543/realms/device-connect"
 AUDIENCE = "device-connect-control"
-HUMAN_SCOPES = ["technical:review", "technical:approve", "technical:reprocess", "delivery:read", "delivery:retry"]
+HUMAN_SCOPES = ["technical:review", "technical:approve", "technical:reprocess", "delivery:read", "delivery:retry", "ops:read"]
 CONTEXT_SCOPES = ["context:write"]
 CONSUMER_SCOPES = ["results:read", "receipts:write"]
 

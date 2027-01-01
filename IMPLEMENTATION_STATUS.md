@@ -14,5 +14,7 @@ All 77 acceptance gates and PV-01 through PV-45 remain in scope. The
 | Portable edge | 11 focused tests passed on macOS ARM64. Separate executable proof used a local mTLS fixture, process kill before ACK consumption and lost upload response to verify stable replay and receipt reconciliation. |
 | Native Windows and WPF | Baseline Windows x64 service and WPF binaries cross-published from macOS. SCM, DPAPI, local pipe authorization and GUI lifecycle require native execution. |
 | WiX graphical setup | MSI and Burn source and locked dependencies are present. WiX returned `WIX7015` because the WiX 7 license terms have not been accepted for this build. |
-| Linux reference stack | Compose, Keycloak, migrations, signed package and synthetic demo are wired. Build 01 acceptance awaits execution of the combined suite. |
+| Linux reference stack | Compose, Keycloak, migrations, signed package and synthetic demo are wired. The complete synthetic Linux flow passed with real mTLS, Keycloak and application acknowledgement. See the linked phase evidence for the remaining gates. |
 | Hosted CI and remote delivery | GitHub verified `main` points to bootstrap commit `9700f84c1331428fc2e42e5a825ea59e6a5ef063`. Bootstrap and the first parser checkpoint passed hosted checks before phase batching was enabled. Further comprehensive suites run together at build checkpoints. |
+
+See [Build 01 evidence](docs/BUILD_01_EVIDENCE.md) for pinned test runs and their verified scope.

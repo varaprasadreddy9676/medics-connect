@@ -112,7 +112,12 @@ jobs:
         run: |
           python3 ops/faults/setup.py
           ./ops/compose.sh -f compose.yaml -f ops/compose.faults.yaml up -d --build
+          ./ops/verify-parser-isolation.sh --receipt-faults
           ./scripts/demo-e2e.sh --automated --receipt-faults
+      - name: Exercise synthetic recovery and real mTLS ingest load
+        run: |
+          ./scripts/test-backup-restore.sh
+          ./scripts/test-reference-load.sh
       - name: Remove isolated reference services
         if: always()
         run: ./ops/compose.sh down --volumes --remove-orphans

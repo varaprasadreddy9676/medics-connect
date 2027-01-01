@@ -25,4 +25,4 @@ chmod 0711 /packages
 
 install -d -m 0750 -o 16520 -g 16530 /ipc/runtime
 install -m 0440 -o 16520 -g 16530 /input/nonce /ipc/runtime/nonce
-install -m 0440 -o 16521 -g 16530 /input/deployments.json /ipc/runtime/deployments.json
+install -m 0400 -o 16521 -g 16530 /input/deployments.json /ipc/runtime/deployments.json
