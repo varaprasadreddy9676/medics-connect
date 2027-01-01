@@ -87,3 +87,7 @@ independent actor grant. An artifact preview from a capture still needs
 a verified source link between that object and the exact command and
 issuance. An uploaded artifact's opaque source ID or timestamp does not
 establish that relationship.
+
+The later hosted phase at `c15c385` verified the same browser cannot read the
+result before technical approval and then shows the exact published result.
+[Eligible result browser job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53131506429/job/164528853509)
