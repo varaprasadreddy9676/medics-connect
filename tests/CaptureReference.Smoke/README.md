@@ -36,6 +36,11 @@ online freshness proof, opens the approved loopback simulator, registers the
 documented mTLS device session, and accepts only the capture command signed for
 the exact issued context revision. It checks local and HTTP replay, cross-gateway
 refusals, and the requirement for a durable cloud receipt before completion.
+It blocks the first upload before transmission and confirms no cloud receipt
+exists. It then discards the next response after the server commits the
+capture over mTLS. The probe reopens the encrypted journal, rejects a receipt
+with the wrong sequence, and compares the recovered receipt and original
+execution events before accepting completion.
 It compares the original desktop-independent transport bytes with the
 simulator's durable record and PostgreSQL and waits for the signed parser
 package's `DONE / AWAITING_POLICY` result.

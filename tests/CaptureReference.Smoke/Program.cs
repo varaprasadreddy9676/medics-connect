@@ -23,7 +23,7 @@ var work = Directory.CreateTempSubdirectory("dc-capture-reference-");
 try
 {
     await RunAsync(credentials, args[0], work.FullName, publicationPath, ct);
-    Console.WriteLine("Capture reference passed: scoped HTTPS issuance and mTLS, one exact acquisition and ACK, durable replay, parser DONE/AWAITING_POLICY.");
+    Console.WriteLine("Capture reference passed: scoped HTTPS issuance and mTLS, one exact acquisition and ACK, interrupted upload and lost-receipt recovery, parser DONE/AWAITING_POLICY.");
 }
 finally
 {
@@ -131,7 +131,9 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
     Require(await capture.ReportAsync(commandId, accept, ct) is { Version: 2 }, "exact accept transition");
     Require(await capture.ReportAsync(commandId, Status(Guid.NewGuid(), 2, "ARMED", "DEVICE_ARMED"), ct) is { Version: 3 }, "exact arm transition");
 
-    using var journal = new SyntheticCaptureJournal(Path.Combine(work, "capture.sqlite"), assignment.Lane, RandomNumberGenerator.GetBytes(32));
+    var journalPath = Path.Combine(work, "capture.sqlite");
+    var journalKey = RandomNumberGenerator.GetBytes(32);
+    using var journal = new SyntheticCaptureJournal(journalPath, assignment.Lane, journalKey);
     var ackChecks = 0;
     var acquired = await session.AcquireAsync(command, journal, PermitActive,
         () => ownership.Permit(AcquisitionOperation.Receive).Allowed,
@@ -161,11 +163,44 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
         "completion is refused before cloud durability");
     var evidenceUri = new Uri(origin, $"{advancePath}{commandId:D}/evidence");
     await PostAsync(otherHttp, evidenceUri, pending.Evidence, HttpStatusCode.Forbidden, ct);
-    var receipt = await capture.SubmitAsync(pending, ct) ?? throw new InvalidDataException("No cloud evidence receipt.");
-    Require(await capture.SubmitAsync(pending, ct) == receipt, "exact mTLS evidence replay returns the original receipt");
-
     var receiptUri = new Uri(origin, $"/api/v2/edge/capture/evidence/{pending.Evidence.RawId}/receipt");
+    var fault = new EvidenceUploadFault(evidenceUri, pending);
+    using (var interruptedHttp = TrustedHttp(root, gateway, fault))
+    {
+        var interruptedCapture = new CaptureGatewayClient(interruptedHttp, origin);
+        await ExpectInterruptionAsync(interruptedCapture, pending, "before-send", ct);
+        using (var missing = await edgeHttp.GetAsync(receiptUri, ct))
+            Require(missing.StatusCode == HttpStatusCode.NotFound, "a blocked upload created no cloud receipt");
+        Require(journal.ReadPending() == pending, "an unavailable upload did not change local evidence");
+
+        await ExpectInterruptionAsync(interruptedCapture, pending, "after-commit", ct);
+        Require(journal.ReadPending() == pending && journal.GetStatus().PendingCount == 1,
+            "a lost committed receipt left the original evidence pending");
+    }
+    var committedReceipt = fault.CommittedReceipt ??
+        throw new InvalidDataException("The lost response did not carry a verified committed receipt.");
+    journal.Dispose();
+    using var reopened = ReopenJournal();
+    Require(reopened.ReadPending() == pending && reopened.ReadUnfinishedExecutions().Single() == execution,
+        "the reopened encrypted journal retained exact evidence and execution event identities");
     using var ownerLookup = await edgeHttp.GetAsync(receiptUri, ct);
+    var receipt = await capture.SubmitAsync(reopened.ReadPending()!, ct) ??
+        throw new InvalidDataException("No cloud evidence receipt after reopening the journal.");
+    Require(receipt == committedReceipt && await capture.SubmitAsync(pending, ct) == receipt,
+        "exact mTLS evidence replay returned the original committed receipt");
+
+    SyntheticCaptureJournal ReopenJournal()
+    {
+        try
+        {
+            return new SyntheticCaptureJournal(journalPath, assignment.Lane, journalKey);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(journalKey);
+        }
+    }
+
     using var foreignLookup = await otherHttp.GetAsync(receiptUri, ct);
     Require(ownerLookup.StatusCode == HttpStatusCode.OK &&
         await ownerLookup.Content.ReadFromJsonAsync<CaptureEvidenceReceiptV2>(WireJson.Options, ct) == receipt &&
@@ -176,11 +211,13 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
     {
         PayloadBase64 = Convert.ToBase64String(changed), PayloadSha256 = WireJson.Sha256(changed), ByteLength = changed.Length,
     }, HttpStatusCode.Conflict, ct);
-    Require(journal.RecordReceipt(receipt) && journal.ReadPending() is null && journal.GetStatus().PendingCount == 0,
+    Require(reopened.RecordReceipt(receipt with { Sequence = "2" }) is false && reopened.ReadPending() == pending,
+        "a receipt with the wrong sequence could not clear the reopened journal");
+    Require(reopened.RecordReceipt(receipt) && reopened.ReadPending() is null && reopened.GetStatus().PendingCount == 0,
         "durable receipt reconciles the exact pending spool");
     var completed = await capture.ReportAsync(commandId, complete, ct);
     Require(completed is { Version: 5 } && await capture.ReportAsync(commandId, complete, ct) == completed &&
-        journal.RecordCompletion(commandId) && journal.ReadUnfinishedExecutions().Count == 0,
+        reopened.RecordCompletion(commandId) && reopened.ReadUnfinishedExecutions().Count == 0,
         "completion reconciles with the original cloud event");
     Require((await capture.ReadQueueAsync(sessionId, ct)).Count == 0, "completed command is no longer in the queue");
 
@@ -328,7 +365,22 @@ static async Task WritePublicationAsync(string path, DatabaseProof.PublicationMa
     }
 }
 
-static HttpClient TrustedHttp(X509Certificate2 root, X509Certificate2? client = null)
+static async Task ExpectInterruptionAsync(CaptureGatewayClient capture, PendingCaptureEvidence pending, string stage,
+    CancellationToken ct)
+{
+    try
+    {
+        await capture.SubmitAsync(pending, ct);
+    }
+    catch (SyntheticUploadInterrupted error) when (error.Stage == stage)
+    {
+        return;
+    }
+
+    throw new InvalidDataException("The expected synthetic upload interruption did not occur.");
+}
+
+static HttpClient TrustedHttp(X509Certificate2 root, X509Certificate2? client = null, DelegatingHandler? fault = null)
 {
     var policy = new X509ChainPolicy { TrustMode = X509ChainTrustMode.CustomRootTrust, RevocationMode = X509RevocationMode.NoCheck,
         DisableCertificateDownloads = true };
@@ -337,7 +389,10 @@ static HttpClient TrustedHttp(X509Certificate2 root, X509Certificate2? client = 
     var ssl = new SslClientAuthenticationOptions { CertificateChainPolicy = policy };
     if (client is not null)
         ssl.ClientCertificates = new X509CertificateCollection { client };
-    return new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, SslOptions = ssl })
+    var transport = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, SslOptions = ssl };
+    if (fault is not null)
+        fault.InnerHandler = transport;
+    return new HttpClient(fault is null ? transport : fault)
     {
         Timeout = TimeSpan.FromSeconds(7),
     };
