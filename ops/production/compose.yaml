@@ -1,0 +1,108 @@
+name: device-connect-private
+
+x-runtime: &runtime
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+  stop_grace_period: 35s
+  restart: unless-stopped
+  pids_limit: 128
+  mem_limit: 512m
+  cpus: 1.0
+  logging:
+    driver: local
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-https: &https
+  DOTNET_EnableDiagnostics: "0"
+  ASPNETCORE_ENVIRONMENT: Production
+  Logging__LogLevel__Default: Warning
+  Logging__LogLevel__Microsoft.AspNetCore: Warning
+  Logging__LogLevel__Microsoft.IdentityModel: Warning
+  Logging__LogLevel__Npgsql: Warning
+  DC_ENABLE_ARTIFACT_V2: "false"
+  DC_ENABLE_ISSUANCE_V2: "false"
+  DC_ENABLE_OWNERSHIP_V2: "false"
+  DC_ENABLE_CAPTURE_V2: "false"
+  DC_ENABLE_STUDIO_SYNTHETIC: "false"
+
+services:
+  ingress:
+    <<: *runtime
+    image: "${DC_PROD_INGRESS_IMAGE:?Use the approved ingress OCI digest}"
+    user: "16541:16541"
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.Api.dll]
+    ports: ["127.0.0.1:18443:8443"]
+    environment:
+      <<: *https
+      DC_INGRESS_BIND_ADDRESS: 0.0.0.0
+      DC_INGRESS_PORT: "8443"
+      DC_CLIENT_CA: /run/secrets/gateway_ca
+      DC_SERVER_PFX: /run/secrets/ingress_tls
+      DC_INGRESS_DATABASE: "Host=${DC_PROD_PG_HOST:?Set the private PostgreSQL DNS name};Database=device_connect;Username=dc_ingress_login;Passfile=/run/secrets/ingress_pgpass;SSL Mode=VerifyFull;Root Certificate=/run/secrets/postgres_ca;Timeout=5;Command Timeout=20;Maximum Pool Size=40;Log Parameters=false;Include Error Detail=false"
+    secrets:
+      - source: ingress_settings
+        target: /app/appsettings.Production.json
+      - ingress_tls
+      - gateway_ca
+      - ingress_pgpass
+      - postgres_ca
+    networks: [ingress_private]
+
+  control:
+    <<: *runtime
+    image: "${DC_PROD_CONTROL_IMAGE:?Use the approved control OCI digest}"
+    user: "16542:16542"
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.ControlApi.dll]
+    ports: ["127.0.0.1:18444:8444"]
+    environment:
+      <<: *https
+      DC_CONTROL_BIND_ADDRESS: 0.0.0.0
+      DC_CONTROL_PORT: "8444"
+      DC_CONTROL_PFX: /run/secrets/control_tls
+      DC_OIDC_CA: /run/secrets/oidc_ca
+      DC_OIDC_AUTHORITY: "${DC_PROD_OIDC_ISSUER:?Set the approved private HTTPS issuer}"
+      DC_OIDC_AUDIENCE: "${DC_PROD_OIDC_AUDIENCE:?Set the exact control API audience}"
+      DC_CONTROL_DATABASE: "Host=${DC_PROD_PG_HOST:?Set the private PostgreSQL DNS name};Database=device_connect;Username=dc_control_login;Passfile=/run/secrets/control_pgpass;SSL Mode=VerifyFull;Root Certificate=/run/secrets/postgres_ca;Timeout=5;Command Timeout=20;Maximum Pool Size=24;Log Parameters=false;Include Error Detail=false"
+    secrets:
+      - source: control_settings
+        target: /app/appsettings.Production.json
+      - control_tls
+      - oidc_ca
+      - control_pgpass
+      - postgres_ca
+    networks: [control_private]
+
+networks:
+  ingress_private:
+    external: true
+    name: "${DC_PROD_INGRESS_NETWORK:?Set the dedicated ingress network}"
+  control_private:
+    external: true
+    name: "${DC_PROD_CONTROL_NETWORK:?Set the dedicated control network}"
+
+secrets:
+  ingress_settings:
+    file: "${DC_PROD_SECRET_ROOT:?Set the external protected configuration directory}/ingress/appsettings.Production.json"
+  ingress_tls:
+    file: "${DC_PROD_SECRET_ROOT}/ingress/server.pfx"
+  ingress_pgpass:
+    file: "${DC_PROD_SECRET_ROOT}/ingress/pgpass"
+  control_settings:
+    file: "${DC_PROD_SECRET_ROOT}/control/appsettings.Production.json"
+  control_tls:
+    file: "${DC_PROD_SECRET_ROOT}/control/server.pfx"
+  control_pgpass:
+    file: "${DC_PROD_SECRET_ROOT}/control/pgpass"
+  gateway_ca:
+    file: "${DC_PROD_SECRET_ROOT}/trust/gateway-ca.pem"
+  oidc_ca:
+    file: "${DC_PROD_SECRET_ROOT}/trust/oidc-ca.pem"
+  postgres_ca:
+    file: "${DC_PROD_SECRET_ROOT}/trust/postgres-ca.pem"

@@ -1,0 +1,185 @@
+# Private Linux deployment reference
+
+This layout runs the baseline ingress and control services as non-root Linux
+containers against a site-managed PostgreSQL database, OIDC issuer and PKI.
+It uses the same application images and migrations as the reference build.
+Enrollment, capture, artifact storage, relay, dispatch and Studio are outside
+the default deployment. An explicit worker overlay adds one approved
+tenant/facility parser lane after the local parser boundary is configured.
+
+This single-host reference is for a regulated site's engineering and staging
+validation. Release signatures, vendor/profile approval, tenant authorization,
+penetration and backup testing, availability targets and operational approval
+remain site gates. AWS ECS/Fargate, RDS and S3/KMS are the managed architecture
+mapping. This layout provisions no cloud infrastructure.
+
+## Network and trust boundaries
+
+| Source | Approved traffic |
+| --- | --- |
+| Gateway network | Site-managed TCP pass-through to host loopback 18443, preserving end-to-end gateway mTLS at Kestrel |
+| Operator/authorized subscriber network | Site-managed TCP pass-through to host loopback 18444, preserving HTTPS at Kestrel |
+| Ingress container network | PostgreSQL TCP 5432 and the approved private DNS resolver only |
+| Control container network | PostgreSQL TCP 5432, OIDC HTTPS at the configured issuer port, and the approved private DNS resolver only |
+| Optional worker container network | PostgreSQL TCP 5432 and the approved private DNS resolver only |
+| Separate local parser runtime | Approved Unix socket to the worker. Run the parser with no network, a read-only package and limits on processes, memory and CPU. |
+| Database/secret management | Private operator management segment and independently scoped maintenance identity |
+
+The host runs Docker Engine with Compose v2 and normal host UID mapping.
+Restrict host administration and Docker socket access to the site's deployment
+operators. The site provides distinct external ingress, control and optional
+worker networks. Use nonoverlapping subnets and enforce the destination allowlist
+in host firewall rules applicable to Docker forwarding. Check IPv4, IPv6 and
+routing between all segments. Separate Compose bridges alone do not enforce
+egress IP or hostname policy. The loopback mappings leave remote listeners to
+the host's separately managed allowlisted TCP proxy or firewall policy, keeping
+client certificate verification inside ingress. Use Docker Engine 28 or later
+and test listener reachability from outside the host. [Docker networking](https://docs.docker.com/engine/network/port-publishing/)
+
+Use site-approved server certificates for the resolver names that callers
+actually use. Ingress trusts the approved gateway client-authentication CA;
+its PostgreSQL device binding checks gateway revocation on requests. Control
+checks the exact HTTPS issuer and JWT audience. The issuer's discovery and
+JWKS URLs must be reachable on that same origin. Configure DNS and system time
+through the site baseline. PostgreSQL uses DNS hostname validation and an
+explicit site trust root. [Npgsql TLS](https://www.npgsql.org/doc/security)
+
+## Approvals and configuration
+
+Prepare a dedicated PostgreSQL 18 database named `device_connect` on the private
+data segment. A DBA owns provisioning and migration execution. The
+[baseline roles](../../ops/production/roles.sql) script
+creates separate restricted runtime logins on a fresh dedicated cluster.
+It leaves each login disabled until the credential manager issues a unique
+password and the DBA enables that login. Leave the worker login disabled when
+its overlay is absent. Provision passwords through the approved credential
+manager using SCRAM and restrict PostgreSQL connections in the service's
+network rules and `pg_hba.conf`. Runtime logins are never schema owners and have
+no migration or backup authority. The dispatcher grant role supports applying
+baseline migration 004 while its login and service remain absent.
+
+Use an authorized PostgreSQL service entry with TLS `verify-full`, exact host,
+database, maintenance login and an owner-only passfile on the controlled DBA
+host. The PostgreSQL migration batch acquires an advisory lock and keeps a
+migration checksum ledger. Apply baseline migrations from this revision on the
+approved empty database after roles exist, with shell pipefail enabled.
+
+```bash
+set -o pipefail
+psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance' -f ops/production/roles.sql
+python3 ops/migration-batch.py | psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance'
+```
+
+Use the site's authorized enrollment/provisioning process for actual gateway
+registrations, assignments and control principals. Provision no sample tenants
+or default users. Provision an exact `dc.worker_scope_grant` for
+`dc_worker_login` and its approved site if the parser-worker overlay is used.
+
+Keep the nonsecret site reference file outside the checkout. Start from
+`ops/production/site.env.example`. Select matching, reviewed application images
+using `registry/repository@sha256:<digest>` for the intended Linux architecture.
+Retain the source revision and the image, signature and SBOM attestations.
+The images use the existing per-service binaries under `/app`.
+
+The site secret manager places these files under `DC_PROD_SECRET_ROOT`. Keep the
+root itself owned and writable by approved host operators. Only the intended
+container UID should be able to read its private files. Set mode 0400 or 0600
+with the owning UID shown below. Give the trust files read access without
+group or other write access. Compose file secrets preserve host file permissions.
+[Docker file secret permissions](https://docs.docker.com/reference/compose-file/services/#secrets)
+
+| Relative path | Container UID | Content |
+| --- | --- | --- |
+| `ingress/appsettings.Production.json` | 16541 | JSON object with only `DC_SERVER_PFX_PASSWORD` |
+| `ingress/server.pfx` | 16541 | Ingress HTTPS leaf and chain with private key |
+| `ingress/pgpass` | 16541 | PostgreSQL passfile with an exact host/database/login entry for `dc_ingress_login` |
+| `control/appsettings.Production.json` | 16542 | JSON object with only `DC_CONTROL_PFX_PASSWORD` |
+| `control/server.pfx` | 16542 | Control HTTPS leaf and chain with private key |
+| `control/pgpass` | 16542 | Corresponding exact entry for `dc_control_login` |
+| `worker/pgpass` | 16543 | Corresponding exact entry for `dc_worker_login`, for the optional overlay |
+| `trust/gateway-ca.pem` | ingress read access | Approved gateway client CA |
+| `trust/oidc-ca.pem` | control read access | Approved HTTPS issuer CA |
+| `trust/postgres-ca.pem` | database client read access | Approved PostgreSQL server CA |
+
+Use separate certificates and passfiles. The Compose environment contains
+connection settings and passfile paths. Keep passfile content and PKCS#12
+passwords out of dotenv, shell history, command lines and rendered deployment
+reports. The container uses ASP.NET's production settings file at its default
+content root. The optional worker reads the PostgreSQL password directly through
+Npgsql's passfile support. [Npgsql connection settings](https://www.npgsql.org/doc/connection-string-parameters.html)
+
+## Render and launch in an approved site
+
+The commands below assume operator authorization for the site and correctly
+provisioned external resources. Render privately before starting services.
+
+```bash
+set -euo pipefail
+site=/etc/device-connect/site.env
+docker compose --env-file "$site" -f ops/production/compose.yaml config --quiet
+docker compose --env-file "$site" -f ops/production/compose.yaml config --format json \
+  | python3 ops/production/verify-plan.py
+docker compose --env-file "$site" -f ops/production/compose.yaml up -d
+```
+
+After verifying the independent signed parser package and configuring the
+runtime, add `-f ops/production/compose.worker.yaml` to all three commands.
+The parser operator stages an ACL-protected runtime socket, the launch nonce and
+a `deployments.json` approved for that exact package. Use the existing
+`Cloud.Worker` deployment records with `pluginId`, `packageVersion`,
+`manifestSha256`, `packageSha256`, `socketPath` and `nonceFile`. Set paths
+under `/ipc`, allow the worker's dedicated group 16530 to connect, and give
+directory/config/nonce write access exclusively to the approved parser runtime
+or installer identity. The worker's mount is read-only. Install and run the
+parser separately from the cloud worker under the approved local release
+mechanism. Use a new scoped identity and independently reviewed overlay for
+additional facilities.
+
+Test both local HTTPS listeners using approved CA material and a deliberately
+scoped probe. Ingress `/health/live` still requires a client certificate.
+An HTTP 204 on `/health/live` reflects process liveness. Probe the private
+database, OIDC discovery and a scoped application read separately before
+accepting traffic. Verify that requests with an unrelated gateway, token,
+issuer, audience or revoked credential fail, and test that a container cannot
+reach another service plane or an unapproved egress destination. A worker
+requires an observed successful parser handshake and one leased synthetic
+record result before dependent workflows are enabled.
+
+## Backups, recovery and operational data
+
+The site DBA owns encrypted PostgreSQL base backups and protected WAL
+archiving/PITR. Keep backup storage, encryption recovery keys and restore access
+separate from the runtime logins and service host. Include schema/version
+ledger, immutable source and receipts, job leases/fences, revisions, outbox and
+audit after verifying that the configured PostgreSQL role/policy preserves all
+scopes. When separately enabling optional integrations, include immutable
+object versions, key material under the approved backup policy, relay cursors,
+application receipts and uncertain delivery states in the restore plan. Record
+recovery points and retention horizons per failure domain.
+
+Rehearse restoration into a new isolated environment with outbound delivery
+blocked. Reconcile acknowledged source identities and hashes, each committed
+receipt, pending jobs, current fences and downstream confirmations before
+enabling replay or authorizing cleanup. Hold missing versions and uncertain
+external outcomes for operator review. Keep intact backups available during
+repair. Measure the recovery point and time on the approved dataset. The design
+targets an RPO of at most 15 minutes and an RTO of at most four hours for the
+declared rehearsal scope. These are targets awaiting site evidence.
+[PostgreSQL PITR](https://www.postgresql.org/docs/current/continuous-archiving.html)
+
+The container configuration keeps bounded local logs and warning-level app
+output. Collect approved operational counters, finite error codes, process
+state, queue ages and storage levels through the site's redacted pipeline.
+Restrict raw fallback logs to the service operators. Exclude authorization
+headers, request bodies, OIDC tokens, endpoint credentials, certificate keys,
+raw artifact contents, device identifiers and patient data from exported
+diagnostics. Keep protected application audit and evidence separate from
+operational logs and apply the site's independently approved access and
+retention policy.
+
+Verify secret rotation with a controlled recreate of only the affected app
+container so it reopens file-mounted credentials. Plan coordinated DB password
+cutover and short-lived previous deployment handling with the site DBA. For
+rollback, use a signed previously approved image compatible with already
+applied migrations. Preserve evidence and recorded receipt state. A destructive
+schema downgrade requires a separate prepared restore and reconciliation.
