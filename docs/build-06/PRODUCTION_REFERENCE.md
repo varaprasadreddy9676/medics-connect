@@ -564,6 +564,24 @@ environment. Specify `--enrollment` when deploying that service on this host.
 python3 -B ops/production/verify-pilot.py --route relay   --site-env /etc/device-connect/site.env --enrollment
 ```
 
+After starting the chosen stack, add the exact Docker Compose project name
+to verify the running images. The checked-in private cloud models default to
+`device-connect-private`.
+
+```bash
+python3 -B ops/production/verify-pilot.py --route relay --site-env /etc/device-connect/site.env \
+  --running-project device-connect-private --running-evidence /protected/pilot-running-images.json
+```
+
+The read-only check requires one running container for each service in the
+selected profile. It compares each container's immutable image reference and
+actual image ID against the local image for the configured digest. It refuses
+stopped, unexpected, unhealthy or changing containers. The report records
+the selected route, timestamp, image references and IDs. It excludes
+container IDs, environment variables and secret mounts. Docker health is
+`null` when the image has no health check. Collect HTTPS, HIS receipt and
+other end-to-end checks separately.
+
 After the approved database migration, add
 `--pg-service dc-maintenance` to read the live migration ledger. The command
 uses a read-only transaction over verified TLS and compares the recorded

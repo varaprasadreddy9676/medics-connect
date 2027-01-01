@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Check the selected private pilot Compose model and optionally the deployed migration ledger."""
+"""Check the private pilot deployment, with optional running images and PostgreSQL evidence."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,15 @@ SELECT json_build_object(
 );
 ROLLBACK;
 """
+
+
+CONTAINER_PROJECTION = (
+    '{"id":{{json .Id}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},'
+    '"service":{{json (index .Config.Labels "com.docker.compose.service")}},'
+    '"oneOff":{{json (index .Config.Labels "com.docker.compose.oneoff")}},'
+    '"reference":{{json .Config.Image}},"imageId":{{json .Image}},"state":{{json .State.Status}},'
+    '"startedAt":{{json .State.StartedAt}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}}'
+)
 
 
 class CheckFailed(Exception):
@@ -60,6 +70,61 @@ def check_deployment(args):
     if set(model["services"]) != expected:
         raise CheckFailed("The resolved model did not include the selected site roles.")
     print(f"PASS private {args.route} Compose profile and runtime guard.")
+    return {name: model["services"][name]["image"] for name in sorted(expected)}
+
+
+def write_private_json(path, record):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as output:
+        json.dump(record, output, indent=2, sort_keys=True)
+        output.write("\n")
+        output.flush()
+        os.fsync(output.fileno())
+
+
+def check_running_images(project, expected):
+    def project_containers():
+        output = run(["docker", "container", "ls", "--all", "--no-trunc",
+                      "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}"],
+                     "Could not list the selected Compose project's containers.")
+        ids = output.splitlines()
+        if len(ids) != len(expected) or len(set(ids)) != len(ids) or any(
+                not re.fullmatch(r"[a-f0-9]{64}", container_id) for container_id in ids):
+            raise CheckFailed("The running project must contain exactly one container per selected service.")
+        return sorted(ids)
+
+    def inspect(ids):
+        output = run(["docker", "container", "inspect", "--format", CONTAINER_PROJECTION, *ids],
+                     "Could not inspect the selected project's containers.")
+        records = [json.loads(line) for line in output.splitlines()]
+        if [record["id"] for record in records] != ids:
+            raise CheckFailed("The inspected containers differ from the selected project.")
+        return records
+
+    ids = project_containers()
+    original = inspect(ids)
+    running = {}
+    for record in original:
+        service = record["service"]
+        if record["project"] != project or record["oneOff"].lower() != "false" or (
+                service not in expected or service in running):
+            raise CheckFailed("The running project contains an unexpected or duplicate service.")
+        if record["state"] != "running" or record["health"] not in (None, "healthy"):
+            raise CheckFailed(f"The container for {service} is stopped or has a nonhealthy Docker health check.")
+        reference = expected[service]
+        if record["reference"] != reference or not re.fullmatch(r"sha256:[a-f0-9]{64}", record["imageId"]):
+            raise CheckFailed(f"The running container for {service} does not use its configured image reference.")
+        image_id = run(["docker", "image", "inspect", "--format", "{{.Id}}", reference],
+                       f"Could not read the local configured image for {service}.").strip()
+        if record["imageId"] != image_id:
+            raise CheckFailed(f"The running image ID for {service} differs from its configured digest.")
+        running[service] = {"imageReference": reference, "imageId": image_id, "state": record["state"],
+                            "dockerHealth": record["health"]}
+
+    if project_containers() != ids or inspect(ids) != original:
+        raise CheckFailed("The running containers changed during verification. Repeat with a stable deployment.")
+    print(f"PASS all {len(running)} running service images match their configured digests.")
+    return running
 
 
 def check_migrations(args):
@@ -145,12 +210,7 @@ def check_restore_evidence(args):
             evidence["outcome"] != "APPLICATION_CONFIRMED"):
         raise CheckFailed("The recovered evidence does not match the selected event and route.")
     if args.export_evidence:
-        fd = os.open(args.export_evidence, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as record:
-            json.dump(evidence, record, indent=2, sort_keys=True)
-            record.write("\n")
-            record.flush()
-            os.fsync(record.fileno())
+        write_private_json(args.export_evidence, evidence)
         print("PASS saved the selected capture and receipt digests to a new protected file.")
     else:
         with args.compare_evidence.open("rb") as original:
@@ -183,6 +243,8 @@ def main():
     parser.add_argument("--enrollment", action="store_true", help="Verify the optional enrollment deployment overlay.")
     parser.add_argument("--pg-service", help="Read the live checksum ledger using this approved libpq service.")
     parser.add_argument("--compose-executable", help="Use an installed standalone Compose executable.")
+    parser.add_argument("--running-project", help="Verify the images of this running Docker Compose project.")
+    parser.add_argument("--running-evidence", type=Path, help="Write verified running image IDs to a new private file.")
     parser.add_argument("--event-scope", type=Path, help="Protected JSON selector for one approved capture event.")
     parser.add_argument("--pending-work", action="store_true",
                         help="Include scoped queue and fence fingerprints in event recovery evidence.")
@@ -190,12 +252,23 @@ def main():
     evidence.add_argument("--export-evidence", type=Path, help="Write original capture and receipt digests to a new private file.")
     evidence.add_argument("--compare-evidence", type=Path, help="Compare restored evidence against the original private file.")
     args = parser.parse_args()
+    if args.running_project and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", args.running_project):
+        parser.error("Select an exact lowercase Docker Compose project name.")
+    if args.running_evidence and not args.running_project:
+        parser.error("--running-evidence requires --running-project.")
     if args.pending_work and not args.event_scope:
         parser.error("--pending-work requires an approved event selector.")
     if bool(args.event_scope) != bool(args.export_evidence or args.compare_evidence) or (args.event_scope and not args.pg_service):
         parser.error("Evidence comparison requires --pg-service, --event-scope, and one evidence output or comparison file.")
     try:
-        check_deployment(args)
+        images = check_deployment(args)
+        if args.running_project:
+            running = check_running_images(args.running_project, images)
+            if args.running_evidence:
+                write_private_json(args.running_evidence, {"schemaVersion": "1.0", "route": args.route,
+                                                         "project": args.running_project,
+                                                         "observedAtUtc": datetime.now(timezone.utc).isoformat(),
+                                                         "services": running})
         if args.pg_service:
             check_migrations(args)
         if args.event_scope:
