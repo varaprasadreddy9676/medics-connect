@@ -117,12 +117,25 @@ await retryWorker.SetDeadlineExpiredAsync(expiringEvent, cancellation);
 Require(await worker.ClaimAsync(retryWorker.Scope, cancellation) is null,
     "The spent fixture event remained eligible for another retry.");
 
-var applicationEvent = await retryWorker.AddEventAsync(cancellation, attemptLimit: 1);
+var applicationEvent = await retryWorker.AddEventAsync(cancellation, attemptLimit: 2);
 var delivery = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
     throw new InvalidOperationException("Expected the final evidence suite event.");
 Require(delivery.EventId == applicationEvent, "A delayed unrelated retry replaced the fixture event.");
-Require(await worker.CompleteAsync(delivery, new SendObservation(SendOutcome.RemoteFailure, 503), cancellation) &&
-    await retryWorker.StateAsync(applicationEvent, cancellation) == "UNCERTAIN",
+Require(await worker.CompleteAsync(delivery,
+    new SendObservation(SendOutcome.RemoteFailure, 503, TimeSpan.FromSeconds(9)), cancellation) &&
+    await retryWorker.StateAsync(applicationEvent, cancellation) == "PENDING" &&
+    await retryWorker.DueAtLeastAsync(applicationEvent, 8, cancellation) &&
+    await worker.ClaimAsync(retryWorker.Scope, cancellation) is null,
+    "The first 5xx did not schedule a bounded retry or allowed an early claim.");
+await retryWorker.MakeDueAsync(applicationEvent, cancellation);
+var automaticRetry = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
+    throw new InvalidOperationException("Expected an automatic retry after the fixture became due.");
+Require(automaticRetry.EventId == applicationEvent && automaticRetry.Attempt == 2 &&
+    automaticRetry.AttemptId != delivery.AttemptId && automaticRetry.Body.AsSpan().SequenceEqual(delivery.Body),
+    "The automatic 5xx retry changed event evidence or reused the attempt identity.");
+Require(await worker.CompleteAsync(automaticRetry, new SendObservation(SendOutcome.RemoteFailure, 503), cancellation) &&
+    await retryWorker.StateAsync(applicationEvent, cancellation) == "UNCERTAIN" &&
+    await worker.ClaimAsync(retryWorker.Scope, cancellation) is null,
     "An exhausted 5xx with unknown application outcome was falsely recorded as rejection.");
 var authorizedRetry = Guid.NewGuid();
 Require(await retryWorker.SafeRetryAsync(control, applicationEvent, authorizedRetry, cancellation) == "REQUEUED",
@@ -131,13 +144,25 @@ Require(await retryWorker.SafeRetryAsync(control, applicationEvent, authorizedRe
     "Operator retry was not idempotent.");
 var retried = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
     throw new InvalidOperationException("Expected same-event retry following authorized request.");
-Require(retried.EventId == applicationEvent && retried.Attempt == 2, "The operator request changed the event identity.");
+Require(retried.EventId == applicationEvent && retried.Attempt == 3, "The operator request changed the event identity.");
 await retryWorker.CommitReceiptFixtureAsync(control, applicationEvent, cancellation);
 Require(!await worker.CompleteAsync(retried, new SendObservation(SendOutcome.TransportAccepted, 200), cancellation) &&
     await retryWorker.StateAsync(applicationEvent, cancellation) == "APPLICATION_CONFIRMED" &&
-    await retryWorker.AttemptEvidenceCountAsync(applicationEvent, cancellation) == 2,
+    await retryWorker.AttemptEvidenceCountAsync(applicationEvent, cancellation) == 3,
     "A late HTTP completion downgraded durable application evidence or lost an immutable attempt.");
 Console.WriteLine("PASS bounded 5xx, audited idempotent operator requeue, and receipt-first application confirmation fence.");
+
+var refusedEvent = await retryWorker.AddEventAsync(cancellation);
+var refusedLease = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
+    throw new InvalidOperationException("Expected the permanent transport refusal fixture.");
+Require(refusedLease.EventId == refusedEvent &&
+    await worker.CompleteAsync(refusedLease, new SendObservation(SendOutcome.Rejected, 403), cancellation) &&
+    await retryWorker.StateAsync(refusedEvent, cancellation) == "DEAD_LETTER" &&
+    !await retryWorker.HasUnresolvedApplicationAsync(refusedEvent, cancellation) &&
+    await retryWorker.AttemptEvidenceCountAsync(refusedEvent, cancellation) == 1 &&
+    await worker.ClaimAsync(retryWorker.Scope, cancellation) is null,
+    "A permanent HTTP refusal with no ambiguous evidence did not dead-letter without retry.");
+Console.WriteLine("PASS permanent transport refusal dead-letters without an application outcome or automatic retry.");
 return 0;
 
 static NpgsqlDataSource OpenSynthetic(string variable)
@@ -311,6 +336,12 @@ internal sealed class FixtureAsync(NpgsqlDataSource admin, RouteScope scope, Gui
     public Task SetDeadlineExpiredAsync(Guid eventId, CancellationToken cancellationToken) =>
         ExecuteAsync(admin, """
             UPDATE dc.delivery SET deadline_at=clock_timestamp()-interval '1 second'
+            WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination AND event_id=@event
+            """, eventId, cancellationToken);
+
+    public Task MakeDueAsync(Guid eventId, CancellationToken cancellationToken) =>
+        ExecuteAsync(admin, """
+            UPDATE dc.delivery SET due_at=clock_timestamp()-interval '1 second'
             WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination AND event_id=@event
             """, eventId, cancellationToken);
 

@@ -58,6 +58,17 @@ public sealed class PackageTests
                 PackageArchive.VerifyAndStage(archive, stage, digest, platform,
                     trust with { RevocationSnapshotExpiresAt = now }, now));
 
+            var traversal = Path.Combine(directory.FullName, "traversal.dcplugin");
+            File.Copy(archive, traversal);
+            using (var zip = ZipFile.Open(traversal, ZipArchiveMode.Update))
+            using (var marker = new StreamWriter(zip.CreateEntry("bin/../../../escaped-marker.txt").Open()))
+                marker.Write("synthetic traversal probe");
+            var refusedArchive = Assert.Throws<InvalidDataException>(() =>
+                PackageArchive.VerifyAndStage(traversal, stage, digest, platform, trust, now));
+            Assert.Equal("PACKAGE_ARCHIVE_ENTRY_REFUSED", refusedArchive.Message);
+            Assert.False(File.Exists(Path.Combine(directory.FullName, "escaped-marker.txt")));
+            Assert.Empty(Directory.EnumerateFileSystemEntries(stage));
+
             var package = PackageArchive.VerifyAndStage(archive, stage, digest, platform, trust, now);
             Assert.Equal(digest, package.ManifestSha256);
             var executable = Path.Combine(package.Directory, package.Manifest.EntryPoint);

@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../src/DeviceConnect.Infrastructure.Postgres/DeviceConnect.Infrastructure.Postgres.csproj" />
     <ProjectReference Include="../../src/DeviceConnect.Cloud.Api/DeviceConnect.Cloud.Api.csproj" ReferenceOutputAssembly="false" />
     <None Include="../../contracts/fixtures/raw-envelope.v1.json" Link="raw-envelope.v1.json" CopyToOutputDirectory="PreserveNewest" />

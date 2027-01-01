@@ -32,8 +32,14 @@ foreach (var group in new[] { "captureCommands", "capturePolicy", "relayOutcomes
 var missingContext = await Detail(primary);
 Expect(missingContext, 200);
 ExpectReason(missingContext, "CONTEXT_UNMATCHED");
+Expect(await ReadResult(primary, primary.Raw), 404);
+await fixture.AssertDecisionCountAsync(0);
 var matching = new Identifier("urn:dc:demo:order", "TEST-ORDER-1001");
 var context = new ContextRequest("1.0", primary.Facility.ToString(), matching, null, "1", "ACTIVE");
+var wrongIssuer = await WriteContext(primary, context with { Identifier = matching with { System = "urn:dc:other:order" } },
+    "wrong-issuer");
+Expect(wrongIssuer, 201);
+ExpectReason(await Detail(primary), "CONTEXT_UNMATCHED");
 var written = await WriteContext(primary, context, "ctx-1");
 Expect(written, 201);
 var contextId = written.Payload!.Value.GetProperty("contextId").GetString()!;
@@ -42,6 +48,10 @@ Expect(await WriteContext(primary, context with { State = "CANCELLED" }, "ctx-1"
 Expect(await WriteContext(foreign, context, "foreign"), 403);
 
 var approval = new ApproveRequest("1.0", 1, contextId, 1, "Synthetic source evidence verified.");
+Expect(await Approve(primary, primary.Raw, approval with
+{
+    ContextId = wrongIssuer.Payload!.Value.GetProperty("contextId").GetString()!
+}, "same-identifier-wrong-issuer"), 422);
 Expect(await Approve(foreign, primary.Raw, approval, "foreign-approve"), 404);
 Expect(await Approve(primary, primary.Raw, approval with { ContextId = Guid.NewGuid().ToString() }, "wrong-context"), 422);
 Expect(await Approve(primary, primary.Raw, approval, "wrong-context"), 409);
@@ -53,6 +63,7 @@ Expect(await WriteContext(primary, context with { State = "CANCELLED", SourceVer
 Expect(await Approve(primary, primary.Raw, approval, "invalid-after-cancel"), 422);
 ExpectReason(await Detail(primary), "CONTEXT_CANCELLED");
 Expect(await WriteContext(primary, context with { SourceVersion = "3" }, "reactivate"), 201);
+Expect(await Approve(primary, primary.Raw, approval, "stale-active-context"), 422);
 approval = approval with { ContextVersion = 3 };
 
 await fixture.InjectApprovalFailureAsync();
@@ -71,7 +82,12 @@ if (concurrent.Count(a => a.Status == 201) != 1 || concurrent.Count(a => a.Statu
     throw new InvalidOperationException("Expected one approval and one version conflict.");
 var accepted = concurrent.Single(a => a.Status == 201).Payload!.Value;
 var winner = concurrent[0].Status == 201 ? "approve-a" : "approve-b";
-Expect(await Approve(primary, primary.Raw, approval, winner), 200);
+var approvalReplay = await Approve(primary, primary.Raw, approval, winner);
+Expect(approvalReplay, 200);
+if (approvalReplay.Payload is not { } repeated ||
+    repeated.GetProperty("eventId").GetGuid() != accepted.GetProperty("eventId").GetGuid() ||
+    repeated.GetProperty("resultId").GetGuid() != accepted.GetProperty("resultId").GetGuid())
+    throw new InvalidOperationException("Approval replay changed its result or event identity.");
 await fixture.AssertDecisionCountAsync(1);
 
 var resultId = accepted.GetProperty("resultId").GetGuid();
@@ -79,14 +95,24 @@ var eventId = accepted.GetProperty("eventId").GetGuid();
 Expect(await ReadResult(foreign, resultId), 404);
 var representation = await ReadResult(primary, resultId);
 Expect(representation, 200);
-var observations = representation.Payload!.Value.GetProperty("observations");
-if (observations[1].GetProperty("valueOriginal").GetString() != "16.00" ||
-    observations[1].GetProperty("unitOriginal").ValueKind != JsonValueKind.Null)
-    throw new InvalidOperationException("Result loses original precision or invents a wire unit.");
+var result = representation.Payload!.Value;
+var observations = result.GetProperty("observations");
+if (observations[0].GetProperty("laterality").GetString() != "right" ||
+    observations[1].GetProperty("laterality").GetString() != "left" ||
+    observations[0].GetProperty("valueOriginal").GetString() != "15.0" ||
+    observations[1].GetProperty("valueOriginal").GetString() != "16.00" ||
+    observations.EnumerateArray().Any(observation => observation.GetProperty("unitOriginal").ValueKind != JsonValueKind.Null ||
+        observation.GetProperty("unitProfileDeclared").GetString() != "mmHg") ||
+    result.GetProperty("provenance").GetProperty("sourceObservedAt").ValueKind != JsonValueKind.Null)
+    throw new InvalidOperationException("Result changes original precision, laterality, source time or wire units.");
 
 var receipt = new ConsumerReceiptRequest("1.0", eventId.ToString(), resultId.ToString(), 1,
     Guid.NewGuid().ToString(), "APPLICATION_CONFIRMED", "synthetic-commit", WireJson.Utc(DateTimeOffset.UtcNow));
 Expect(await ReportReceipt(foreign, receipt), 404);
+var otherRecipient = await fixture.AddOtherDestinationActorAsync(primary);
+Expect(await ReportReceipt(primary with { DestinationActor = otherRecipient }, receipt), 404);
+Expect(await ReportReceipt(primary, receipt with { EventId = Guid.NewGuid().ToString("D") }), 404);
+Expect(await ReportReceipt(primary, receipt with { ResultId = Guid.NewGuid().ToString("D") }), 404);
 var unknown = receipt with { ReceiptId = Guid.NewGuid().ToString(), Outcome = "UNCERTAIN", ExternalCommitRef = null };
 Expect(await ReportReceipt(primary, unknown), 201);
 await fixture.AssertAmbiguousAsync(eventId, expected: true);
@@ -95,6 +121,28 @@ await fixture.AssertAmbiguousAsync(eventId, expected: false);
 Expect(await ReportReceipt(primary, receipt), 200);
 Expect(await ReportReceipt(primary, receipt with { ExternalCommitRef = "conflicting-ref" }), 409);
 Expect(await ReportReceipt(primary, receipt with { ReceiptId = Guid.NewGuid().ToString() }), 409);
+
+var rejectContext = await WriteContext(foreign, context with { FacilityId = foreign.Facility.ToString("D") }, "rejected-context");
+Expect(rejectContext, 201);
+var rejectedApproval = await Approve(foreign, foreign.Raw, approval with
+{
+    ContextId = rejectContext.Payload!.Value.GetProperty("contextId").GetString()!, ContextVersion = 1
+}, "reject-target-approval");
+Expect(rejectedApproval, 201);
+var rejectedResult = rejectedApproval.Payload!.Value;
+var rejected = receipt with
+{
+    EventId = rejectedResult.GetProperty("eventId").GetGuid().ToString("D"),
+    ResultId = rejectedResult.GetProperty("resultId").GetGuid().ToString("D"),
+    ReceiptId = Guid.NewGuid().ToString("D"), Outcome = "APPLICATION_REJECTED", ExternalCommitRef = null
+};
+Expect(await ReportReceipt(foreign, rejected), 201);
+Expect(await ReportReceipt(foreign, rejected), 200);
+Expect(await ReportReceipt(foreign, rejected with
+{
+    ReceiptId = Guid.NewGuid().ToString("D"), Outcome = "APPLICATION_CONFIRMED", ExternalCommitRef = "conflicting-commit"
+}), 409);
+await fixture.AssertRejectedAsync(Guid.Parse(rejected.EventId));
 Console.WriteLine("Device Connect exact-context, approval rollback, tenant scope and application receipt smoke passed.");
 
 Task<Reply> WriteContext(Site site, ContextRequest request, string key) =>

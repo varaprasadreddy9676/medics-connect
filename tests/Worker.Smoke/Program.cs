@@ -115,7 +115,8 @@ try
     var collision = await Ingest(main, 3, "ORIGINAL", right: "15.1");
     await Complete(await Claim(collision), processor, "SOURCE_MESSAGE_COLLISION");
     var sameMeasurements = await Ingest(main, 4, "DISTINCT");
-    await Complete(await Claim(sameMeasurements), processor, "AWAITING_REVIEW");
+    var originalMeasurements = await Claim(sameMeasurements);
+    await Complete(originalMeasurements, processor, "AWAITING_REVIEW");
     Check(await JobOutcome(first) == "SOURCE_MESSAGE_COLLISION",
         "collision also holds the earlier source awaiting review");
     var invalid = await Ingest(main, 5, "MALFORMED", right: "garbage");
@@ -130,8 +131,15 @@ try
         WHERE raw_id = @raw
         """, ("raw", sameMeasurements));
     await Complete(await Claim(sameMeasurements), processor, "AWAITING_REVIEW");
-    Check((long?)await Scalar("SELECT count(DISTINCT output_sha256) FROM dc.parse_candidate WHERE raw_id = @raw",
-        ("raw", sameMeasurements)) == 1, "reprocess preserves deterministic output");
+    Check(await Scalar("""
+        SELECT (SELECT count(*)=2 AND count(DISTINCT output_sha256)=1 FROM dc.parse_candidate WHERE raw_id=@raw)
+            AND EXISTS (SELECT FROM dc.parse_candidate WHERE raw_id=@raw AND attempt_id=@attempt
+                AND right_value='15.0' AND left_value='16.00')
+            AND EXISTS (SELECT FROM dc.parse_attempt WHERE raw_id=@raw AND attempt_id=@attempt AND status='PARSED')
+            AND EXISTS (SELECT FROM dc.raw_record WHERE raw_id=@raw AND payload=@payload)
+        """, ("raw", sameMeasurements), ("attempt", originalMeasurements.AttemptId),
+        ("payload", Encoding.ASCII.GetBytes("DC1|MID=DISTINCT|CTX=TEST-ORDER-1001|R=15.0|L=16.00\n"))) is true,
+        "reprocessing preserves exact bytes, the original attempt and both deterministic candidates");
 
     var missing = await Ingest(unavailable, 1, "NO_LOCK");
     await Complete(await Claim(missing), processor, "BLOCKED_VERSION");

@@ -244,6 +244,32 @@ public sealed class DirectDeliveryTests : IDisposable
         Assert.Equal(posted[0], posted[1]);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SuccessfulHttpResponseCannotConfirmADifferentReceiptOrEvent(bool wrongReceiptId)
+    {
+        var receipt = new ApplicationReceipt("1.0", EventId, ResultId, 1, Guid.NewGuid().ToString("D"),
+            "APPLICATION_CONFIRMED", "synthetic-commit", WireJson.Utc(clock.GetUtcNow()));
+        var work = new ReceiptWork(receipt, JsonSerializer.SerializeToUtf8Bytes(receipt, WireJson.Options), "unused", 1);
+        var foreignId = Guid.NewGuid().ToString("D");
+        var acceptance = new AcceptedReceipt(wrongReceiptId ? foreignId : receipt.ReceiptId,
+            wrongReceiptId ? receipt.EventId : foreignId, receipt.ResultId, receipt.Revision, receipt.Outcome,
+            WireJson.Utc(clock.GetUtcNow()));
+
+        using var identity = new HttpClient(new HttpStub((_, _) => Task.FromResult(Json(HttpStatusCode.OK,
+            new { access_token = "synthetic.consumer.token", token_type = "Bearer", expires_in = 60 }))));
+        using var cloud = new HttpClient(new HttpStub((_, _) => Task.FromResult(Json(HttpStatusCode.Created, acceptance))))
+        { BaseAddress = Origin };
+        using var tokens = new ClientCredentials(identity, TokenEndpoint, "source", "synthetic-test", clock);
+
+        var report = await new CloudConsumerClient(cloud, tokens, clock).ReportAsync(work, CancellationToken.None);
+
+        Assert.False(report.Confirmation);
+        Assert.True(report.PermanentRefusal);
+        Assert.Equal("RECEIPT_CONFIRMATION_MISMATCH", report.Issue);
+    }
+
     [Fact]
     public async Task ManualWorkspaceStagesVerifiedTransportAndSaveCommitsOneExactReceipt()
     {

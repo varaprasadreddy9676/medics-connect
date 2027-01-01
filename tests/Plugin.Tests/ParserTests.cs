@@ -6,6 +6,11 @@ using DeviceConnect.Plugin.SampleParser;
 using DeviceConnect.Plugin.Sdk;
 using Google.Protobuf;
 using Grpc.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Xunit;
 
 namespace DeviceConnect.Plugin.Tests;
@@ -65,6 +70,80 @@ public sealed class ParserTests
     [UnsupportedOSPlatform("windows")]
     public Task IndependentParserExecutableUsesPrivateGrpcSocket() =>
         RunParserExecutable(typeof(ReferenceParser).Assembly.Location, "1.0.0", Manifest);
+
+    [UnixFact]
+    [UnsupportedOSPlatform("windows")]
+    public Task LocalGrpcEnforcesTheParseDeadline() =>
+        AssertRejectedReply(ReplyFault.WaitForCancellation, StatusCode.DeadlineExceeded);
+
+    [UnixFact]
+    [UnsupportedOSPlatform("windows")]
+    public Task LocalGrpcRejectsAnOversizedReplyAtTheClient() =>
+        AssertRejectedReply(ReplyFault.Oversize, StatusCode.ResourceExhausted);
+
+    [UnsupportedOSPlatform("windows")]
+    private static async Task AssertRejectedReply(ReplyFault fault, StatusCode expectedStatus)
+    {
+        var directory = Directory.CreateTempSubdirectory("dc-f-");
+        var path = Path.Combine(directory.FullName, "parser.sock");
+        try
+        {
+            File.SetUnixFileMode(directory.FullName, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var identity = new ParserIdentity("dc.parser.sim-line", "1.0.0", Manifest, Nonce);
+            var parser = new FaultingParser(identity, fault);
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.Configuration.Sources.Clear();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(options =>
+                options.ListenUnixSocket(path, listen => listen.Protocols = HttpProtocols.Http2));
+            builder.Services.AddSingleton(parser);
+            builder.Services.AddGrpc(options => options.MaxSendMessageSize = ParserWire.MaxReplyBytes * 2);
+            await using var host = builder.Build();
+            host.MapGrpcService<FaultingParser>();
+            using var startup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await ParserApp.StartAsync(host, path, startup.Token);
+            using var client = new ParserClient(path, identity);
+
+            var error = await Assert.ThrowsAsync<RpcException>(() => client.ParseAsync(Request(Fixture), "SIM-0001"));
+            Assert.Equal(expectedStatus, error.StatusCode);
+            Assert.True(parser.ParseReached.Task.IsCompletedSuccessfully);
+            if (fault == ReplyFault.WaitForCancellation)
+                await parser.ParseCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private enum ReplyFault { WaitForCancellation, Oversize }
+
+    private sealed class FaultingParser(ParserIdentity identity, ReplyFault fault) : ParserPlugin.ParserPluginBase
+    {
+        internal TaskCompletionSource ParseReached { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ParseCanceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<HandshakeReply> Handshake(HandshakeRequest request, ServerCallContext context) =>
+            Task.FromResult(identity.Respond(request));
+
+        public override async Task<ParseReply> Parse(ParseRequest request, ServerCallContext context)
+        {
+            ParseReached.SetResult();
+            if (fault == ReplyFault.WaitForCancellation)
+            {
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, context.CancellationToken); }
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+                {
+                    ParseCanceled.SetResult();
+                    throw;
+                }
+            }
+
+            var reply = await new ReferenceParser(identity).Parse(request, context);
+            reply.Fields[0].OriginalValue = new string('x', ParserWire.MaxReplyBytes + 1);
+            return reply;
+        }
+    }
 
     [UnsupportedOSPlatform("windows")]
     internal static async Task RunParserExecutable(string assemblyPath, string version, string manifestDigest)

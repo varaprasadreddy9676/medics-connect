@@ -100,6 +100,34 @@ internal sealed class ReviewFixture(string adminDsn)
     internal Task ClearApprovalFailureAsync() =>
         ExecuteAsync("DROP TRIGGER test_fail_delivery ON dc.delivery; DROP FUNCTION dc.test_fail_delivery()");
 
+    internal async Task<TokenActor> AddOtherDestinationActorAsync(Site owner)
+    {
+        var subject = "different-destination";
+        await ExecuteAsync("""
+            INSERT INTO dc.destination VALUES (@tenant,@facility,@destination,FALSE,TRUE,'https://127.0.0.1:9447/','test');
+            INSERT INTO dc.control_principal (issuer,subject,tenant_id,facility_id,actor_id,actor_kind,allowed_scopes,destination_id)
+            VALUES (@issuer,@subject,@tenant,@facility,gen_random_uuid(),'DESTINATION_CLIENT',ARRAY['receipts:write'],@destination)
+            """, ("tenant", owner.Tenant), ("facility", owner.Facility), ("destination", Guid.NewGuid()),
+            ("issuer", Issuer), ("subject", subject));
+        return owner.DestinationActor with { Subject = subject, Scopes = ["receipts:write"] };
+    }
+
+    internal async Task AssertRejectedAsync(Guid eventId)
+    {
+        await using var connection = new NpgsqlConnection(adminDsn);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("""
+            SELECT (SELECT count(*) FROM dc.consumer_receipt WHERE event_id=@event)=1
+                AND EXISTS (SELECT FROM dc.consumer_receipt WHERE event_id=@event AND outcome='APPLICATION_REJECTED'
+                    AND external_commit_ref IS NULL)
+                AND EXISTS (SELECT FROM dc.delivery WHERE event_id=@event AND state='APPLICATION_REJECTED'
+                    AND NOT ambiguous_attempt AND lease_token IS NULL AND lease_expires_at IS NULL)
+            """, connection);
+        command.Parameters.AddWithValue("event", eventId);
+        if (await command.ExecuteScalarAsync() is not true)
+            throw new InvalidOperationException("Exact application rejection was not retained as the terminal delivery outcome.");
+    }
+
     internal async Task AssertDecisionCountAsync(int expected)
     {
         await using var connection = new NpgsqlConnection(adminDsn);
@@ -107,10 +135,11 @@ internal sealed class ReviewFixture(string adminDsn)
         await using var command = new NpgsqlCommand("""
             SELECT (SELECT count(*) FROM dc.technical_decision) AS decisions,
                    (SELECT count(*) FROM dc.result_revision) AS revisions,
-                   (SELECT count(*) FROM dc.outbox) AS events, (SELECT count(*) FROM dc.delivery) AS deliveries
+                   (SELECT count(*) FROM dc.outbox) AS events, (SELECT count(*) FROM dc.delivery) AS deliveries,
+                   (SELECT count(*) FROM dc.audit WHERE code='TECHNICALLY_APPROVED') AS approval_audits
             """, connection);
         await using var row = await command.ExecuteReaderAsync();
-        if (!await row.ReadAsync() || Enumerable.Range(0, 4).Any(index => row.GetInt64(index) != expected))
+        if (!await row.ReadAsync() || Enumerable.Range(0, 5).Any(index => row.GetInt64(index) != expected))
             throw new InvalidOperationException("Technical decision, revision, event and delivery are inconsistent.");
     }
 

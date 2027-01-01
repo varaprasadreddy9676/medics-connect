@@ -2,11 +2,16 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using DeviceConnect.Contracts;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Npgsql;
 
 if (args.Length != 1)
@@ -111,6 +116,11 @@ try
             """);
         await Expect(Post(a, fixture), HttpStatusCode.ServiceUnavailable, "STORAGE_UNAVAILABLE");
         await Expect(a.GetAsync(ReceiptPath(fixture.RawId)), HttpStatusCode.NotFound);
+        Check(await Scalar("""
+            SELECT NOT EXISTS (SELECT FROM dc.raw_record WHERE raw_id=@raw)
+                AND NOT EXISTS (SELECT FROM dc.receipt WHERE raw_id=@raw)
+                AND NOT EXISTS (SELECT FROM dc.parse_job WHERE raw_id=@raw)
+            """, ("raw", Guid.Parse(fixture.RawId))) is true, "failed job insert rolled back all three rows");
         Check((long)(await Scalar("SELECT expected_sequence FROM dc.assignment WHERE tenant_id = @tenant",
             ("tenant", laneA.Tenant)))! == 1, "failure leaves the lane head unchanged");
         await Execute("DROP TRIGGER test_fail_job ON dc.parse_job; DROP FUNCTION dc.test_fail_job()");
@@ -138,6 +148,10 @@ try
         }), HttpStatusCode.Conflict, "RAW_ID_CONFLICT");
         Check(await a.GetFromJsonAsync<RawReceipt>(ReceiptPath(fixture.RawId), WireJson.Options) == receipts[0],
             "same-ID conflicts leave the original receipt unchanged");
+        Check(await Scalar("""
+            SELECT payload=@payload AND envelope->>'receivedAtUtc'=@received FROM dc.raw_record WHERE raw_id=@raw
+            """, ("raw", Guid.Parse(fixture.RawId)), ("payload", fixture.DecodePayload()), ("received", fixture.ReceivedAtUtc)) is true,
+            "same-ID conflicts leave original bytes and the immutable timestamp unchanged");
         await Expect(Post(a, fixture with { RawId = Guid.NewGuid().ToString() }),
             HttpStatusCode.Conflict, "SEQUENCE_CONFLICT");
         await Expect(b.GetAsync(ReceiptPath(fixture.RawId)), HttpStatusCode.NotFound);
@@ -155,15 +169,34 @@ try
         await VerifyRuntimeScope(runtimeDsn, laneA, laneB);
 
         var lostReply = fixture with { RawId = Guid.NewGuid().ToString("D"), Sequence = "2" };
-        // Discard the successful response at the client boundary. Reconcile without reading its receipt body.
-        using (var discarded = await Post(a, lostReply))
-            Check(discarded.StatusCode == HttpStatusCode.Created, "response fault was injected after a real commit");
+        var originalLostReceipt = await DropCommittedResponseAsync(a, lostReply);
         var afterLoss = await a.GetFromJsonAsync<RawReceipt>(ReceiptPath(lostReply.RawId), WireJson.Options);
         using (var recover = await Post(a, lostReply))
         {
             var replay = await recover.Content.ReadFromJsonAsync<RawReceipt>(WireJson.Options);
-            Check(recover.StatusCode == HttpStatusCode.OK && afterLoss is not null && afterLoss.Matches(lostReply) && replay == afterLoss,
+            Check(recover.StatusCode == HttpStatusCode.OK && afterLoss == originalLostReceipt && replay == originalLostReceipt,
                 "the exact receipt survives client-side response loss, lookup and retry");
+        }
+
+        var contenders = new[] { Guid.NewGuid(), Guid.NewGuid() }.Select(id => fixture with
+            { RawId = id.ToString("D"), Sequence = "3" }).ToArray();
+        var race = await Task.WhenAll(contenders.Select(record => Post(a, record)));
+        try
+        {
+            var winner = Array.FindIndex(race, response => response.StatusCode == HttpStatusCode.Created);
+            Check(winner is 0 or 1, "one distinct raw ID won the current sequence");
+            var loser = 1 - winner;
+            await Expect(Task.FromResult(race[loser]), HttpStatusCode.Conflict, "SEQUENCE_CONFLICT");
+            var winnerReceipt = await a.GetFromJsonAsync<RawReceipt>(ReceiptPath(contenders[winner].RawId), WireJson.Options);
+            Check(winnerReceipt is not null && winnerReceipt.Matches(contenders[winner]), "winner retained the exact distinct record");
+            await Expect(a.GetAsync(ReceiptPath(contenders[loser].RawId)), HttpStatusCode.NotFound);
+            var afterRace = await a.GetFromJsonAsync<ActiveAssignment[]>("/api/v1/edge/assignments", WireJson.Options);
+            Check(afterRace is [{ ExpectedSequence: "4" }], "distinct concurrent writes advance the head exactly once");
+        }
+        finally
+        {
+            foreach (var response in race)
+                response.Dispose();
         }
 
         await IngressLaneProgression.VerifyAsync(admin, adminDsn, runtimeDsn, laneA.Tenant, laneA.Facility,
@@ -191,12 +224,16 @@ try
         var currentBinding = await replacement.GetFromJsonAsync<ActiveAssignment[]>("/api/v1/edge/assignments", WireJson.Options);
         Check(currentBinding is [{ ExpectedSequence: "1", Generation: "2" }], "successor owns only the active generation");
         await Expect(replacement.GetAsync(ReceiptPath(fixture.RawId)), HttpStatusCode.NotFound);
-        await Expect(Post(a, fixture), HttpStatusCode.OK);
-        await Expect(Post(a, fixture with { RawId = Guid.NewGuid().ToString(), Sequence = "3" }),
+        using (var formerReplay = await Post(a, fixture))
+            Check(formerReplay.StatusCode == HttpStatusCode.OK &&
+                  await formerReplay.Content.ReadFromJsonAsync<RawReceipt>(WireJson.Options) == receipts[0],
+                "the former owner replays only its exact historical receipt");
+        await Expect(Post(a, fixture with { RawId = Guid.NewGuid().ToString(), Sequence = "4" }),
             HttpStatusCode.Conflict, "STALE_GENERATION");
         await Execute("UPDATE dc.gateway_identity SET revoked_at = clock_timestamp() WHERE tenant_id = @tenant",
             ("tenant", laneA.Tenant));
         await Expect(a.GetAsync(ReceiptPath(fixture.RawId)), HttpStatusCode.Unauthorized);
+        await Expect(Post(a, fixture), HttpStatusCode.Unauthorized);
         Console.WriteLine("Device Connect PostgreSQL and mTLS ingress smoke passed.");
     }
     finally
@@ -287,6 +324,39 @@ HttpClient Client(Uri address, X509Certificate2? certificate)
 
 static Task<HttpResponseMessage> Post(HttpClient http, RawEnvelope envelope) =>
     http.PostAsJsonAsync("/api/v1/edge/raw-records", envelope, WireJson.Options);
+
+static async Task<RawReceipt> DropCommittedResponseAsync(HttpClient upstream, RawEnvelope fixture)
+{
+    var builder = WebApplication.CreateSlimBuilder();
+    builder.Logging.ClearProviders();
+    builder.WebHost.UseUrls("http://127.0.0.1:0");
+    await using var fault = builder.Build();
+    var committed = new TaskCompletionSource<RawReceipt?>(TaskCreationOptions.RunContinuationsAsynchronously);
+    fault.MapPost("/api/v1/edge/raw-records", async (HttpContext context) =>
+    {
+        var received = await context.Request.ReadFromJsonAsync<RawEnvelope>(WireJson.Options);
+        if (received is null || received != fixture)
+            return Results.BadRequest();
+        using var forwarded = await Post(upstream, received);
+        if (forwarded.StatusCode != HttpStatusCode.Created)
+            return Results.StatusCode((int)forwarded.StatusCode);
+        committed.SetResult(await forwarded.Content.ReadFromJsonAsync<RawReceipt>(WireJson.Options));
+        context.Abort();
+        return Results.Empty;
+    });
+    await fault.StartAsync();
+    using var client = new HttpClient { BaseAddress = new Uri(fault.Urls.Single()), Timeout = TimeSpan.FromSeconds(8) };
+    try
+    {
+        using var unexpected = await Post(client, fixture);
+        throw new InvalidOperationException($"The requester received HTTP {(int)unexpected.StatusCode} after response loss.");
+    }
+    catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.ResponseEnded ||
+        error.InnerException?.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset }) { }
+    if (!committed.Task.IsCompletedSuccessfully || committed.Task.Result is not { } receipt || !receipt.Matches(fixture))
+        throw new InvalidOperationException("The proxy did not receive the exact mTLS receipt before closing the requester connection.");
+    return receipt;
+}
 
 static async Task<HttpResponseMessage> PostBody(HttpClient http, string json)
 {
