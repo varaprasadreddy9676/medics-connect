@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import re
 import ssl
-from threading import Event
+from threading import Barrier, BrokenBarrierError, Event, Semaphore
 import time
 import uuid
 
@@ -41,6 +41,16 @@ for gateway in fixture["gateways"]:
 cancel = Event()
 host, port = "127.0.0.1", 8443
 root = dev / "pki/tls-ca.pem"
+warmup_capacity = Semaphore(10)
+start = None
+
+
+def start_measured_window():
+    global start
+    start = time.monotonic() + 1
+
+
+warmup = Barrier(len(fixture["gateways"]) + 1, action=start_measured_window, timeout=75)
 
 
 def call(connection, method, path, value, expected, counters):
@@ -56,7 +66,12 @@ def call(connection, method, path, value, expected, counters):
             return json.loads(payload)
         retry = response.getheader("Retry-After") or ""
         if response.status != 429 or attempt == 3 or retry not in {"1", "2", "3"}:
-            raise RuntimeError(f"Unexpected or exhausted reference response HTTP {response.status}.")
+            try:
+                code = json.loads(payload).get("code")
+            except (ValueError, AttributeError):
+                code = None
+            safe_code = code if isinstance(code, str) and re.fullmatch(r"[A-Z0-9_]{1,64}", code) else "UNAVAILABLE"
+            raise RuntimeError(f"Synthetic {method} response HTTP {response.status} ({safe_code}).")
         counters["rateLimited"] += 1
         if cancel.wait(int(retry)):
             raise RuntimeError("Cancelled synthetic lane.")
@@ -69,7 +84,7 @@ def prove_receipt(receipt, submitted):
 
 
 def run_gateway(args_for_gateway):
-    gateway, offset, start = args_for_gateway
+    gateway, offset = args_for_gateway
     lanes = {lane["assignmentId"]: lane["deviceId"] for lane in gateway["lanes"]}
     order = list(lanes)
     sequence = dict.fromkeys(order, 1)
@@ -84,11 +99,22 @@ def run_gateway(args_for_gateway):
     prior = None
     sample = 0
     try:
-        assignments = call(connection, "GET", "/assignments", None, 200, counters)
-        if len(assignments) != len(lanes) or any(lanes.get(row["assignmentId"]) != row["deviceId"] or
-                row["gatewayId"] != gateway["gatewayId"] or row["expectedSequence"] != "1" or
-                row["profileLockSha256"] != gateway["profileLockSha256"] for row in assignments):
-            raise RuntimeError("Scale fixture must start on the intended independent fresh lane.")
+        # Bring all exact mTLS identities online before starting the measured window.
+        # Bound initial connection work so provisioning can be measured separately from ingress.
+        with warmup_capacity:
+            if cancel.is_set():
+                return counters, histograms
+            assignments = call(connection, "GET", "/assignments", None, 200, counters)
+            if len(assignments) != len(lanes) or any(lanes.get(row["assignmentId"]) != row["deviceId"] or
+                    row["gatewayId"] != gateway["gatewayId"] or row["expectedSequence"] != "1" or
+                    row["profileLockSha256"] != gateway["profileLockSha256"] for row in assignments):
+                raise RuntimeError("Scale fixture must start on the intended independent fresh lane.")
+        try:
+            warmup.wait()
+        except BrokenBarrierError:
+            if cancel.is_set():
+                return counters, histograms
+            raise RuntimeError("The synthetic mTLS gateway warm-up exceeded its bound.") from None
 
         for duration, rate, phase, phase_start in (
             (args.seconds, args.per_second, "sustained", start),
@@ -139,6 +165,7 @@ def run_gateway(args_for_gateway):
         return counters, histograms
     except BaseException:
         cancel.set()
+        warmup.abort()
         raise
     finally:
         connection.close()
@@ -161,9 +188,14 @@ def distribution(samples):
 
 total = Counter()
 distributions = {key: Counter() for key in ("sustainedMs", "burstMs", "receiptReadMs")}
-start = time.monotonic() + 10
 with ThreadPoolExecutor(max_workers=len(fixture["gateways"])) as pool:
-    for counts, timing in pool.map(run_gateway, ((gateway, index, start) for index, gateway in enumerate(fixture["gateways"]))):
+    lanes = pool.map(run_gateway, ((gateway, index) for index, gateway in enumerate(fixture["gateways"])))
+    try:
+        warmup.wait()
+    except BrokenBarrierError:
+        # Collect the worker that reported the underlying connection or warm-up failure.
+        pass
+    for counts, timing in lanes:
         total.update(counts)
         for key, distribution_counts in timing.items():
             distributions[key].update(distribution_counts)

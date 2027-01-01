@@ -31,7 +31,9 @@ capacity-qualified equipment, with a fresh database and enough measured
 storage for the run. The test uses fresh certificate and lane inventories.
 Its database seed refuses to touch a deployment with existing facilities.
 
-Each gateway keeps ordered submissions per lane. The report counts durable
+Each gateway verifies its exact assignments through mTLS before the timed
+window. The warm-up admits at most ten concurrent gateway checks. During
+measurement each gateway keeps ordered submissions per lane. The report counts durable
 receipts, schedule misses and bounded rate-limit responses. It summarizes
 client round trips using millisecond ceiling buckets and p50/p95/p99 and
 maximum. A request verifies returned raw ID, size, sequence, lock and exact

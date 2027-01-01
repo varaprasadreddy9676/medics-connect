@@ -294,7 +294,10 @@ jobs:
               'durableReceipts',(SELECT count(*) FROM dc.receipt),
               'parseJobs',(SELECT count(*) FROM dc.parse_job));
           SQL
-          [[ $result == 0 ]] || exit "$result"
+          if (( result != 0 )); then
+            ./ops/compose.sh logs --tail 80 ingress
+            exit "$result"
+          fi
           jq -e --slurpfile b "$evidence/database.json" '
             (.counts.sustainedCommitted + .counts.burstCommitted) as $total |
             $b[0].rawRecords==$total and $b[0].durableReceipts==$total and $b[0].parseJobs==$total
