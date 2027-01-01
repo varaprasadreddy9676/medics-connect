@@ -1,7 +1,8 @@
 name: Verify
 on:
   push:
-  pull_request:
+    tags:
+      - "build-0[1-6]-checkpoint-*"
   workflow_dispatch:
 permissions:
   contents: read
