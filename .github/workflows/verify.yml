@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, build-05-studio-web, scale-smoke, rollout-history, history-restore, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, rollout-history, history-restore, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -226,7 +226,7 @@ jobs:
           ./scripts/test-artifact-reference.sh
   relay-reference:
     name: Build 04 private relay and receiving application
-    if: inputs.selection == 'build-04-relay' || inputs.selection == 'build-04-receiver-web'
+    if: inputs.selection == 'build-04-relay' || inputs.selection == 'build-04-receiver-web' || inputs.selection == 'relay-inbox-restore'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -239,6 +239,8 @@ jobs:
         run: |
           if [[ "$RELAY_PHASE_SELECTION" == build-04-receiver-web ]]; then
             ./scripts/test-relay-reference.sh --browser
+          elif [[ "$RELAY_PHASE_SELECTION" == relay-inbox-restore ]]; then
+            ./scripts/test-relay-reference.sh --restore
           else
             ./scripts/test-relay-reference.sh
           fi

@@ -5,12 +5,14 @@ cd "$(dirname "$0")/.."
 umask 077
 
 browser=false
-if [[ $# == 1 && $1 == --browser ]]; then
-    browser=true
-elif (($#)); then
-    printf 'Usage: %s [--browser]\n' "$0" >&2
-    exit 2
-fi
+restore=false
+for flag in "$@"; do
+    case "$flag" in
+        --browser) if "$browser"; then exit 2; fi; browser=true ;;
+        --restore) if "$restore"; then exit 2; fi; restore=true ;;
+        *) printf 'Usage: %s [--browser] [--restore]\n' "$0" >&2; exit 2 ;;
+    esac
+done
 
 if [[ "$(uname -s)" != Linux || "$(id -u)" == 0 ]]; then
     printf '%s\n' 'Run the private relay reference probe on a disposable non-root Linux Docker host.' >&2
@@ -123,6 +125,13 @@ timeout 15 docker run --rm --network "container:$cloud" --cap-drop ALL --securit
 
 step=application-commit
 timeout 20 "${compose[@]}" kill -s SIGKILL relay-fixture-runner
+if "$restore"; then
+    step=backup-pre-application-inbox
+    runner=$("${compose[@]}" ps -a -q relay-fixture-runner)
+    [[ -n "$runner" && "$(docker inspect -f '{{.State.Running}}' "$runner")" == "false" ]]
+    timeout 15 python3 ops/relay-reference/check.py backup "$scratch"
+    step=application-commit
+fi
 if "$browser"; then
     timeout 90 docker run --rm --network "$target_network" --init --read-only --tmpfs /tmp:rw,nosuid,nodev \
         --shm-size 256m --cap-drop ALL --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
@@ -148,3 +157,27 @@ cloud_receipt=$(timeout 10 "${db[@]}" -c \
 [[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_application_receipt')" == "1" ]]
 [[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_handoff')" == "1" ]]
 printf '%s\n' 'PASS real private relay mTLS, cloud network isolation, separate durable receiving Save, restart and exact application receipt with no duplicate send.'
+
+if "$restore"; then
+    cloud_evidence() {
+        timeout 10 "${db[@]}" -c "
+            SELECT 'handoff|'||encode(sha256(convert_to(to_jsonb(h)::text,'UTF8')),'hex')
+              FROM dc.relay_handoff h ORDER BY h.event_id;
+            SELECT 'application|'||encode(sha256(convert_to(to_jsonb(r)::text,'UTF8')),'hex')
+              FROM dc.relay_application_receipt r ORDER BY r.event_id;"
+    }
+    step=restore-pre-application-inbox
+    original_cloud_evidence=$(cloud_evidence)
+    timeout 20 "${compose[@]}" kill -s SIGKILL relay-fixture-runner
+    [[ "$(docker inspect -f '{{.State.Running}}' "$runner")" == "false" ]]
+    timeout 15 python3 ops/relay-reference/check.py restore "$scratch"
+    python3 ops/relay-reference/check.py restored "$scratch"
+    [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
+
+    step=recover-existing-application-evidence
+    timeout 25 "${compose[@]}" start relay-fixture-runner
+    wait_for_sqlite recovered
+    [[ "$cloud_receipt" == "$(cat "$scratch/assertion")" ]]
+    [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
+    printf '%s\n' 'PASS stopped transport-accepted inbox restore, original target attempt, one receiving application row, and unchanged cloud handoff and receipt after exact evidence reconciliation.'
+fi

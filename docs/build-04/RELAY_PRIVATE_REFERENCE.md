@@ -52,3 +52,16 @@ The receiving app and deployment are a synthetic reference. Real partner
 permissions, credential provisioning and target-specific application commit
 semantics require the authorized site integration and matching deployment
 evidence.
+
+## Older local relay inbox drill
+
+`./scripts/test-relay-reference.sh --restore` takes a stopped, encrypted SQLite
+backup just after the exact transport and handoff are durable, before the
+receiving operator Saves. After the baseline run has an independently signed
+cloud application receipt, the drill restores only that older relay inbox.
+It checks that reconciliation preserves the original local send attempt,
+one receiving application row, and both complete cloud row digests. Replaying
+the existing signed evidence is allowed. The older inbox still carries the
+exact attempt and handoff identity. Recovery from an earlier checkpoint
+without that attempt evidence requires separate verification and site
+reconciliation.
