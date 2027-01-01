@@ -1,0 +1,13 @@
+# Build 04 evidence
+
+| Environment and source | Executed evidence |
+|---|---|
+| macOS 26.2 ARM64, `43f528d` | Route-bound webhook golden vector and negative cases, four encrypted relay inbox cases, three outbound relay runner cases, and 11 of 13 FHIR/HL7 cases passed in one local phase batch. |
+| macOS ARM64 and PostgreSQL 18, `97733f0` | Targeted relay application rerun passed after correcting the migration's exact destination and grant foreign keys. It verified a durable handoff, independent target signature, concurrent exact receipt replay, conflict and revoked signer denial. |
+| macOS ARM64 with `Asia/Kolkata` host timezone, `c8bb34c` | The two affected FHIR/HL7 cases passed after preserving literal-Z UTC in HL7 validation and formatting. The FHIR R4 and HL7 v2.5.1 fixtures use Firely and nHapi for the supported synthetic export shapes. |
+
+Reproduce with the [Build 04 phase batch](../scripts/test-build-04.sh). The
+[private reference receiver probe](../docs/build-04/RELAY_PRIVATE_REFERENCE.md)
+uses independent container networks and operator-authorized durable Save.
+Correction/retraction, production partner endpoints and physical deployment
+require their own verification.

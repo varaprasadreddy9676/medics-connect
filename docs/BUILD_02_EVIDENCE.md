@@ -4,10 +4,11 @@
 |---|---|
 | macOS 26.2 ARM64, `0cabbb5` | The phase batch passed 41 automated cases for signed ownership, capture transport, parser packaging, artifacts, and technical policy. A separate run of the 13 ready-file tests passed. |
 | macOS ARM64 and PostgreSQL 18, `0cabbb5` | The historical recovery HTTPS smoke covered distinct approvals, immutable historical receipt reconciliation, quarantined import, conflict rollback and revocation. |
-| macOS ARM64 and PostgreSQL 18, `0cabbb5` | Artifact metadata and stage cleanup passed with an isolated deterministic object fixture. The older database snapshot test preserved the object while its receipt was unresolved. Real S3 and ClamAV runtime remain unverified. |
+| macOS ARM64 and PostgreSQL 18, `0cabbb5` | Artifact metadata and stage cleanup passed with an isolated deterministic object fixture. The older database snapshot test preserved the object while its receipt was unresolved. The hosted run below provides separate live object and scanner evidence. |
 | macOS ARM64 and PostgreSQL 18, `345e465` | The targeted enrollment rerun passed scoped grants, nonce-bound CSR, malformed input refusal, atomic concurrent exact replay, rotation, revocation and storage permissions. |
 | macOS ARM64 and PostgreSQL 18, `345e465` | The targeted capture-worker rerun passed raw and receipt commits, independent gRPC parser, fenced leases, exact technical decisions, canonical result digest and destination cursor isolation, and preserved source holds. The test fixture now uses the required on-demand message ID. |
 | GitHub Ubuntu 24.04 x64, `4217690` | Real Keycloak authorization and mTLS gateway scope, signed freshness and on-demand command, one original TCP capture and durable device ACK, exact receipt replay, and independently signed gRPC parser `DONE / AWAITING_POLICY`. [Hosted capture job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53121309599/job/164496980737) |
+| GitHub Ubuntu 24.04 x64, `43f528d` | Real pinned RustFS 1.0.7 HTTPS, local KMS, SSE-S3 and exact version readback. Artifact multipart replay, fault recovery, quotas, scoped download, ClamAV 1.5.4 clean and unsafe decisions, cleanup and older-snapshot retention passed. [Object and scanner job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53122348917/job/164500271319) |
 
 Reproduce local cases with the [Build 02 batch](../scripts/test-build-02.sh).
 A selection runs one failing smoke after a fix. The separate
