@@ -23,6 +23,7 @@
 | macOS ARM64, `6d4c8da` | All 12 plugin tests passed. A malicious archive entry could not escape staging. Real Unix-domain gRPC tested parser deadline cancellation and rejection of an oversized reply. |
 | macOS ARM64 and PostgreSQL 18, `6d4c8da` | The direct delivery phase passed 18 tests and the dispatcher smoke. Transient 429/503 responses, exact event retry and timing, permanent transport refusal, uncertainty and operator requeue were checked. Scoped PostgreSQL control tests verified the terminal application rejection, exact replay, and refusal of a wrong same-facility destination, event, and result. The real hosted receipt fault test above independently covers transport replay. |
 | macOS ARM64 and PostgreSQL 18, `6d4c8da` | The phase verified the explicit wrong-issuer and stale active-context cases, unchanged original raw bytes and attempts during reprocessing, and exact approval replay. A separate preapproval scoped result read returned 404. |
+| macOS ARM64 and PostgreSQL 18, `5398d28` | A real TCP edge process stopped at its post-commit, pre-ACK callback. An independent mTLS upload committed the original cloud receipt while the device had received no ACK. The fixture force-killed the edge with its SQLite WAL open. A fresh process retransmitted the same envelope and raw ID, recovered the original receipt, and left exactly one lane sequence committed. |
 
 Reproduce with the [local phase batch](../scripts/test-build-01.sh) and
 [phase workflow](../.github/workflows/verify.yml). The real delayed and lost
