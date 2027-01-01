@@ -1,0 +1,11 @@
+{
+  "schemaVersion": "2.0",
+  "manifestSha256": "9a86dc3a47f3cb877113c80697c7e01519f65783ba05435eb8235c4720741d7c",
+  "parts": [
+    {
+      "partNumber": 1,
+      "byteLength": 22,
+      "partSha256": "8dd7a6a8270932f317348604af1bd3584789efa07246d1b5706ca6b6545e0352"
+    }
+  ]
+}

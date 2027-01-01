@@ -1,0 +1,480 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Device Connect V2 resumable artifact ingestion",
+    "version": "2.0"
+  },
+  "components": {
+    "securitySchemes": {
+      "gatewayMtls": {
+        "type": "mutualTLS"
+      },
+      "readerJwt": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "security": [
+    {
+      "gatewayMtls": []
+    }
+  ],
+  "paths": {
+    "/api/v2/edge/artifacts/uploads": {
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../jsonschema/artifact-init.v2.schema.json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "A staging session was reserved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/artifact-upload.v2.schema.json"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact initialization replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/artifact-upload.v2.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upload metadata, part or manifest"
+          },
+          "403": {
+            "description": "Gateway not authorized for the assignment"
+          },
+          "404": {
+            "description": "No resource is available in this authorized scope"
+          },
+          "409": {
+            "description": "Conflicting manifest, lane sequence or upload state"
+          },
+          "410": {
+            "description": "Upload expired. Exact initialization can resume after staged cleanup"
+          },
+          "413": {
+            "description": "Part or payload size exceeds an explicit bound"
+          },
+          "415": {
+            "description": "Unsupported content type or encoding"
+          },
+          "422": {
+            "description": "Exact byte count, checksum, manifest or profile did not match"
+          },
+          "429": {
+            "description": "Synthetic tenant upload quota or concurrency exceeded"
+          },
+          "503": {
+            "description": "Storage or verification unavailable. No durable receipt was issued"
+          }
+        }
+      }
+    },
+    "/api/v2/edge/artifacts/uploads/{uploadId}": {
+      "parameters": [
+        {
+          "name": "uploadId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "not": {
+              "const": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        }
+      ],
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Authorized status and stored parts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/artifact-upload.v2.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upload metadata, part or manifest"
+          },
+          "403": {
+            "description": "Gateway not authorized for the assignment"
+          },
+          "404": {
+            "description": "No resource is available in this authorized scope"
+          },
+          "409": {
+            "description": "Conflicting manifest, lane sequence or upload state"
+          },
+          "410": {
+            "description": "Upload expired. Exact initialization can resume after staged cleanup"
+          },
+          "413": {
+            "description": "Part or payload size exceeds an explicit bound"
+          },
+          "415": {
+            "description": "Unsupported content type or encoding"
+          },
+          "422": {
+            "description": "Exact byte count, checksum, manifest or profile did not match"
+          },
+          "429": {
+            "description": "Synthetic tenant upload quota or concurrency exceeded"
+          },
+          "503": {
+            "description": "Storage or verification unavailable. No durable receipt was issued"
+          }
+        }
+      },
+      "delete": {
+        "responses": {
+          "204": {
+            "description": "Uncommitted stage aborted; cleanup is asynchronous"
+          },
+          "400": {
+            "description": "Malformed upload metadata, part or manifest"
+          },
+          "403": {
+            "description": "Gateway not authorized for the assignment"
+          },
+          "404": {
+            "description": "No resource is available in this authorized scope"
+          },
+          "409": {
+            "description": "Conflicting manifest, lane sequence or upload state"
+          },
+          "410": {
+            "description": "Upload expired. Exact initialization can resume after staged cleanup"
+          },
+          "413": {
+            "description": "Part or payload size exceeds an explicit bound"
+          },
+          "415": {
+            "description": "Unsupported content type or encoding"
+          },
+          "422": {
+            "description": "Exact byte count, checksum, manifest or profile did not match"
+          },
+          "429": {
+            "description": "Synthetic tenant upload quota or concurrency exceeded"
+          },
+          "503": {
+            "description": "Storage or verification unavailable. No durable receipt was issued"
+          }
+        }
+      }
+    },
+    "/api/v2/edge/artifacts/uploads/{uploadId}/parts/{partNumber}": {
+      "parameters": [
+        {
+          "name": "uploadId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "not": {
+              "const": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        },
+        {
+          "name": "partNumber",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 52
+          }
+        }
+      ],
+      "put": {
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-DC-Part-Sha256",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Exact part is durably staged. This response is not an artifact receipt"
+          },
+          "400": {
+            "description": "Malformed upload metadata, part or manifest"
+          },
+          "403": {
+            "description": "Gateway not authorized for the assignment"
+          },
+          "404": {
+            "description": "No resource is available in this authorized scope"
+          },
+          "409": {
+            "description": "Conflicting manifest, lane sequence or upload state"
+          },
+          "410": {
+            "description": "Upload expired. Exact initialization can resume after staged cleanup"
+          },
+          "413": {
+            "description": "Part or payload size exceeds an explicit bound"
+          },
+          "415": {
+            "description": "Unsupported content type or encoding"
+          },
+          "422": {
+            "description": "Exact byte count, checksum, manifest or profile did not match"
+          },
+          "429": {
+            "description": "Synthetic tenant upload quota or concurrency exceeded"
+          },
+          "503": {
+            "description": "Storage or verification unavailable. No durable receipt was issued"
+          }
+        }
+      }
+    },
+    "/api/v2/edge/artifacts/uploads/{uploadId}/complete": {
+      "parameters": [
+        {
+          "name": "uploadId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "not": {
+              "const": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        }
+      ],
+      "post": {
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../jsonschema/artifact-complete.v2.schema.json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Object verified and durable receipt committed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/artifact-receipt.v2.schema.json"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact completion replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/artifact-receipt.v2.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upload metadata, part or manifest"
+          },
+          "403": {
+            "description": "Gateway not authorized for the assignment"
+          },
+          "404": {
+            "description": "No resource is available in this authorized scope"
+          },
+          "409": {
+            "description": "Conflicting manifest, lane sequence or upload state"
+          },
+          "410": {
+            "description": "Upload expired. Exact initialization can resume after staged cleanup"
+          },
+          "413": {
+            "description": "Part or payload size exceeds an explicit bound"
+          },
+          "415": {
+            "description": "Unsupported content type or encoding"
+          },
+          "422": {
+            "description": "Exact byte count, checksum, manifest or profile did not match"
+          },
+          "429": {
+            "description": "Synthetic tenant upload quota or concurrency exceeded"
+          },
+          "503": {
+            "description": "Storage or verification unavailable. No durable receipt was issued"
+          }
+        }
+      }
+    },
+    "/api/v2/edge/artifacts/raw-records/{rawId}/receipt": {
+      "parameters": [
+        {
+          "name": "rawId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "not": {
+              "const": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        }
+      ],
+      "get": {
+        "responses": {
+          "200": {
+            "description": "Existing durable receipt in original gateway scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/artifact-receipt.v2.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upload metadata, part or manifest"
+          },
+          "403": {
+            "description": "Gateway not authorized for the assignment"
+          },
+          "404": {
+            "description": "No resource is available in this authorized scope"
+          },
+          "409": {
+            "description": "Conflicting manifest, lane sequence or upload state"
+          },
+          "410": {
+            "description": "Upload expired. Exact initialization can resume after staged cleanup"
+          },
+          "413": {
+            "description": "Part or payload size exceeds an explicit bound"
+          },
+          "415": {
+            "description": "Unsupported content type or encoding"
+          },
+          "422": {
+            "description": "Exact byte count, checksum, manifest or profile did not match"
+          },
+          "429": {
+            "description": "Synthetic tenant upload quota or concurrency exceeded"
+          },
+          "503": {
+            "description": "Storage or verification unavailable. No durable receipt was issued"
+          }
+        }
+      }
+    },
+    "/api/v2/artifacts/{rawId}": {
+      "parameters": [
+        {
+          "name": "rawId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "not": {
+              "const": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        }
+      ],
+      "get": {
+        "security": [
+          {
+            "readerJwt": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An explicitly granted clean attachment",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed upload metadata, part or manifest"
+          },
+          "403": {
+            "description": "Gateway not authorized for the assignment"
+          },
+          "404": {
+            "description": "No resource is available in this authorized scope"
+          },
+          "409": {
+            "description": "Conflicting manifest, lane sequence or upload state"
+          },
+          "410": {
+            "description": "Upload expired. Exact initialization can resume after staged cleanup"
+          },
+          "413": {
+            "description": "Part or payload size exceeds an explicit bound"
+          },
+          "415": {
+            "description": "Unsupported content type or encoding"
+          },
+          "422": {
+            "description": "Exact byte count, checksum, manifest or profile did not match"
+          },
+          "429": {
+            "description": "Synthetic tenant upload quota or concurrency exceeded"
+          },
+          "503": {
+            "description": "Storage or verification unavailable. No durable receipt was issued"
+          }
+        }
+      }
+    }
+  }
+}
