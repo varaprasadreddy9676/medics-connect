@@ -46,9 +46,13 @@ def check_reports(inventory, running, preflight, installer, version):
     base = {"ingress", "control", "capture_worker", "dispatcher" if route == "direct" else "relay"}
     images = inventory["images"]
     services = running["services"]
-    expected = set(images) - {"operator"}
-    require(base <= expected <= base | {"enrollment"} and set(services) == expected,
+    expected = set(images)
+    require(base <= expected <= base | {"enrollment", "operator"} and set(services) == expected,
             "The running cloud roles differ from the selected image inventory.")
+    if "operator" in expected:
+        require(re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", running.get("operatorProject") or "") and
+                running["operatorProject"] != running["project"],
+                "The operator image must be verified in its own Compose project.")
     for role in sorted(expected):
         image = images[role]
         service = services[role]

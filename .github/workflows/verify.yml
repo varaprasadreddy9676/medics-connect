@@ -722,6 +722,10 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B ops/production/test-verify-plan.py
+      - name: Check deployed role and release evidence matching
+        run: |
+          python3 -B ops/production/test-pilot-running-images.py
+          python3 -B ops/production/test-pilot-release-evidence.py
       - name: Rehearse direct and relay evidence queries through PostgreSQL dump and restore
         run: |
           if ! test -x "$(pg_config --bindir)/postgres"; then

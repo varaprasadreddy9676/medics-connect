@@ -40,6 +40,25 @@ class ReleaseEvidenceTests(unittest.TestCase):
         self.installer["completedStages"].insert(1, "upgrade")
         self.assertEqual(self.check(), (self.revision, "direct", 4))
 
+    def test_exported_operator_requires_matching_evidence_from_separate_project(self):
+        digest = "sha256:" + "b" * 64
+        self.inventory["images"]["operator"] = {"ociDigest": digest}
+        with self.assertRaisesRegex(release.EvidenceRefused, "running cloud roles"):
+            self.check()
+
+        self.running["services"]["operator"] = {
+            **self.running["services"]["control"], "imageReference": "example.invalid/operator@" + digest}
+        self.running["project"] = "device-connect-private"
+        self.running["operatorProject"] = "device-connect-private"
+        with self.assertRaisesRegex(release.EvidenceRefused, "own Compose project"):
+            self.check()
+
+        self.running["operatorProject"] = "device-connect-operator"
+        self.assertEqual(self.check(), (self.revision, "direct", 5))
+        self.running["services"]["operator"]["imageReference"] = "example.invalid/operator@sha256:" + "e" * 64
+        with self.assertRaisesRegex(release.EvidenceRefused, "operator"):
+            self.check()
+
     def test_rejects_different_running_digest(self):
         self.running["services"]["control"]["imageReference"] = "example.invalid/control@sha256:" + "e" * 64
         with self.assertRaisesRegex(release.EvidenceRefused, "control"):

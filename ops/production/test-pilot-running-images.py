@@ -48,6 +48,16 @@ class RunningImagesTests(unittest.TestCase):
                          {"imageReference": self.images["ingress"], "imageId": "sha256:" + "1" * 64,
                           "state": "running", "dockerHealth": None, "sourceRevision": self.revision})
 
+    def test_operator_profile_requires_one_digest_pinned_service(self):
+        reference = "example.invalid/operator@sha256:" + "a" * 64
+        env = Path("/private/operator.env")
+        with patch.object(pilot, "run", return_value=json.dumps({"services": {"operator": {"image": reference}}})) as run:
+            self.assertEqual(pilot.check_operator_image(env), {"operator": reference})
+        self.assertIn(str(pilot.HERE / "compose.operator.yaml"), run.call_args.args[0])
+        with patch.object(pilot, "run", return_value=json.dumps({"services": {"operator": {"image": "operator:latest"}}})):
+            with self.assertRaisesRegex(pilot.CheckFailed, "immutable digest"):
+                pilot.check_operator_image(env)
+
     def test_expected_source_revision(self):
         self.assertEqual(self.inspect(self.revision)["ingress"]["sourceRevision"], self.revision)
         with self.assertRaisesRegex(pilot.CheckFailed, "expected source revision"):

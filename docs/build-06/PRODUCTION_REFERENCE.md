@@ -608,7 +608,11 @@ stopped, unexpected, unhealthy or changing containers. The report records
 the selected route, timestamp, image references and IDs. It excludes
 container IDs, environment variables and secret mounts. Add
 `--expected-source-revision` with the commit from the reviewed inventory
-to require the same revision label on every inspected image. Docker health is
+to require the same revision label on every inspected image. When the
+candidate inventory includes the operator console, add
+`--operator-env /etc/device-connect/operator.env` and
+`--operator-running-project device-connect-operator` to check its image in the
+standalone project and include it in the same evidence file. Docker health is
 `null` when the image has no health check. Collect HTTPS, HIS receipt and
 other end-to-end checks separately.
 
@@ -637,7 +641,9 @@ python3 -B ops/production/check-pilot-release-evidence.py --version 0.2.1 \
 ```
 
 A passing report establishes consistency across the supplied files for the
-selected cloud project and Windows candidate. Keep the source evidence in
+selected cloud services and Windows candidate. If the OCI inventory includes
+the operator console, its separate running project must also be verified.
+Keep the source evidence in
 the approved store and collect the separate instrument, HIS, load and
 recovery records for pilot acceptance.
 

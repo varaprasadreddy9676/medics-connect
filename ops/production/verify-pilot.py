@@ -76,6 +76,20 @@ def check_deployment(args):
     return {name: model["services"][name]["image"] for name in sorted(expected)}
 
 
+def check_operator_image(env_file, compose_executable=None):
+    compose = [compose_executable] if compose_executable else ["docker", "compose"]
+    model = json.loads(run([*compose, "--env-file", str(env_file.resolve()), "-f",
+                            str(HERE / "compose.operator.yaml"), "config", "--format", "json"],
+                           "Could not render the standalone operator Compose profile."))
+    services = model["services"]
+    if set(services) != {"operator"} or "build" in services["operator"]:
+        raise CheckFailed("The operator project must resolve to one published image service.")
+    reference = services["operator"]["image"]
+    if not re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", reference):
+        raise CheckFailed("The operator image must use an approved immutable digest.")
+    return {"operator": reference}
+
+
 def write_private_json(path, record):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as output:
@@ -303,6 +317,8 @@ def main():
     parser.add_argument("--pg-service", help="Read the live checksum ledger using this approved libpq service.")
     parser.add_argument("--compose-executable", help="Use an installed standalone Compose executable.")
     parser.add_argument("--running-project", help="Verify the images of this running Docker Compose project.")
+    parser.add_argument("--operator-env", type=Path, help="Add the standalone operator profile to the running image report.")
+    parser.add_argument("--operator-running-project", help="Exact standalone operator Compose project name.")
     parser.add_argument("--expected-source-revision", help="Require this exact Git revision label on each running image.")
     parser.add_argument("--running-evidence", type=Path, help="Write verified running image IDs to a new private file.")
     parser.add_argument("--load-scope", type=Path, help="Protected JSON description of an approved completed load run.")
@@ -314,8 +330,12 @@ def main():
     evidence.add_argument("--export-evidence", type=Path, help="Write original capture and receipt digests to a new private file.")
     evidence.add_argument("--compare-evidence", type=Path, help="Compare restored evidence against the original private file.")
     args = parser.parse_args()
-    if args.running_project and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", args.running_project):
-        parser.error("Select an exact lowercase Docker Compose project name.")
+    for project in (args.running_project, args.operator_running_project):
+        if project and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", project):
+            parser.error("Select exact lowercase Docker Compose project names.")
+    if bool(args.operator_env) != bool(args.operator_running_project) or (args.operator_env and
+            (not args.running_project or args.operator_running_project == args.running_project)):
+        parser.error("Operator evidence requires --operator-env, --operator-running-project and a distinct --running-project.")
     if args.running_evidence and not args.running_project:
         parser.error("--running-evidence requires --running-project.")
     if args.expected_source_revision and (not args.running_project or
@@ -331,11 +351,15 @@ def main():
         images = check_deployment(args)
         if args.running_project:
             running = check_running_images(args.running_project, images, args.expected_source_revision)
+            report = {"schemaVersion": "1.0", "route": args.route, "project": args.running_project,
+                      "services": running}
+            if args.operator_env:
+                operator = check_operator_image(args.operator_env, args.compose_executable)
+                running.update(check_running_images(args.operator_running_project, operator, args.expected_source_revision))
+                report["operatorProject"] = args.operator_running_project
             if args.running_evidence:
-                write_private_json(args.running_evidence, {"schemaVersion": "1.0", "route": args.route,
-                                                         "project": args.running_project,
-                                                         "observedAtUtc": datetime.now(timezone.utc).isoformat(),
-                                                         "services": running})
+                report["observedAtUtc"] = datetime.now(timezone.utc).isoformat()
+                write_private_json(args.running_evidence, report)
         if args.pg_service:
             check_migrations(args)
         if args.event_scope:
