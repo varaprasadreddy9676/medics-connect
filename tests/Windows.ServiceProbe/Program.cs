@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -35,6 +36,10 @@ try
             NativeAclProbe.VerifyRestrictedClientDenied();
             return 0;
 
+        case ["verify-enrollment-denied"]:
+            NativeAclProbe.VerifyRestrictedEnrollmentDenied();
+            return 0;
+
         case ["verify-control-denied"]:
             NativeAclProbe.VerifyRestrictedControlDenied();
             return 0;
@@ -59,7 +64,7 @@ try
             return 1;
 
         default:
-            Console.Error.WriteLine("Expected snapshot, verify-pipe-denied, verify-control-denied, verify-key-denied <wrapped fixture key>, or verify-service-operator <fixture-user> <SID> <operator|ordinary>.");
+            Console.Error.WriteLine("Expected snapshot, verify-pipe-denied, verify-enrollment-denied, verify-control-denied, verify-key-denied <wrapped fixture key>, or verify-service-operator <fixture-user> <SID> <operator|ordinary>.");
             return 2;
     }
 }
@@ -89,6 +94,23 @@ static class NativeAclProbe
             return;
         }
         throw new InvalidOperationException("The restricted client connected to the status named pipe.");
+    });
+
+    public static void VerifyRestrictedEnrollmentDenied() => AsRestrictedClient(() =>
+    {
+        using var pipe = new NamedPipeClientStream(".", LocalMaintenanceContract.EnrollmentPipeName,
+            StatusPipeClient.ClientRights, PipeOptions.Asynchronous, TokenImpersonationLevel.Anonymous,
+            HandleInheritability.None);
+        try
+        {
+            pipe.Connect(3000);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            Console.WriteLine("The kernel denied the restricted client on the enrollment named pipe.");
+            return;
+        }
+        throw new InvalidOperationException("The restricted client connected to the enrollment named pipe.");
     });
 
     public static void VerifyRestrictedControlDenied() => AsRestrictedClient(() =>

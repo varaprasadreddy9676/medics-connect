@@ -20,6 +20,12 @@ internal sealed class WindowsStatusPipe(
     {
         if (context.NamedPipeEndPoint.PipeName != StatusPipeClient.PipeName)
             throw new InvalidOperationException("Unrecognized local status endpoint.");
+        const uint transportFlags = 0xC0080000; // Overlapped, write-through, first pipe instance.
+        return CreateLocal(context.NamedPipeEndPoint.PipeName, security, unchecked((uint)context.PipeOptions) & transportFlags, 64);
+    }
+
+    internal static NamedPipeServerStream CreateLocal(string pipeName, string security, uint flags, uint maxInstances)
+    {
         if (!ConvertStringSecurityDescriptorToSecurityDescriptor(security, 1, out var descriptor, out _))
             throw new Win32Exception(Marshal.GetLastPInvokeError());
 
@@ -32,10 +38,8 @@ internal sealed class WindowsStatusPipe(
             };
             const uint duplex = 3;
             const uint rejectRemoteClients = 0x8;
-            const uint transportFlags = 0xC0080000; // Overlapped, write-through, first pipe instance.
-            var mode = duplex | (unchecked((uint)context.PipeOptions) & transportFlags);
-            var handle = CreateNamedPipe(@"\\.\pipe\" + StatusPipeClient.PipeName, mode,
-                rejectRemoteClients, 64, 4096, 4096, 0, ref attributes);
+            var handle = CreateNamedPipe(@"\\.\pipe\" + pipeName, duplex | flags,
+                rejectRemoteClients, maxInstances, 4096, 4096, 0, ref attributes);
             if (handle.IsInvalid)
             {
                 var error = Marshal.GetLastPInvokeError();

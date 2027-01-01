@@ -3,6 +3,7 @@ namespace DeviceConnect.Edge.LocalStatus;
 public static class LocalMaintenanceContract
 {
     public const string OperatorsGroup = "DeviceConnect Service Operators";
+    public const string EnrollmentPipeName = "DeviceConnect.Edge.Enrollment.v1";
     public const string ControlFileName = "lifecycle.lck";
 
     public static string StorageRoot { get; } = Path.Combine(

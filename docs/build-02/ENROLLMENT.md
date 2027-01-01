@@ -60,4 +60,32 @@ The native client requires migration 016 and reads approved enrollment trust fro
 
 Before sending redemption, the service component persists the exact CSR and signed proof under its Windows identity using DPAPI. A retry uses that exact request and requires the original grant again. The state stores digests of the grant code and nonce. An unexpected scope, trust change or conflicting result stays held. A verified credential is ready for activation by an exact signed assignment.
 
-The Windows engineering probe uses a disposable machine key and protected state to exercise these primitives. Its target runtime and the service-identity permissions have separate verification gates. Operator-to-service grant delivery and the graphical workflow still require an authorized local operation channel.
+### Authorized Windows grant delivery
+
+After installing the signed agent and provisioning the approved trust files,
+use an elevated local PowerShell session on the Windows gateway. The installed
+service executable exposes status and redemption over a separate local
+enrollment pipe. Windows grants that pipe to administrators, SYSTEM and the
+service identity. The client verifies the pipe owner before sending the grant.
+The service creates the nonexportable key and retains the exact protected
+request under its own identity.
+
+```powershell
+$Agent = Join-Path $env:ProgramFiles 'Device Connect/Edge/DeviceConnect.Edge.WindowsService.exe'
+& $Agent --enrollment-status
+Get-Content -LiteralPath $ApprovedOneUseGrantFile -Raw | & $Agent --redeem-enrollment
+```
+
+Supply the approved `EnrollmentGrantV2` JSON through redirected standard input
+from the site's protected delivery channel. Keep the original grant available
+for an eligible exact retry if the connection drops. The command returns only
+enrollment progress and, once ready, a certificate fingerprint and expiry.
+It does not place the grant or key in command-line arguments.
+
+Run `./scripts/test-windows-enrollment-channel.ps1 -ProbeDll $ServiceProbe`
+from the installed test host to verify elevated status, native ACL denial and
+malformed input refusal. On an approved disposable gateway with matching trust,
+add `-ApprovedGrantFile $ApprovedOneUseGrantFile` to verify redemption and
+exact replay of the same certificate. The engineering probe separately
+checks the protected state and proof. Graphical grant entry and activation of an
+issued credential by the production Windows worker remain to be connected.

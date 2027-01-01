@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.Principal;
 using DeviceConnect.Edge.LocalStatus;
 using DeviceConnect.Edge.WindowsService;
+using DeviceConnect.Edge.WindowsService.Enrollment;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Logging.EventLog;
 
@@ -16,6 +17,10 @@ if (!OperatingSystem.IsWindows())
 // The per-machine MSI invokes this single fixed action after service registration.
 if (args is ["--prepare-data"])
     return InstallerStorage.Prepare();
+if (args is ["--enrollment-status"])
+    return await WindowsEnrollmentPipe.RunClientAsync(redeem: false);
+if (args is ["--redeem-enrollment"])
+    return await WindowsEnrollmentPipe.RunClientAsync(redeem: true);
 if (args.Length != 0)
     return 2;
 
@@ -65,6 +70,10 @@ builder.Services.AddGrpc(options =>
     options.MaxReceiveMessageSize = 1024;
     options.MaxSendMessageSize = 4096;
 });
+builder.Services.AddSingleton<WindowsEnrollmentService>();
+builder.Services.AddHostedService(services =>
+    new WindowsEnrollmentPipe(serviceSid, services.GetRequiredService<WindowsEnrollmentService>(),
+        services.GetRequiredService<ILogger<WindowsEnrollmentPipe>>()));
 builder.Services.AddSingleton<WindowsEdgeWorker>();
 builder.Services.AddHostedService(services => services.GetRequiredService<WindowsEdgeWorker>());
 
