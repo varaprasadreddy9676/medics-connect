@@ -14,7 +14,9 @@ param(
     [ValidateRange(0, 300)]
     [int]$HeadroomPercent = 35,
     [long]$V2JournalLimitBytes,
-    [long]$V2FreeSpaceReserveBytes
+    [long]$V2FreeSpaceReserveBytes,
+    [ValidateRange(1, 8760)]
+    [int]$V2RetentionHours
 )
 
 if (-not $IsWindows) { throw 'Run the preflight on an elevated disposable Windows x64 host.' }
@@ -38,6 +40,11 @@ if ($PSBoundParameters.ContainsKey('V2JournalLimitBytes') -or $PSBoundParameters
     }
     $invariant = [Globalization.CultureInfo]::InvariantCulture
     $configuredSpoolArgs = @($V2JournalLimitBytes.ToString($invariant), $V2FreeSpaceReserveBytes.ToString($invariant))
+}
+
+if ($PSBoundParameters.ContainsKey('V2RetentionHours')) {
+    if ($V2RetentionHours -lt $OfflineHours) { throw 'The retention horizon must include the outage window.' }
+    $configuredSpoolArgs += @('--retention-hours', $V2RetentionHours.ToString([Globalization.CultureInfo]::InvariantCulture))
 }
 
 function Invoke-PilotDotNet {
@@ -89,11 +96,11 @@ try {
         $probeExit = $LASTEXITCODE
         $report = Get-Content -LiteralPath $spoolEvidence -Raw | ConvertFrom-Json -AsHashtable
         if ($report.measurement -cne 'SYNTHETIC_V2_ON_DEMAND_EDGE_SQLITE') { throw 'The V2 spool probe did not return its expected report.' }
-        if ($probeExit -eq 1 -and $report.projection.fitsConfiguredLogicalJournal -eq $false) {
-            throw 'The requested capture rate and outage window exceed the projected V2 journal limit. See capture-v2-spool.json.'
+        if ($probeExit -eq 1 -and $report.projection.fitsConfiguredRetention -eq $false) {
+            throw 'The requested capture rate and retention window exceed the projected V2 journal limit. See capture-v2-spool.json.'
         }
-        if ($probeExit -ne 0 -or $report.projection.fitsConfiguredLogicalJournal -ne $true) {
-            throw 'The V2 spool probe did not confirm the requested outage window.'
+        if ($probeExit -ne 0 -or $report.projection.fitsConfiguredRetention -ne $true) {
+            throw 'The V2 spool probe did not confirm the requested outage and retention windows.'
         }
     }
     Invoke-PilotStage -Name 'enrollmentProtection' -Action {

@@ -60,22 +60,28 @@ projects 432,821,224 bytes including 35% headroom and zero artifact reserve.
 Run on the intended Windows gateway using the approved capture rate and
 outage window. This uses the encrypted V2 journal used by the Windows service.
 A loopback-only simulator returns on-demand frames and a local callback stands
-in for cloud execution confirmation. Each capture stays pending. The probe
-verifies the original evidence after reopen and checks that a full journal
-refuses a new command while exact replay remains available.
+in for cloud execution confirmation. It first keeps all captured frames
+pending and checks that a full journal refuses a new command while exact
+replay remains available. It then records matching synthetic receipts in
+sequence, reopens the journal and verifies that the same storage charge
+and exact replay remain after completion.
 
 ```powershell
 dotnet restore --locked-mode ops/scale/Edge.Spool.Probe
 dotnet run -c Release --no-restore --project ops/scale/Edge.Spool.Probe -- `
-  --capture-v2 500 4 0.05 72 35 0 > ./device-connect-edge-spool-v2.json
+  --capture-v2 500 4 0.02 72 35 0 --retention-hours 168 > ./device-connect-edge-spool-v2.json
 ```
 
 Use no more than 4,096 synthetic captures across all batches. The command
 requires artifact reserve zero. Size artifacts separately if the site uses
 them. The report uses the largest observed charged storage increment for an
 on-demand command and its frame, including headroom, and returns exit code 1
-after writing the report if the requested horizon exceeds the selected logical
-journal limit. It also reports the observed combined lengths of the SQLite
+after writing the report if the planned retention window exceeds the selected
+logical journal limit. The report shows the outage and retention projections
+separately. Set `--retention-hours` to the full interval to be retained,
+including the outage window. If omitted, the calculation uses the outage
+window and marks the retention horizon as implicit. This projection does
+not configure deletion or truncate the journal. It also reports the observed combined lengths of the SQLite
 files and the journal's minimum free-space reserve. File samples are taken
 between captures. The projection covers one lane using synthetic frames and
 does not measure sustained operation on the actual gateway, other retained
@@ -99,7 +105,7 @@ Each configured value must be at least its default and at most 1 TiB. This
 policy selects the V2 capture path, which requires the approved ownership
 configuration and capture command authority. Credential renewal preserves
 the signed policy. To size the example limits, append
-`536870912 134217728` after the zero artifact reserve in the V2 probe
-command, or pass `-V2JournalLimitBytes 536870912 -V2FreeSpaceReserveBytes
+`536870912 134217728` after the zero artifact reserve and before
+`--retention-hours` in the V2 probe command, or pass `-V2JournalLimitBytes 536870912 -V2FreeSpaceReserveBytes
 134217728` to the Windows preflight. Use the same numbers when signing the
 assignment and measuring on the target journal volume.

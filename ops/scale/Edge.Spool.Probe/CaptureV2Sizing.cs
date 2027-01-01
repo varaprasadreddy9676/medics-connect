@@ -26,7 +26,7 @@ internal static class CaptureV2Sizing
         return limits.IsValid() ? limits : null;
     }
 
-    internal static async Task<int> RunAsync(Options options, CaptureSpoolLimits limits)
+    internal static async Task<int> RunAsync(Options options, CaptureSpoolLimits limits, int? retentionHours)
     {
         var total = options.BatchSize * options.Batches;
         if (total > SimulatorLimit)
@@ -120,10 +120,45 @@ internal static class CaptureV2Sizing
                 ValidatePending(reopened.GetStatus(), total, pendingBytes);
             }
 
-            var projectedRecords = checked((long)decimal.Ceiling(options.RecordsPerSecond * options.Hours * 3600));
-            var projectedCharge = checked((long)decimal.Ceiling(projectedRecords * (decimal)maxCharge *
-                (1 + options.HeadroomPercent / 100m)));
-            var fits = projectedCharge <= limits.MaximumStoredBytes;
+            using (var settling = new SyntheticCaptureJournal(path, lane, key, limits.MaximumStoredBytes, limits.MinimumFreeBytes))
+            {
+                for (var index = 0; index < total; index++)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    var next = settling.ReadPending() ?? throw new InvalidDataException("A pending V2 capture was lost before settlement.");
+                    var commandId = next.CommandId ?? throw new InvalidDataException("The expected on-demand command is absent.");
+                    var evidence = next.Evidence;
+                    var receipt = new CaptureEvidenceReceiptV2("2.0", Guid.NewGuid().ToString("D"), commandId.ToString("D"),
+                        evidence.RawId, evidence.AssignmentId, evidence.Generation, evidence.Sequence, "DURABLE_RECEIVED",
+                        evidence.PayloadSha256, evidence.ByteLength, evidence.ProfileLockSha256, WireJson.Utc(clock.GetUtcNow()));
+                    if (!settling.RecordReceipt(receipt) || !settling.RecordCompletion(commandId))
+                        throw new InvalidDataException("The exact synthetic capture receipt or completion was refused.");
+                    if ((index + 1) % options.BatchSize == 0)
+                        observedFiles = Math.Max(observedFiles, Length(path) + Length(path + "-wal") + Length(path + "-shm"));
+                }
+            }
+
+            using (var retained = new SyntheticCaptureJournal(path, lane, key, limits.MaximumStoredBytes, limits.MinimumFreeBytes))
+            {
+                var status = retained.GetStatus();
+                if (volume.AvailableFreeSpace < limits.MaximumStoredBytes + limits.MinimumFreeBytes ||
+                    status.PendingCount != 0 || status.PendingBytes != 0 || status.LastReceiptAtUtc is null ||
+                    retained.HasUnsettledWork() || status.AvailableSpoolBytes != limits.MaximumStoredBytes - priorStorage)
+                    throw new InvalidDataException("The settled V2 captures did not retain their expected journal charge after reopen.");
+                var exact = await session.AcquireAsync(firstCommand!, retained, () => true, () => true, _ => true,
+                    (_, _) => throw new InvalidDataException("Replaying settled evidence contacted the execution authority."), cancellation);
+                if (exact is not { State: CaptureExecutionDisposition.AlreadyDurable } || exact.Pending != firstEvidence ||
+                    simulator.Executions != total)
+                    throw new InvalidDataException("The original settled V2 capture was unavailable for exact replay.");
+            }
+
+            var projectedRecords = ProjectedRecords(options.Hours);
+            var projectedCharge = ProjectedCharge(projectedRecords);
+            var retainedHours = retentionHours ?? options.Hours;
+            var retainedRecords = ProjectedRecords(retainedHours);
+            var retainedCharge = ProjectedCharge(retainedRecords);
+            var fitsOutage = projectedCharge <= limits.MaximumStoredBytes;
+            var fitsRetention = retainedCharge <= limits.MaximumStoredBytes;
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 schemaVersion = "1.0",
@@ -132,15 +167,26 @@ internal static class CaptureV2Sizing
                 system = new { os = RuntimeInformation.OSDescription, architecture = RuntimeInformation.OSArchitecture.ToString() },
                 samples,
                 checks = new { acknowledgedAllFrames = true, reopenedExactEvidence = true,
-                    blockedNewExecutionAtCap = true, replayDidNotReexecute = true },
+                    blockedNewExecutionAtCap = true, replayDidNotReexecute = true,
+                    retainedChargeAfterReceiptAndReopen = true, settledExactReplay = true },
+                retainedChargedBytesAfterSettlement = priorStorage,
+                observedLogicalFileHighWaterBytes = observedFiles,
                 projection = new { projectedRecords, maxObservedChargedBytesPerCapture = maxCharge,
                     projectedChargedJournalBytes = projectedCharge,
                     defaultJournalLimitBytes = CaptureSpoolLimits.DefaultMaximumStoredBytes,
                     fitsDefaultLogicalJournal = projectedCharge <= CaptureSpoolLimits.DefaultMaximumStoredBytes,
                     configuredJournalLimitBytes = limits.MaximumStoredBytes,
-                    minimumFreeSpaceReserveBytes = limits.MinimumFreeBytes, fitsConfiguredLogicalJournal = fits },
+                    minimumFreeSpaceReserveBytes = limits.MinimumFreeBytes, fitsConfiguredLogicalJournal = fitsOutage,
+                    retainedHours, retentionHorizonExplicit = retentionHours.HasValue,
+                    projectedRetainedRecords = retainedRecords, projectedRetainedJournalBytes = retainedCharge,
+                    fitsConfiguredRetention = fitsRetention },
             }, new JsonSerializerOptions(WireJson.Options) { WriteIndented = true }));
-            return fits ? 0 : 1;
+            return fitsRetention ? 0 : 1;
+
+            long ProjectedRecords(int hours) => checked((long)decimal.Ceiling(options.RecordsPerSecond * hours * 3600));
+
+            long ProjectedCharge(long records) => checked((long)decimal.Ceiling(records * (decimal)maxCharge *
+                (1 + options.HeadroomPercent / 100m)));
 
             SignedCaptureV2 NewCommand()
             {

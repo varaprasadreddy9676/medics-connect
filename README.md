@@ -52,7 +52,7 @@ pilot's capture rate and backlog window:
 
 ```powershell
 ./scripts/test-windows-pilot-preflight.ps1 -DisposableWindowsHost `
-  -CaptureRate 0.05 -OfflineHours 72 -EvidenceDirectory ./artifacts/windows-preflight
+  -CaptureRate 0.02 -OfflineHours 72 -V2RetentionHours 168 -EvidenceDirectory ./artifacts/windows-preflight
 ```
 
 The example inputs are synthetic. The command runs capture regressions, V2

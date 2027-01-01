@@ -14,21 +14,39 @@ if (args is ["--self-check"])
     return 0;
 }
 var v2 = args.Length > 0 && args[0] == "--capture-v2";
-var sizingArgs = v2 && args.Length == 9 ? args[..7] : args;
+int? retentionHours = null;
+var measurementArgs = args;
+if (v2 && args.Length >= 9 && args[^2] == "--retention-hours")
+{
+    if (!int.TryParse(args[^1], NumberStyles.None, CultureInfo.InvariantCulture, out var horizon) ||
+        horizon is < 1 or > 8760)
+    {
+        Console.Error.WriteLine("Use a retention horizon from 1 through 8760 hours.");
+        return 2;
+    }
+    retentionHours = horizon;
+    measurementArgs = args[..^2];
+}
+var sizingArgs = v2 && measurementArgs.Length == 9 ? measurementArgs[..7] : measurementArgs;
 if (Options.Parse(sizingArgs) is not { } options)
 {
-    Console.Error.WriteLine("Usage: --synthetic|--capture-v2 <records-per-batch> <batches> <records-per-second> <hours> <headroom-percent> <artifact-reserve-bytes> [<v2-journal-limit-bytes> <v2-free-space-reserve-bytes>]");
+    Console.Error.WriteLine("Usage: --synthetic|--capture-v2 <records-per-batch> <batches> <records-per-second> <hours> <headroom-percent> <artifact-reserve-bytes> [<v2-journal-limit-bytes> <v2-free-space-reserve-bytes>] [--retention-hours <v2-hours>]");
     return 2;
 }
 
 if (v2)
 {
-    if (CaptureV2Sizing.ParseLimits(args.Length == 9 ? args[7..] : []) is not { } limits)
+    if (CaptureV2Sizing.ParseLimits(measurementArgs.Length == 9 ? measurementArgs[7..] : []) is not { } limits)
     {
         Console.Error.WriteLine("V2 journal capacity and reserve must meet the signed assignment bounds.");
         return 2;
     }
-    return await CaptureV2Sizing.RunAsync(options, limits);
+    if (retentionHours < options.Hours)
+    {
+        Console.Error.WriteLine("The V2 retention horizon must include the full outage window.");
+        return 2;
+    }
+    return await CaptureV2Sizing.RunAsync(options, limits, retentionHours);
 }
 
 var scratch = Directory.CreateTempSubdirectory("dc-edge-spool-probe-");
