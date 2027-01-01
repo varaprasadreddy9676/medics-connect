@@ -204,6 +204,19 @@ internal static class InstallerStorage
         VerifyPermissions(file.GetAccessControl(), owner: actor.User, writer: actor.User);
     }
 
+    internal static string VerifyReadyInboxDirectory(Guid id)
+    {
+        using var actor = WindowsIdentity.GetCurrent();
+        VerifyDirectory(new DirectoryInfo(DataDirectory), writer: actor.User);
+        var inbox = new DirectoryInfo(Path.Combine(DataDirectory, $"ready-inbox-{id:N}"));
+        var volume = Path.GetPathRoot(inbox.FullName)!;
+        if (!inbox.Exists || volume.StartsWith(@"\", StringComparison.Ordinal)
+            || new DriveInfo(volume).DriveType != DriveType.Fixed)
+            throw new StoragePolicyException("READY_INBOX_FIXED_LOCAL_DIRECTORY_REQUIRED");
+        VerifyDirectory(inbox, writer: actor.User);
+        return inbox.FullName;
+    }
+
     private static void CreateProtectedDirectory(string path, SecurityIdentifier service, FileSystemRights rights,
         SecurityIdentifier? additionalWriter = null)
     {

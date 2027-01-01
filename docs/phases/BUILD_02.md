@@ -54,3 +54,37 @@ overlay `ops/compose.build-02.yaml` enables the V2 issuance routes. Grant
 the exact issuer namespace to the authorized context client through the
 migration/provisioning identity. Existing Build 01 fixtures use their V1
 contexts and keep the V2 endpoints gated off.
+
+## Signed passive reference file ingress on Windows
+
+An optional `readyFile` signed assignment selects the local inbox by UUID
+(`inboxId`). Set `artifactId` to a specific ready file UUID for single-file
+mode or leave it null for a bounded folder poll. Select exactly one assignment
+transport. The installed service resolves the inbox under its protected data
+directory as `ready-inbox-<inbox UUID without hyphens>`. Provision the directory
+on a fixed local volume with a protected DACL. The reference installer setup
+uses the normal administrator, SYSTEM and service identities. The service
+verifies the directory and holds a no-delete directory handle during the
+acquisition session.
+
+The cloud-signed ownership grant must bind the same tenant, site, gateway,
+device and exact profile lock. Its physical fingerprint is the SHA-256 of the
+ASCII string `dc.synthetic.windows.ready-file.v1:<lowercase hyphenated inbox UUID>`.
+It permits only passive receive. The watched folder takes no acquisition
+commands and makes no changes to the source files.
+
+A producer writes a complete `<artifact UUID>.txt` and atomically publishes
+`<artifact UUID>.dc-ready.json` with schema version `1.0`, the artifact UUID,
+extension `txt`, exact byte length and lowercase SHA-256 digest. The reference
+profile accepts a single bounded synthetic `DC1` frame ending in LF. The
+service rechecks receive permission before committing that frame to the
+encrypted journal and uploads using the existing V1 path. The ready-file UUID
+is pinned in the same transaction. An exact replay returns the original raw
+identity and changed bytes under the same file UUID are held. Other file
+formats require a separate approved artifact or parser profile.
+
+The reference file transport uses the locally provisioned signed assignment
+files and ownership grant. Graphical first-run continues to provision the
+synthetic TCP profile. Native COM passive acquisition remains available for
+the existing signed reference assignment. COM port names alone cannot
+establish a V2 ownership session or qualify a physical device.

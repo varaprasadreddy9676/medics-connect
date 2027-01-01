@@ -50,9 +50,11 @@ public sealed class ReadyFileInbox
         this.maximumArtifactBytes = maximumArtifactBytes;
     }
 
-    public IEnumerable<Guid> EnumerateReadyIds()
+    public IEnumerable<Guid> EnumerateReadyIds() => EnumerateCandidates().Where(id => id.HasValue).Select(id => id!.Value);
+
+    internal IEnumerable<Guid?> EnumerateCandidates()
     {
-        foreach (var path in Directory.EnumerateFiles(root, "*" + MarkerSuffix, SearchOption.TopDirectoryOnly))
+        foreach (var path in Directory.EnumerateFileSystemEntries(root, "*", SearchOption.TopDirectoryOnly))
         {
             var name = Path.GetFileName(path);
             if (name.EndsWith(MarkerSuffix, StringComparison.Ordinal) &&
@@ -61,10 +63,21 @@ public sealed class ReadyFileInbox
             {
                 yield return id;
             }
+            else
+            {
+                yield return null;
+            }
         }
     }
 
-    public async Task<ReadyFileOutcome> ReceiveAsync(Guid id, ICompletedFileSink sink, CancellationToken cancellationToken)
+    public Task<ReadyFileOutcome> ReceiveAsync(Guid id, ICompletedFileSink sink, CancellationToken cancellationToken) =>
+        ReceiveAsync(id, sink, lineOnly: false, cancellationToken);
+
+    internal Task<ReadyFileOutcome> ReceiveLineAsync(Guid id, ICompletedFileSink sink, CancellationToken cancellationToken) =>
+        ReceiveAsync(id, sink, lineOnly: true, cancellationToken);
+
+    private async Task<ReadyFileOutcome> ReceiveAsync(Guid id, ICompletedFileSink sink, bool lineOnly,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(sink);
         if (id == Guid.Empty)
@@ -102,7 +115,8 @@ public sealed class ReadyFileInbox
         }
 
         var descriptor = TypeFor(manifest.Extension);
-        if (descriptor is null || (descriptor.Structured && manifest.ByteLength > MaximumStructuredBytes))
+        if (descriptor is null || (descriptor.Structured && manifest.ByteLength > MaximumStructuredBytes) ||
+            (lineOnly && descriptor.MediaType != "text/plain"))
         {
             return Rejected("FILE_TYPE_OR_SIZE_REFUSED");
         }

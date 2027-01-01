@@ -10,7 +10,7 @@ namespace DeviceConnect.Edge.Core;
 public sealed record Assignment(
     bool SyntheticOnly, Guid TenantId, Guid GatewayId, Guid AssignmentId, long Generation, Guid DeviceId,
     string ProfileLockSha256, DateTimeOffset NotBeforeUtc, DateTimeOffset ExpiresAtUtc,
-    Uri CloudOrigin, string GatewayCertificateSha256, int? TcpPort = null, SerialSettings? Serial = null)
+    Uri CloudOrigin, string GatewayCertificateSha256, int? TcpPort = null, SerialSettings? Serial = null, ReadyFileSettings? ReadyFile = null)
 {
     public LaneIdentity Lane => new(TenantId, GatewayId, AssignmentId, Generation, DeviceId, ProfileLockSha256);
 
@@ -59,16 +59,18 @@ public sealed record Assignment(
 
     private void Validate(DateTimeOffset now)
     {
+        var transports = (TcpPort.HasValue ? 1 : 0) + (Serial is null ? 0 : 1) + (ReadyFile is null ? 0 : 1);
         if (!SyntheticOnly || TenantId == Guid.Empty || GatewayId == Guid.Empty || AssignmentId == Guid.Empty ||
             DeviceId == Guid.Empty || Generation < 1 || !WireJson.IsDigest(ProfileLockSha256) || !WireJson.IsDigest(GatewayCertificateSha256) ||
             NotBeforeUtc.Offset != TimeSpan.Zero || ExpiresAtUtc.Offset != TimeSpan.Zero ||
             NotBeforeUtc > now || ExpiresAtUtc <= now || ExpiresAtUtc - NotBeforeUtc > TimeSpan.FromDays(7) ||
             CloudOrigin is null || !CloudOrigin.IsAbsoluteUri || CloudOrigin.Scheme != Uri.UriSchemeHttps ||
             CloudOrigin.AbsolutePath != "/" || CloudOrigin.UserInfo.Length != 0 || CloudOrigin.Query.Length != 0 ||
-            CloudOrigin.Fragment.Length != 0 || TcpPort.HasValue == (Serial is not null) ||
+            CloudOrigin.Fragment.Length != 0 || transports != 1 ||
             (TcpPort is { } port && port is < 1 or > 65_535) ||
-            (Serial is { } serial && !serial.IsValid()))
-            throw new InvalidDataException("Assignment fields exceed the Build 01 service policy.");
+            (Serial is { } serial && !serial.IsValid()) ||
+            (ReadyFile is { } file && !file.IsValid()))
+            throw new InvalidDataException("Assignment fields exceed the signed reference service policy.");
     }
 
     private static byte[] ReadBounded(string directory, string file, int limit)
@@ -88,4 +90,9 @@ public sealed record SerialSettings(string PortName, int BaudRate, int DataBits,
         Regex.IsMatch(PortName, @"\ACOM[1-9][0-9]{0,3}\z", RegexOptions.NonBacktracking) &&
         BaudRate is >= 300 and <= 115_200 && DataBits is >= 7 and <= 8 &&
         Parity is >= 0 and <= 4 && StopBits is 1 or 2;
+}
+
+public sealed record ReadyFileSettings(Guid InboxId, Guid? ArtifactId)
+{
+    public bool IsValid() => InboxId != Guid.Empty && ArtifactId != Guid.Empty;
 }

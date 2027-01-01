@@ -42,16 +42,20 @@ internal sealed class WindowsOwnershipBinding : IDisposable
 
     internal static string TransportFingerprint(Assignment assignment)
     {
-        var transport = assignment.TcpPort is { } port
-            ? FormattableString.Invariant($"dc.synthetic.tcp.loopback.v1:{port}")
-            : $"dc.synthetic.windows.com.v1:{assignment.Serial!.PortName}";
+        var transport = assignment switch
+        {
+            { TcpPort: { } port } => FormattableString.Invariant($"dc.synthetic.tcp.loopback.v1:{port}"),
+            { Serial: { } serial } => $"dc.synthetic.windows.com.v1:{serial.PortName}",
+            { ReadyFile: { } ready } => $"dc.synthetic.windows.ready-file.v1:{ready.InboxId:D}",
+            _ => throw new OwnershipRefusedException("OWNERSHIP_TRANSPORT_REQUIRED"),
+        };
         return WireJson.Sha256(Encoding.ASCII.GetBytes(transport));
     }
 
     internal static WindowsOwnershipBinding Load(Assignment assignment)
     {
-        if (!assignment.CloudOrigin.IsLoopback || assignment.TcpPort is null)
-            throw new OwnershipRefusedException("OWNERSHIP_LOCAL_SIMULATOR_REQUIRED");
+        if (!assignment.CloudOrigin.IsLoopback || (assignment.TcpPort is null && assignment.ReadyFile is null))
+            throw new OwnershipRefusedException("OWNERSHIP_LOCAL_REFERENCE_TRANSPORT_REQUIRED");
 
         var config = JsonSerializer.Deserialize<Mode>(ReadConfig("ownership-v2.json", 4096), WireJson.Options);
         if (config is not { SchemaVersion: "2.0" } || config.FacilityId == Guid.Empty)
@@ -69,7 +73,8 @@ internal sealed class WindowsOwnershipBinding : IDisposable
             TransportFingerprint(assignment), assignment.GatewayCertificateSha256);
         if (!grant.SyntheticOnly || grant.Scope != scope || grant.AssignmentId != assignment.AssignmentId ||
             grant.Generation != assignment.Generation || grant.ProfileLockSha256 != assignment.ProfileLockSha256 ||
-            grant.ExpiresAtUtc > assignment.ExpiresAtUtc)
+            grant.ExpiresAtUtc > assignment.ExpiresAtUtc ||
+            (assignment.ReadyFile is not null && grant.Capabilities != AcquisitionCapability.PassiveReceive))
             throw new OwnershipRefusedException("OWNERSHIP_SIGNED_BINDING_MISMATCH");
 
         foreach (var path in new[] { LedgerPath, LedgerPath + "-wal", LedgerPath + "-shm", AnchorPath, KeyPath })
@@ -107,7 +112,7 @@ internal sealed class WindowsOwnershipBinding : IDisposable
         }
     }
 
-    internal async Task<(AuthorizedOwnership Ownership, Stream Transport)> OpenAsync(
+    internal async Task<(AuthorizedOwnership Ownership, Stream? Transport, string? Inbox)> OpenAsync(
         Assignment assignment, HttpClient http, CancellationToken cancellationToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -133,9 +138,14 @@ internal sealed class WindowsOwnershipBinding : IDisposable
         if (signed is not { Content.Length: > 0, DetachedCms.Length: > 0 })
             throw new OwnershipRefusedException("OWNERSHIP_FRESHNESS_DOCUMENT_INVALID");
         LocalSyntheticSession? local = null;
+        WindowsReadyInboxOwnership? inbox = null;
         var access = controller.Open(grantDocument, signed, () =>
-            local = LocalSyntheticSession.Connect(assignment.TcpPort!.Value, grant.Scope.PhysicalFingerprint, budget.Token));
-        return (access, local!.Stream);
+        {
+            if (assignment.ReadyFile is { } settings)
+                return inbox = WindowsReadyInboxOwnership.Open(settings, grant.Scope.PhysicalFingerprint);
+            return local = LocalSyntheticSession.Connect(assignment.TcpPort!.Value, grant.Scope.PhysicalFingerprint, budget.Token);
+        });
+        return (access, local?.Stream, inbox?.DirectoryPath);
     }
 
     internal static OwnershipAuthority LoadAuthority(string file, OwnershipAuthorityRole role)

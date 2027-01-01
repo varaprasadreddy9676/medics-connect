@@ -27,7 +27,10 @@ public sealed record LaneIdentity(
     public string GenerationText => Generation.ToString(CultureInfo.InvariantCulture);
 }
 
-public sealed record CaptureResult(Guid? RawId, long? Sequence, string Reply, string? ErrorCode);
+public sealed record CaptureResult(Guid? RawId, long? Sequence, string Reply, string? ErrorCode)
+{
+    public bool ExactReplay { get; init; }
+}
 
 public sealed record JournalStatus(
     long PendingCount,

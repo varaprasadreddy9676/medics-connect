@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DeviceConnect.Edge.Core;
+using DeviceConnect.Edge.Core.Transport;
 using DeviceConnect.Edge.LocalStatus;
 using DeviceConnect.Edge.Ownership;
 using DeviceConnect.Workstation;
@@ -41,6 +42,12 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
         try
         {
             var capture = WindowsCaptureWorkflow.IsConfigured(assignment);
+            if (assignment.ReadyFile is not null && (capture || !WindowsOwnershipBinding.IsRequired))
+            {
+                ownershipState = "HELD";
+                acquisitionIssue = capture ? "READY_FILE_PASSIVE_ONLY" : "READY_FILE_OWNERSHIP_REQUIRED";
+                return;
+            }
             if (capture)
             {
                 if (!WindowsOwnershipBinding.IsRequired)
@@ -311,7 +318,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
                 };
                 handler.ClientCertificates.Add(cert);
                 using var http = new HttpClient(handler, disposeHandler: false);
-                var (ownership, stream) = await binding.OpenAsync(assignment, http, shutdown);
+                var (ownership, stream, inbox) = await binding.OpenAsync(assignment, http, shutdown);
                 using (ownership)
                 using (var sessionLifetime = CancellationTokenSource.CreateLinkedTokenSource(shutdown))
                 {
@@ -325,12 +332,19 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
                     {
                         if (capture)
                         {
-                            await WindowsCaptureWorkflow.RunAsync(assignment, binding, ownership, stream, http,
+                            await WindowsCaptureWorkflow.RunAsync(assignment, binding, ownership, stream!, http,
                                 update => captureStatus = update, sessionLifetime.Token);
+                        }
+                        else if (inbox is not null && assignment.ReadyFile is { } ready)
+                        {
+                            var fileSession = new ReferenceReadyFileSession(inbox, journal, ownership.PhysicalSessionId,
+                                () => Permit(AcquisitionOperation.Receive));
+                            await WindowsReadyInboxOwnership.RunAsync(fileSession, ready.ArtifactId,
+                                () => Permit(AcquisitionOperation.Receive), code => acquisitionIssue = code, sessionLifetime.Token);
                         }
                         else
                         {
-                            await ReferenceDeviceSession.RunAsync(stream, journal, TimeSpan.FromSeconds(2),
+                            await ReferenceDeviceSession.RunAsync(stream!, journal, TimeSpan.FromSeconds(2),
                             code => acquisitionIssue = code, sessionLifetime.Token, ownership.PhysicalSessionId,
                             () => Permit(AcquisitionOperation.Receive),
                             raw => Permit(AcquisitionOperation.AcknowledgeDurableFrame,

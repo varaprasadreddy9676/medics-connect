@@ -11,6 +11,7 @@ public sealed class EdgeJournal : IDisposable
 {
     private const int KeyVersion = 1;
     private const int RecordOverhead = 512;
+    private const int FileIdentityCost = 256;
     private const int NonceLength = 12;
     private const int TagLength = 16;
     private const string BadFrame = "BAD_FRAME";
@@ -74,7 +75,17 @@ public sealed class EdgeJournal : IDisposable
 
     public LaneIdentity Lane { get; }
 
-    public CaptureResult Capture(ReadOnlySpan<byte> frame, Guid connectionEpoch)
+    public CaptureResult Capture(ReadOnlySpan<byte> frame, Guid connectionEpoch) =>
+        CaptureFrame(frame, connectionEpoch, null);
+
+    internal CaptureResult CaptureReadyFile(ReadOnlySpan<byte> frame, Guid connectionEpoch, Guid artifactId)
+    {
+        if (artifactId == Guid.Empty || SimulatorLine.ReadMessageId(frame) is null)
+            return new CaptureResult(null, null, "", "FILE_REFERENCE_FRAME_INVALID");
+        return CaptureFrame(frame, connectionEpoch, artifactId);
+    }
+
+    private CaptureResult CaptureFrame(ReadOnlySpan<byte> frame, Guid connectionEpoch, Guid? artifactId)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (connectionEpoch == Guid.Empty || frame.Length is < 1 or > SimulatorLine.MaximumBytes ||
@@ -89,6 +100,17 @@ public sealed class EdgeJournal : IDisposable
             using var connection = Open();
             using var transaction = connection.BeginTransaction(deferred: false);
             var digest = WireJson.Sha256(frame);
+            var newFileIdentity = false;
+            if (artifactId is { } marker)
+            {
+                using var pinned = Command(connection, transaction,
+                    "SELECT payload_digest FROM reference_file_identity WHERE artifact_id=$artifact",
+                    ("$artifact", marker.ToString("D")));
+                var retained = pinned.ExecuteScalar() as string;
+                if (retained is not null && digest != retained)
+                    return new CaptureResult(null, null, "", "FILE_IDENTITY_CONFLICT");
+                newFileIdentity = retained is null;
+            }
             byte[]? sourceIndex = sourceId is null ? null : HMACSHA256.HashData(indexKey, Encoding.ASCII.GetBytes(sourceId));
             var disposition = sourceId is null ? BadFrame : "";
             if (sourceIndex is not null)
@@ -110,8 +132,16 @@ public sealed class EdgeJournal : IDisposable
                     }
 
                     reader.Close();
+                    if (newFileIdentity && artifactId is { } markerId && previousDisposition.Length == 0)
+                    {
+                        using var current = Command(connection, transaction, "SELECT storage_cost FROM journal_state WHERE id=1");
+                        if (!CanStore(Convert.ToInt64(current.ExecuteScalar(), CultureInfo.InvariantCulture), FileIdentityCost))
+                            return StorageRefusal(sourceId);
+                        BindFileIdentity(connection, transaction, markerId, digest, previousId);
+                        UpdateCost(connection, transaction, FileIdentityCost, null, null);
+                    }
                     transaction.Commit();
-                    return Reply(previousId, previousSequence, sourceId, previousDisposition);
+                    return Reply(previousId, previousSequence, sourceId, previousDisposition) with { ExactReplay = true };
                 }
 
                 reader.Close();
@@ -149,7 +179,7 @@ public sealed class EdgeJournal : IDisposable
                 sourceId, frame.Length, digest, Convert.ToBase64String(frame));
             var protectedData = Protect(JsonSerializer.SerializeToUtf8Bytes(envelope, WireJson.Options),
                 FrameAad(rawId, sequence, disposition));
-            var cost = protectedData.Length + RecordOverhead;
+            var cost = protectedData.Length + RecordOverhead + (newFileIdentity && disposition.Length == 0 ? FileIdentityCost : 0);
             if (!CanStore(used, cost))
             {
                 return StorageRefusal(sourceId);
@@ -161,6 +191,8 @@ public sealed class EdgeJournal : IDisposable
                 """, ("$sequence", sequence), ("$raw", rawId.ToString("D")), ("$disposition", disposition),
                 ("$time", receivedAtUtc), ("$digest", digest), ("$length", frame.Length), ("$source", sourceIndex), ("$data", protectedData));
             insert.ExecuteNonQuery();
+            if (newFileIdentity && artifactId is { } markerIdForInsert && disposition.Length == 0)
+                BindFileIdentity(connection, transaction, markerIdForInsert, digest, rawId);
             UpdateCost(connection, transaction, cost, sequence, disposition.Length == 0 ? null : disposition);
             transaction.Commit();
             currentError = null;
@@ -170,6 +202,16 @@ public sealed class EdgeJournal : IDisposable
         {
             return StorageRefusal(sourceId);
         }
+    }
+
+    private static void BindFileIdentity(SqliteConnection connection, SqliteTransaction transaction, Guid marker,
+        string digest, Guid rawId)
+    {
+        using var insert = Command(connection, transaction, """
+            INSERT OR IGNORE INTO reference_file_identity(artifact_id,payload_digest,raw_id)
+            VALUES ($artifact,$digest,$raw)
+            """, ("$artifact", marker.ToString("D")), ("$digest", digest), ("$raw", rawId.ToString("D")));
+        insert.ExecuteNonQuery();
     }
 
     public bool RecordIncomplete(ReadOnlySpan<byte> partial, Guid connectionEpoch, string reason)
@@ -347,6 +389,11 @@ public sealed class EdgeJournal : IDisposable
                 UNIQUE (source_index, payload_digest)
             );
             CREATE INDEX IF NOT EXISTS pending_frames ON frames (sequence) WHERE receipt IS NULL;
+            CREATE TABLE IF NOT EXISTS reference_file_identity (
+                artifact_id TEXT PRIMARY KEY,
+                payload_digest TEXT NOT NULL,
+                raw_id TEXT NOT NULL REFERENCES frames(raw_id)
+            );
             CREATE TABLE IF NOT EXISTS frame_incidents (
                 id TEXT PRIMARY KEY,
                 epoch TEXT NOT NULL,

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using DeviceConnect.Contracts;
+using DeviceConnect.Edge.Core;
 using DeviceConnect.Edge.Core.Transport;
 using Xunit;
 
@@ -31,6 +32,53 @@ public sealed class ReadyFileInboxTests : IDisposable
         Assert.Equal(ReadyFileState.ExactReplay, (await inbox.ReceiveAsync(id, storage, CancellationToken.None)).State);
         Assert.Single(storage.Commits);
         Assert.True(File.Exists(Path.Combine(directory, $"{id:D}.txt")));
+    }
+
+    [Fact]
+    public async Task ReferenceFileCommitsOriginalBytesOnceAndRefusesChangedMarkerIdentityAfterRestart()
+    {
+        var marker = Guid.NewGuid();
+        var epoch = Guid.NewGuid();
+        var lane = new LaneIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1, Guid.NewGuid(),
+            WireJson.Sha256("reference fixture profile"u8));
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        var journalPath = Path.Combine(directory, "durable.db");
+        var original = "DC1|MID=FILE-001|CTX=EXAMPLE|R=15.00|L=16.0\n"u8.ToArray();
+        var permitCalls = 0;
+        string rawId;
+        using (var journal = new EdgeJournal(journalPath, lane, key, minimumFreeBytes: 0))
+        {
+            var session = new ReferenceReadyFileSession(directory, journal, epoch, () => ++permitCalls != 2);
+            File.WriteAllBytes(Path.Combine(directory, $"{marker:D}.txt"), original);
+            Assert.Equal(ReadyFileState.NotReady, (await session.ReceiveAsync(marker, CancellationToken.None)).State);
+            PublishMarker(marker, "txt", original.Length, WireJson.Sha256("other"u8));
+            Assert.Equal(ReadyFileState.Rejected, (await session.ReceiveAsync(marker, CancellationToken.None)).State);
+            PublishMarker(marker, "txt", original.Length, WireJson.Sha256(original));
+            Assert.Equal(ReadyFileState.StorageUnavailable, (await session.ReceiveAsync(marker, CancellationToken.None)).State);
+            Assert.Null(journal.ReadPending());
+
+            Assert.Equal(ReadyFileState.Committed, (await session.ReceiveAsync(marker, CancellationToken.None)).State);
+            var pending = Assert.IsType<RawEnvelope>(journal.ReadPending());
+            Assert.Equal(original, pending.DecodePayload());
+            Assert.Equal(epoch.ToString("D"), pending.ConnectionEpoch);
+            rawId = pending.RawId;
+        }
+
+        using var reopened = new EdgeJournal(journalPath, lane, key, minimumFreeBytes: 0);
+        var newEpoch = new ReferenceReadyFileSession(directory, reopened, Guid.NewGuid(), () => true);
+        Assert.Equal(ReadyFileState.ExactReplay, (await newEpoch.ReceiveAsync(marker, CancellationToken.None)).State);
+        Publish(marker, "txt", "DC1|MID=DIFFERENT|CTX=EXAMPLE|R=15.00|L=16.0\n"u8.ToArray());
+        Assert.Equal(ReadyFileState.Conflict, (await newEpoch.ReceiveAsync(marker, CancellationToken.None)).State);
+        Assert.Equal(rawId, reopened.ReadPending()?.RawId);
+        Assert.Equal(1, reopened.GetStatus().PendingCount);
+
+        var pdf = Guid.NewGuid();
+        Publish(pdf, "pdf", "%PDF-1.7\n"u8.ToArray());
+        Assert.Equal(ReadyFileState.Rejected, (await newEpoch.ReceiveAsync(pdf, CancellationToken.None)).State);
+        var multiple = Guid.NewGuid();
+        Publish(multiple, "txt", original.Concat(original).ToArray());
+        Assert.Equal(ReadyFileState.Conflict, (await newEpoch.ReceiveAsync(multiple, CancellationToken.None)).State);
+        Assert.Equal(1, reopened.GetStatus().PendingCount);
     }
 
     [Theory]
