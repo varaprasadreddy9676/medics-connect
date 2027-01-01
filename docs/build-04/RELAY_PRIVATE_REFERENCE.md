@@ -79,3 +79,23 @@ cursor. Exit zero means the events observable in that local inbox are settled.
 It cannot establish that an older backup contains every event known to the
 cloud. Keep normal sending stopped until the site's cloud handoff and receiver
 records have been reconciled with the restored inbox.
+
+## Save the same live on-demand capture
+
+The `build-04-his-private-save` selection in the
+[verification workflow](../../.github/workflows/verify.yml) carries one
+on-demand simulator capture through the exact result boundary and the
+private receiver. The HIS browser checks the approved revision before the
+test writes a private publication manifest containing its identifiers and
+digest. The relay setup verifies the manifest against that same live
+capture database and grants access to the single fixture destination.
+It inserts no replacement raw evidence or result rows.
+
+The relay fetches those exact immutable bytes over mTLS. The cloud relay
+API and target remain on disjoint networks. The independent browser
+operator Saves the staged result. In the response-loss case, the test
+withholds the successful Save response, then checks by reload and exact
+Save replay that the application's receipt is unchanged. After restart,
+the relay reports the signed receipt to the cloud. The final assertion
+matches its event, result, revision and representation digest to the live
+published capture.

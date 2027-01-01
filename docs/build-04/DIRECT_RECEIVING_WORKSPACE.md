@@ -36,9 +36,9 @@ application receipt. The [private relay reference](RELAY_PRIVATE_REFERENCE.md)
 uses a different network path and independently signed target receipts.
 The separate Reference HIS capture view exercises request, status and
 cancellation on a live synthetic acquisition session. The capture view can now show the original source values of the exact
-technically approved revision. Committing that revision through this
-receiving workspace and previewing its linked artifact still need an
-integrated receiving proof.
+technically approved revision. The same revision has now been committed by the separate private receiving
+application. The corresponding direct receiving path and linked artifact
+preview still need their own integrated proof.
 
 ## On-demand Reference HIS capture
 
