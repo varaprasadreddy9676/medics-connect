@@ -77,7 +77,11 @@ requires artifact reserve zero. Size artifacts separately if the site uses
 them. The report uses the largest observed charged storage increment for an
 on-demand command and its frame, including headroom, and returns exit code 1
 after writing the report if the planned retention window exceeds the selected
-logical journal limit. The report shows the outage and retention projections
+logical journal limit, including one in-flight frame reservation. The service
+reserves capacity for the command and its possible result before authorizing
+the instrument. It accounts for the actual frame once durably stored and
+releases an unused reservation when an uncertain outcome is recorded.
+The report shows the outage and retention projections
 separately. Set `--retention-hours` to the full interval to be retained,
 including the outage window. If omitted, the calculation uses the outage
 window and marks the retention horizon as implicit. This projection does

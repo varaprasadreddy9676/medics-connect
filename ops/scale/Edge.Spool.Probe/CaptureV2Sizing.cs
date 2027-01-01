@@ -157,8 +157,9 @@ internal static class CaptureV2Sizing
             var retainedHours = retentionHours ?? options.Hours;
             var retainedRecords = ProjectedRecords(retainedHours);
             var retainedCharge = ProjectedCharge(retainedRecords);
-            var fitsOutage = projectedCharge <= limits.MaximumStoredBytes;
-            var fitsRetention = retainedCharge <= limits.MaximumStoredBytes;
+            var inFlightReserve = SyntheticCaptureJournal.OnDemandFrameReservationBytes;
+            var fitsOutage = projectedCharge + inFlightReserve <= limits.MaximumStoredBytes;
+            var fitsRetention = retainedCharge + inFlightReserve <= limits.MaximumStoredBytes;
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 schemaVersion = "1.0",
@@ -172,9 +173,9 @@ internal static class CaptureV2Sizing
                 retainedChargedBytesAfterSettlement = priorStorage,
                 observedLogicalFileHighWaterBytes = observedFiles,
                 projection = new { projectedRecords, maxObservedChargedBytesPerCapture = maxCharge,
-                    projectedChargedJournalBytes = projectedCharge,
+                    projectedChargedJournalBytes = projectedCharge, inFlightFrameReserveBytes = inFlightReserve,
                     defaultJournalLimitBytes = CaptureSpoolLimits.DefaultMaximumStoredBytes,
-                    fitsDefaultLogicalJournal = projectedCharge <= CaptureSpoolLimits.DefaultMaximumStoredBytes,
+                    fitsDefaultLogicalJournal = projectedCharge + inFlightReserve <= CaptureSpoolLimits.DefaultMaximumStoredBytes,
                     configuredJournalLimitBytes = limits.MaximumStoredBytes,
                     minimumFreeSpaceReserveBytes = limits.MinimumFreeBytes, fitsConfiguredLogicalJournal = fitsOutage,
                     retainedHours, retentionHorizonExplicit = retentionHours.HasValue,

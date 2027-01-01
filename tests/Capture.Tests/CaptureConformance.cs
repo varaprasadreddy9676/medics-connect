@@ -37,6 +37,8 @@ public sealed class CaptureConformance : IDisposable
         using (var journal = OpenJournal())
         {
             var acknowledgements = new List<Guid>();
+            var capacityBefore = journal.GetStatus().AvailableSpoolBytes;
+            long capacityWhileReserved = 0;
             bool PermitAck(Guid rawId)
             {
                 var committed = Assert.IsType<PendingCaptureEvidence>(journal.ReadPending());
@@ -52,9 +54,12 @@ public sealed class CaptureConformance : IDisposable
                 Assert.Equal(command.CommandId, intent.CommandId);
                 Assert.Equal(0, simulator.Executions);
                 executingEvent = eventId;
+                capacityWhileReserved = journal.GetStatus().AvailableSpoolBytes;
+                Assert.True(capacityWhileReserved < capacityBefore);
                 return Task.FromResult<int?>(4);
             }, cancellation);
             Assert.Equal(CaptureExecutionDisposition.Durable, capture.State);
+            Assert.True(journal.GetStatus().AvailableSpoolBytes > capacityWhileReserved);
             var pending = Assert.IsType<PendingCaptureEvidence>(capture.Pending);
             Assert.Equal("1", pending.Evidence.Sequence);
             Assert.Equal(new CaptureJournalAttention(1, 0, 1), journal.GetStatus().CaptureAttention);
@@ -125,9 +130,34 @@ public sealed class CaptureConformance : IDisposable
             (_, _) => throw new InvalidOperationException("An unresolved intent must not reexecute"), cancellation);
         Assert.Equal(CaptureExecutionDisposition.Uncertain, replay.State);
         Assert.Equal(0, simulator.Executions);
+        var reservedCapacity = reopened.GetStatus().AvailableSpoolBytes;
         Assert.True(reopened.RecordUncertain(command.CommandId));
+        var releasedCapacity = reopened.GetStatus().AvailableSpoolBytes;
+        Assert.True(releasedCapacity > reservedCapacity);
+        Assert.True(reopened.RecordUncertain(command.CommandId));
+        Assert.Equal(releasedCapacity, reopened.GetStatus().AvailableSpoolBytes);
         Assert.Equal(new CaptureJournalAttention(0, 1, 0), reopened.GetStatus().CaptureAttention);
         Assert.Equal(0, reopened.GetStatus().PendingCount);
+    }
+
+    [Fact]
+    public async Task ReservationRefusesCommandsBeforeTheDeviceRunsWhenOnlyTheIntentCanFit()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        var simulator = CreateSimulator();
+        await using var wire = await Loopback.OpenAsync(simulator, null, ct);
+        var session = new SyntheticCaptureSession(wire.Stream, lane.DeviceId, sessionId, TimeProvider.System);
+        await session.VerifyPeerAsync(() => true, ct);
+        using var journal = new SyntheticCaptureJournal(JournalPath, lane, journalKey, maxStoredBytes: 3_000, minimumFreeBytes: 0);
+        var result = await session.AcquireAsync(CreateCommand(), journal, () => true, () => true,
+            _ => throw new InvalidOperationException("Storage refusal must never send an acknowledgment."),
+            (_, _) => throw new InvalidOperationException("Storage refusal must occur before execution is authorized."), ct);
+        Assert.Equal(CaptureExecutionDisposition.Held, result.State);
+        Assert.Equal("CAPTURE_JOURNAL_STORAGE_UNAVAILABLE", result.Code);
+        Assert.Empty(journal.ReadUnfinishedExecutions());
+        Assert.Equal(3_000, journal.GetStatus().AvailableSpoolBytes);
+        Assert.Equal(0, simulator.Executions);
     }
 
     [Fact]

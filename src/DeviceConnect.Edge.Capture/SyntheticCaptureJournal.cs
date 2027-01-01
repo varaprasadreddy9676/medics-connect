@@ -39,6 +39,7 @@ public sealed class SyntheticCaptureJournal : IDisposable
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int RecordOverhead = 768;
+
     private readonly string connectionString;
     private readonly string volume;
     private readonly string binding;
@@ -85,6 +86,8 @@ public sealed class SyntheticCaptureJournal : IDisposable
             throw;
         }
     }
+
+    public static int OnDemandFrameReservationBytes { get; } = GetMaximumFrameCharge();
 
     public LaneIdentity Lane { get; }
 
@@ -138,7 +141,7 @@ public sealed class SyntheticCaptureJournal : IDisposable
 
             var secure = Protect(serialized, $"command|{commandId}");
             var cost = secure.Length + RecordOverhead;
-            if (!Reserve(db, tx, cost, null))
+            if (!Reserve(db, tx, cost + OnDemandFrameReservationBytes, null))
             {
                 return new LocalExecutionDecision(new(CaptureExecutionDisposition.Held,
                     "CAPTURE_JOURNAL_STORAGE_UNAVAILABLE"), Guid.Empty);
@@ -147,10 +150,12 @@ public sealed class SyntheticCaptureJournal : IDisposable
             using var insert = Command(db, tx, """
                 INSERT INTO command_intent (command_id,session_id,content_digest,sealed_content,
                     executing_event_id,completion_event_id,uncertain_event_id,state,started_at)
-                VALUES ($id,$session,$digest,$content,$executing,$complete,$uncertain,'EXECUTING',$at)
+                VALUES ($id,$session,$digest,$content,$executing,$complete,$uncertain,'EXECUTING',$at);
+                INSERT INTO capture_frame_reservation(command_id,bytes) VALUES ($id,$reserved)
                 """, ("$id", commandId), ("$session", signed.DeviceSessionId.ToString("D")), ("$digest", digest),
                 ("$content", secure), ("$executing", executing.ToString("D")), ("$complete", Guid.NewGuid().ToString("D")),
-                ("$uncertain", Guid.NewGuid().ToString("D")), ("$at", WireJson.Utc(DateTimeOffset.UtcNow)));
+                ("$uncertain", Guid.NewGuid().ToString("D")), ("$at", WireJson.Utc(DateTimeOffset.UtcNow)),
+                ("$reserved", OnDemandFrameReservationBytes));
             insert.ExecuteNonQuery();
             tx.Commit();
             return new LocalExecutionDecision(null, executing);
@@ -228,6 +233,8 @@ public sealed class SyntheticCaptureJournal : IDisposable
                  OR ($completion=0 AND state='EXECUTING'))
             """, ("$target", state), ("$command", commandId.ToString("D")), ("$completion", requireReceipt ? 1 : 0));
         var changed = update.ExecuteNonQuery() == 1;
+        if (changed)
+            ReleaseFrameReservation(db, tx, commandId);
         tx.Commit();
         return changed;
     }
@@ -302,6 +309,8 @@ public sealed class SyntheticCaptureJournal : IDisposable
             CryptographicOperations.ZeroMemory(plain);
         }
 
+        if (frame.CommandId is { } reservedFor)
+            ReleaseFrameReservation(db, tx, reservedFor);
         if (!Reserve(db, tx, sealedEvidence.Length + RecordOverhead, sequence))
         {
             return new CaptureRunResult(CaptureExecutionDisposition.Held, "CAPTURE_JOURNAL_STORAGE_UNAVAILABLE");
@@ -472,6 +481,33 @@ public sealed class SyntheticCaptureJournal : IDisposable
 
     private byte[] SourceIndex(string id) => HMACSHA256.HashData(indexKey, Encoding.ASCII.GetBytes(id));
 
+    private static int GetMaximumFrameCharge()
+    {
+        var id = Guid.Empty.ToString("D");
+        var counter = long.MaxValue.ToString(CultureInfo.InvariantCulture);
+        var digest = new string('a', 64);
+        var size = ReferenceCaptureFrameV2.MaximumBytes;
+        // '+' can require JSON escaping. Size the serialized envelope with a worst-case base64 field.
+        var base64 = new string('+', 4 * ((size + 2) / 3));
+        var envelope = new CaptureEvidenceEnvelopeV2("2.0", id, id, id, int.MaxValue, digest,
+            id, id, counter, counter, id, id, digest, WireJson.Utc(DateTimeOffset.UnixEpoch), size, digest, base64);
+        return JsonSerializer.SerializeToUtf8Bytes(envelope, WireJson.Options).Length + 1 + NonceSize + TagSize + RecordOverhead;
+    }
+
+    private static void ReleaseFrameReservation(SqliteConnection db, SqliteTransaction tx, Guid commandId)
+    {
+        using var release = Command(db, tx, "DELETE FROM capture_frame_reservation WHERE command_id=$command RETURNING bytes",
+            ("$command", commandId.ToString("D")));
+        if (release.ExecuteScalar() is not long bytes)
+            return; // Existing journals can contain intents created before frame reservations were recorded.
+
+        using var credit = Command(db, tx, """
+            UPDATE capture_state SET storage_cost=storage_cost-$bytes WHERE id=1 AND storage_cost >= $bytes
+            """, ("$bytes", bytes));
+        if (credit.ExecuteNonQuery() != 1)
+            throw new InvalidDataException("The V2 capture frame reservation could not be reconciled.");
+    }
+
     private bool Reserve(SqliteConnection db, SqliteTransaction tx, int bytes, long? sequence)
     {
         if (new DriveInfo(volume).AvailableFreeSpace - minimumFreeBytes < bytes)
@@ -511,6 +547,10 @@ public sealed class SyntheticCaptureJournal : IDisposable
                 command_id TEXT PRIMARY KEY,session_id TEXT NOT NULL,content_digest TEXT NOT NULL,sealed_content BLOB NOT NULL,
                 cloud_version INTEGER,executing_event_id TEXT NOT NULL,completion_event_id TEXT NOT NULL,uncertain_event_id TEXT NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('EXECUTING','EVIDENCE_DURABLE','COMPLETED','UNCERTAIN')),started_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS capture_frame_reservation (
+                command_id TEXT PRIMARY KEY REFERENCES command_intent(command_id),
+                bytes INTEGER NOT NULL CHECK (bytes>0)
             );
             CREATE INDEX IF NOT EXISTS unfinished_capture_intent ON command_intent (started_at,command_id)
                 WHERE state IN ('EXECUTING','EVIDENCE_DURABLE');
