@@ -26,3 +26,23 @@ Renewal accepts only the current certificate as proof of the prior installation.
 The service requires distinct HTTPS and client-signing PFX files. Configure ingress trust with the matching gateway CA public certificate. Keep both private keys outside images and repositories. A synthetic reference may use the explicitly provisioned synthetic gateway CA for issuance and the existing separate TLS service CA for HTTPS. Ingress continues accepting authorized static V1 gateway bindings until their first managed renewal.
 
 Run the synthetic storage and proof test with the disposable launcher `./scripts/test-enrollment.sh` after building Enrollment.Smoke. The launcher starts a socket-only local cluster and removes only its own disposable scratch directory.
+
+
+## Disposable Compose deployment
+
+Use the private reference project. The overlay starts only the enrollment API plus its PostgreSQL and Keycloak dependencies. It does not require a parser package or a running capture pipeline.
+
+```bash
+./scripts/bootstrap-dev.sh
+python3 -B ops/enrollment/setup.py
+./ops/compose.sh -f compose.yaml -f ops/compose.enrollment.yaml up -d postgres keycloak
+./scripts/migrate.sh --build-02
+./ops/enrollment/seed.sh
+./ops/compose.sh -f compose.yaml -f ops/compose.enrollment.yaml up -d --build enrollment
+```
+
+The API is published at `https://localhost:8447/api/v2/enrollment`. The separate `device-connect-enrollment` realm is imported at Keycloak startup on port 8543. It includes an issue-only operator, a revoke-only security operator, and a disposable smoke service account restricted by database policy to the synthetic site A. The generated fixture stores the authorized site, an unused gateway ID for first enrollment, and the identity of a separate static gateway for renewal checks. Its public certificate and private key are under `.dev/enrollment/legacy-renewal`. Existing gateway A and B credentials remain usable on ingress.
+
+For setup automation, use the generated realm and smoke client metadata in `.dev/enrollment/fixture.json` and `.dev/enrollment/smoke-client-secret`. For an interactive device grant, use public client `dc-enrollment-operators` as `enrollment-operator` or `dc-enrollment-security` as `enrollment-security`. Their synthetic passwords remain in private `.dev/enrollment` files. Local HTTPS clients trust `.dev/pki/tls-ca.pem`; no TLS validation bypass is required.
+
+If the same project also uses other optional Build 02 overlays, supply the same Compose files on startup and pass the extra overlay pairs to `ops/enrollment/seed.sh`. To repeat first enrollment for the fixed fixture gateway, use a fresh disposable project instead of deleting or rotating the shared example identities.

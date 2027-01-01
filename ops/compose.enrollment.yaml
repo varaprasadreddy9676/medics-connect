@@ -1,0 +1,29 @@
+# Optional enrollment plane for the disposable reference deployment.
+services:
+  keycloak:
+    volumes:
+      - ./.dev/enrollment/enrollment-realm.json:/opt/keycloak/data/import/enrollment-realm.json:ro
+
+  enrollment:
+    user: "${DC_HOST_UID:-16540}:${DC_HOST_GID:-16540}"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.EnrollmentApi
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.EnrollmentApi.dll]
+    env_file: [./.dev/enrollment/service.env]
+    volumes:
+      - ./.dev/enrollment/service:/configuration:ro
+    ports: ["127.0.0.1:8447:8447"]
+    networks: [storage, access, identity]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
