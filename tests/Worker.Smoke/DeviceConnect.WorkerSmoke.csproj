@@ -6,8 +6,11 @@
   <ItemGroup>
     <ProjectReference Include="../../src/DeviceConnect.Infrastructure.Postgres/DeviceConnect.Infrastructure.Postgres.csproj" />
     <ProjectReference Include="../../src/DeviceConnect.Cloud.Worker/DeviceConnect.Cloud.Worker.csproj" />
+    <ProjectReference Include="../../src/DeviceConnect.Cloud.ControlApi/DeviceConnect.Cloud.ControlApi.csproj" />
     <ProjectReference Include="../../src/DeviceConnect.Plugin.SampleParser/DeviceConnect.Plugin.SampleParser.csproj" />
     <None Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/001_ingress.sql" Link="001_ingress.sql" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/002_parse.sql" Link="002_parse.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/003_review.sql" Link="003_review.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/004_dispatch.sql" Link="004_dispatch.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

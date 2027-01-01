@@ -8,6 +8,7 @@
     <ProjectReference Include="../DeviceConnect.Domain/DeviceConnect.Domain.csproj" />
     <ProjectReference Include="../DeviceConnect.Artifacts/DeviceConnect.Artifacts.csproj" />
     <InternalsVisibleTo Include="DeviceConnect.ControlSmoke" />
+    <InternalsVisibleTo Include="DeviceConnect.WorkerSmoke" />
     <InternalsVisibleTo Include="DeviceConnect.StudioRegistrySmoke" />
     <InternalsVisibleTo Include="DeviceConnect.CaptureWorkerSmoke" />
     <ProjectReference Include="../DeviceConnect.Infrastructure.Postgres/DeviceConnect.Infrastructure.Postgres.csproj" />

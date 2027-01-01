@@ -19,17 +19,21 @@ var adminDsn = Environment.GetEnvironmentVariable("DC_TEST_PG_ADMIN") ??
     throw new InvalidOperationException("A disposable PostgreSQL administrator DSN is required.");
 var workerDsn = new NpgsqlConnectionStringBuilder(adminDsn) { Username = "dc_test_worker", Pooling = true }.ConnectionString;
 var ingressDsn = new NpgsqlConnectionStringBuilder(adminDsn) { Username = "dc_test_ingress" }.ConnectionString;
+var controlDsn = new NpgsqlConnectionStringBuilder(adminDsn) { Username = "dc_test_control" }.ConnectionString;
 await using var admin = new NpgsqlConnection(adminDsn);
 await admin.OpenAsync();
 await Execute("""
     CREATE ROLE dc_ingress NOLOGIN NOBYPASSRLS;
     CREATE ROLE dc_worker NOLOGIN NOBYPASSRLS;
+    CREATE ROLE dc_control NOLOGIN NOBYPASSRLS;
+    CREATE ROLE dc_dispatcher NOLOGIN NOBYPASSRLS;
+    CREATE ROLE dc_test_control LOGIN NOBYPASSRLS IN ROLE dc_control;
     CREATE ROLE dc_test_worker LOGIN NOBYPASSRLS;
     CREATE ROLE dc_test_ingress LOGIN NOBYPASSRLS;
     GRANT dc_worker TO dc_test_worker;
     GRANT dc_ingress TO dc_test_ingress
     """);
-foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql" })
+foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql" })
     await Execute(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, migration)));
 
 var ct = CancellationToken.None;
@@ -169,6 +173,7 @@ try
 
     var processJob = await Ingest(main, 9, "WORKER-PROCESS");
     await RunWorkerProcess(processJob);
+    await ApproveRecoveredWork(processJob);
     Check(await worker.ClaimAsync(scopeA, ct) is null, "processed jobs cannot be claimed");
     Check(await JobOutcome(foreignRecord) is null, "foreign facility job never advanced");
     await VerifyDeploymentProcessLoss();
@@ -317,6 +322,83 @@ try
         {
             await Stop(recovered);
         }
+    }
+
+    async Task ApproveRecoveredWork(Guid raw)
+    {
+        const string authority = "https://localhost/synthetic-worker-smoke";
+        const string contextScope = "context:write";
+        const string reviewScope = "technical:approve";
+        const string detailScope = "technical:review";
+        var contextActor = new TokenActor(authority, "fixture-context", [contextScope], scopeA.FacilityId);
+        var reviewer = new TokenActor(authority, "fixture-reviewer", [reviewScope, detailScope], scopeA.FacilityId);
+        var destination = Guid.NewGuid();
+        await Execute("""
+            INSERT INTO dc.destination VALUES (@tenant,@facility,@destination,TRUE,TRUE,'https://127.0.0.1:9446/','synthetic-worker');
+            INSERT INTO dc.control_principal (issuer,subject,tenant_id,facility_id,actor_id,actor_kind,allowed_scopes)
+            VALUES (@issuer,@context,@tenant,@facility,gen_random_uuid(),'CONTEXT_CLIENT',ARRAY['context:write']),
+                (@issuer,@reviewer,@tenant,@facility,gen_random_uuid(),'HUMAN',ARRAY['technical:approve','technical:review']);
+            """, ("tenant", scopeA.TenantId), ("facility", scopeA.FacilityId), ("destination", destination),
+            ("issuer", authority), ("context", contextActor.Subject), ("reviewer", reviewer.Subject));
+
+        await using var control = NpgsqlDataSource.Create(controlDsn);
+        var store = new ReviewStore(control);
+        var context = new ContextRequest("1.0", scopeA.FacilityId.ToString("D"),
+            new Identifier("urn:dc:demo:order", "TEST-ORDER-1001"), null, "1", "ACTIVE");
+        var assertion = await store.ScopedAsync(contextActor, contextScope, "CONTEXT_CLIENT",
+            (tx, p) => ReviewStore.PutContextAsync(tx, p, context, "recovered-worker-context", ct), ct);
+        Check(assertion.Status == 201, "scoped issuer persisted the exact recovered record's context");
+        var contextId = assertion.Payload!.Value.GetProperty("contextId").GetGuid();
+        var detail = await store.ScopedAsync(reviewer, detailScope, "HUMAN",
+            (tx, p) => ReviewStore.DetailAsync(tx, p, raw, ct), ct);
+        Check(detail.Status == 200 && detail.Payload!.Value.GetProperty("expectedVersion").GetInt32() == 2,
+            "operator reviews the second attempt after the interrupted lease");
+        var request = new ApproveRequest("1.0", detail.Payload!.Value.GetProperty("expectedVersion").GetInt32(),
+            contextId.ToString("D"), 1, "Recovered synthetic source verified.");
+        Task<Reply> Approve(string key) => store.ScopedAsync(reviewer, reviewScope, "HUMAN",
+            (tx, p) => ReviewStore.ApproveAsync(tx, p, raw, request, key, ct), ct);
+
+        var keys = new[] { "recovered-worker-approval-a", "recovered-worker-approval-b" };
+        var replies = await Task.WhenAll(keys.Select(Approve));
+        Check(replies.Count(reply => reply.Status == 201) == 1 &&
+            replies.Count(reply => reply is { Status: 409, Code: "REVIEW_VERSION_CONFLICT" }) == 1,
+            $"concurrent approval of the recovered raw record commits only once ({string.Join(", ", replies.Select(reply => $"{reply.Status}:{reply.Code}"))})");
+        var winning = Array.FindIndex(replies, reply => reply.Status == 201);
+        var accepted = replies[winning].Payload!.Value;
+        var replay = await Approve(keys[winning]);
+        Check(replay.Status == 200 && replay.Payload is { } body &&
+            new[] { "reviewId", "technicalApprovalId", "resultId", "revision", "eventId" }
+                .All(field => body.GetProperty(field).GetRawText() == accepted.GetProperty(field).GetRawText()) &&
+            accepted.GetProperty("reviewId").GetGuid() == raw && accepted.GetProperty("revision").GetInt32() == 1,
+            "approval retry returns the original raw, approval, result, revision and event identities");
+
+        Check(await Scalar("""
+            SELECT (SELECT count(*) FROM dc.technical_decision WHERE tenant_id=@tenant AND facility_id=@facility)=1
+                AND (SELECT count(*) FROM dc.result_revision WHERE tenant_id=@tenant AND facility_id=@facility)=1
+                AND (SELECT count(*) FROM dc.outbox WHERE tenant_id=@tenant AND facility_id=@facility)=1
+                AND (SELECT count(*) FROM dc.delivery WHERE tenant_id=@tenant AND facility_id=@facility)=1
+                AND EXISTS (
+                    SELECT FROM dc.parse_job j
+                    JOIN dc.parse_attempt a USING (tenant_id,facility_id,raw_id)
+                    JOIN dc.parse_candidate c USING (tenant_id,facility_id,raw_id,attempt_id)
+                    JOIN dc.receipt r USING (tenant_id,facility_id,raw_id)
+                    JOIN dc.technical_decision d USING (tenant_id,facility_id,raw_id,attempt_id)
+                    JOIN dc.result_revision v USING (tenant_id,facility_id,decision_id)
+                    JOIN dc.outbox o USING (tenant_id,facility_id,result_id,revision)
+                    JOIN dc.delivery l USING (tenant_id,facility_id,event_id)
+                    WHERE j.raw_id=@raw AND a.attempt_id=j.candidate_attempt_id
+                        AND a.attempt_number=2 AND a.status='PARSED'
+                        AND d.decision_id=@decision AND d.context_id=@context AND d.context_version=1
+                        AND v.result_id=@result AND v.revision=1 AND o.event_id=@event AND l.destination_id=@destination
+                        AND v.representation->'provenance'->>'parseAttemptId'=a.attempt_id::text
+                        AND v.representation->'provenance'->>'receiptId'=r.receipt_id::text
+                        AND (convert_from(o.body,'UTF8')::jsonb)->>'id'=o.event_id::text
+                )
+            """, ("tenant", scopeA.TenantId), ("facility", scopeA.FacilityId), ("raw", raw), ("context", contextId),
+            ("decision", accepted.GetProperty("technicalApprovalId").GetGuid()), ("result", accepted.GetProperty("resultId").GetGuid()),
+            ("event", accepted.GetProperty("eventId").GetGuid()), ("destination", destination)) is true,
+            "one eligible revision and event preserve the recovered candidate attempt and original receipt provenance");
+        Console.WriteLine("PASS killed worker recovery, exact issuer context, concurrent technical approval and stable eligible event replay.");
     }
 
     async Task<Process> StartWorker(string parserSocket)
