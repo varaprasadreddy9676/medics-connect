@@ -6,13 +6,24 @@ umask 077
 
 browser=false
 restore=false
-for flag in "$@"; do
-    case "$flag" in
+publication=
+while (($#)); do
+    case "$1" in
         --browser) if "$browser"; then exit 2; fi; browser=true ;;
         --restore) if "$restore"; then exit 2; fi; restore=true ;;
-        *) printf 'Usage: %s [--browser] [--restore]\n' "$0" >&2; exit 2 ;;
+        --capture-publication)
+            if [[ -n "$publication" || $# -lt 2 || "$2" != /* || ! -f "$2" || -L "$2" ]]; then exit 2; fi
+            publication=$2
+            shift ;;
+        *) printf 'Usage: %s [--browser] [--restore] [--capture-publication <disposable manifest>]\n' "$0" >&2; exit 2 ;;
     esac
+    shift
 done
+if [[ -n "$publication" ]] && { ! "$browser" || [[ "${COMPOSE_PROJECT_NAME:-}" != device-connect-capture-smoke ||
+        "${DC_HIS_CAPTURE_RELAY_FIXTURE:-}" != 1 ]]; }; then
+    printf '%s\n' 'A live publication is accepted only from the explicitly selected disposable capture stack.' >&2
+    exit 2
+fi
 
 if [[ "$(uname -s)" != Linux || "$(id -u)" == 0 ]]; then
     printf '%s\n' 'Run the private relay reference probe on a disposable non-root Linux Docker host.' >&2
@@ -33,10 +44,14 @@ export DC_RELAY_FIXTURE_UID=$(id -u) DC_RELAY_FIXTURE_GID=$(id -g)
 compose=(docker compose -p "$project" -f ops/compose.relay-reference.yaml)
 browser_image="$project-private-browser"
 step=prepare
+capture_postgres=
 
 cleanup() {
     local result=$?
     trap - EXIT
+    if [[ -n "$capture_postgres" ]]; then
+        timeout 15 docker network disconnect "${project}_fixture_storage" "$capture_postgres" >/dev/null 2>&1 || true
+    fi
     timeout 25 "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
     if "$browser"; then
         docker image rm "$browser_image" >/dev/null 2>&1 || true
@@ -56,14 +71,31 @@ if "$browser"; then
     timeout 300 docker build -t "$browser_image" -f ops/relay-reference/Browser.Dockerfile .
 fi
 step=prepare
-timeout 60 python3 ops/relay-reference/prepare.py "$scratch"
+prepare=(python3 ops/relay-reference/prepare.py "$scratch")
+if [[ -n "$publication" ]]; then prepare+=(--capture-publication "$publication"); fi
+timeout 60 "${prepare[@]}"
 step=database
-timeout 120 "${compose[@]}" up -d --wait --wait-timeout 60 relay-fixture-postgres
-db=( "${compose[@]}" exec -T relay-fixture-postgres psql -X -qAt -v ON_ERROR_STOP=1 -U fixture_admin -d device_connect )
+if [[ -n "$publication" ]]; then
+    capture_postgres=$(timeout 15 ./ops/compose.sh ps -q postgres)
+    [[ "$capture_postgres" =~ ^[0-9a-f]{12,64}$ ]]
+    [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$capture_postgres")" == device-connect-capture-smoke ]]
+    [[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$capture_postgres")" == postgres ]]
+    read -r tenant facility < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["binding"]["tenantId"], p["binding"]["facilityId"])' "$scratch/relay/relay.json")
+    [[ "$tenant" =~ ^[a-f0-9-]{36}$ && "$facility" =~ ^[a-f0-9-]{36}$ ]]
+    db=( docker exec -i -e "PGOPTIONS=-c dc.tenant_id=$tenant -c dc.facility_id=$facility" "$capture_postgres"
+        psql -X -qAt -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect )
+else
+    timeout 120 "${compose[@]}" up -d --wait --wait-timeout 60 relay-fixture-postgres
+    db=( "${compose[@]}" exec -T relay-fixture-postgres psql -X -qAt -v ON_ERROR_STOP=1 -U fixture_admin -d device_connect )
+fi
 timeout 45 "${db[@]}" < "$scratch/database.sql" > "$scratch/database.log" 2>&1
 
 step=services
 timeout 600 "${compose[@]}" up -d --build --no-deps relay-fixture-cloud relay-fixture-receiver
+if [[ -n "$publication" ]]; then
+    step=capture-storage-network
+    timeout 15 docker network connect --alias relay-fixture-postgres "${project}_fixture_storage" "$capture_postgres"
+fi
 cloud=$("${compose[@]}" ps -q relay-fixture-cloud)
 receiver=$("${compose[@]}" ps -q relay-fixture-receiver)
 [[ -n "$cloud" && -n "$receiver" ]]
@@ -157,6 +189,14 @@ cloud_receipt=$(timeout 10 "${db[@]}" -c \
 [[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_application_receipt')" == "1" ]]
 [[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_handoff')" == "1" ]]
 printf '%s\n' 'PASS real private relay mTLS, cloud network isolation, separate durable receiving Save, restart and exact application receipt with no duplicate send.'
+if [[ -n "$publication" ]]; then
+    step=exact-live-publication
+    read -r event result digest < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["eventId"], p["resultId"], p["representationSha256"])' "$scratch/target/receiver.json")
+    [[ "$(timeout 10 "${db[@]}" -c "
+        SELECT event_id::text||'|'||result_id::text||'|'||revision::text||'|'||representation_sha256
+        FROM dc.relay_application_receipt WHERE outcome='APPLICATION_CONFIRMED'")" == "$event|$result|1|$digest" ]]
+    printf '%s\n' 'PASS private receiving application saved the exact original on-demand capture publication in its own journal and cloud confirmed its independent receipt.'
+fi
 
 if "$restore"; then
     cloud_evidence() {

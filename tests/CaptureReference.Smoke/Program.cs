@@ -14,6 +14,7 @@ using DeviceConnect.Edge.Ownership;
 
 if (!OperatingSystem.IsLinux() || args.Length != 1)
     throw new InvalidOperationException("Run the capture reference probe on Linux with a synthetic simulator assembly.");
+var publicationPath = PublicationPath();
 var credentials = JsonSerializer.Deserialize<Credentials>(await Console.In.ReadLineAsync() ?? "", WireJson.Options)
     ?? throw new InvalidDataException("Disposable capture credentials were not supplied.");
 using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(100));
@@ -21,7 +22,7 @@ var ct = deadline.Token;
 var work = Directory.CreateTempSubdirectory("dc-capture-reference-");
 try
 {
-    await RunAsync(credentials, args[0], work.FullName, ct);
+    await RunAsync(credentials, args[0], work.FullName, publicationPath, ct);
     Console.WriteLine("Capture reference passed: scoped HTTPS issuance and mTLS, one exact acquisition and ACK, durable replay, parser DONE/AWAITING_POLICY.");
 }
 finally
@@ -29,7 +30,7 @@ finally
     work.Delete(recursive: true);
 }
 
-static async Task RunAsync(Credentials credentials, string simulator, string work, CancellationToken ct)
+static async Task RunAsync(Credentials credentials, string simulator, string work, string? publicationPath, CancellationToken ct)
 {
     const string fixturePath = ".dev/capture";
     const string edge = fixturePath + "/edge";
@@ -225,8 +226,67 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
         var problem = await cancelledReply.Content.ReadFromJsonAsync<JsonElement>(WireJson.Options, ct);
         Require(cancelledReply.StatusCode == HttpStatusCode.NotFound && problem.GetProperty("code").GetString() == "NOT_FOUND",
             "a different cancelled command in the same scope cannot retrieve the approved result");
-        await browser.VerifyResultAsync(expected, ct);
+        await browser.VerifyResultAsync(expected.Projection, ct);
+        if (publicationPath is not null)
+            await WritePublicationAsync(publicationPath, expected.Publication, ct);
         Console.WriteLine("Reference HIS result withheld until approval and exact published observations displayed in browser.");
+    }
+}
+
+static string? PublicationPath()
+{
+    var path = Environment.GetEnvironmentVariable("DC_TEST_HIS_CAPTURE_PUBLICATION_FILE");
+    if (path is null)
+        return null;
+
+    if (!OperatingSystem.IsLinux() || Environment.GetEnvironmentVariable("DC_TEST_HIS_CAPTURE_BROWSER") != "1" ||
+        !Path.IsPathFullyQualified(path) || path != Path.GetFullPath(path) || Path.GetFileName(path).Length == 0)
+        throw new InvalidOperationException("Publication requires a fresh absolute file in the disposable browser workspace.");
+
+    var directory = Path.GetDirectoryName(path)!;
+    var temporary = Path.GetFullPath(Path.GetTempPath());
+    var relative = Path.GetRelativePath(temporary, directory);
+    if (Path.IsPathRooted(relative) || relative is "." or ".." || relative.StartsWith("../", StringComparison.Ordinal) ||
+        !Directory.Exists(directory) || File.Exists(path) || Directory.Exists(path))
+        throw new InvalidOperationException("Publication requires a new file in an existing workspace under the temporary directory.");
+
+    var ancestor = temporary;
+    foreach (var segment in relative.Split(Path.DirectorySeparatorChar))
+    {
+        ancestor = Path.Combine(ancestor, segment);
+        if ((File.GetAttributes(ancestor) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("The disposable publication workspace must not contain linked directories.");
+    }
+
+    const UnixFileMode nonOwner = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
+        UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+    if ((File.GetUnixFileMode(directory) & nonOwner) != 0)
+        throw new InvalidOperationException("The disposable publication workspace must be private to its owner.");
+    return path;
+}
+
+static async Task WritePublicationAsync(string path, DatabaseProof.PublicationManifest manifest, CancellationToken ct)
+{
+    if (!OperatingSystem.IsLinux())
+        throw new PlatformNotSupportedException();
+
+    var stage = Path.Combine(Path.GetDirectoryName(path)!, $".publication-{Guid.NewGuid():N}.tmp");
+    try
+    {
+        await using (var file = new FileStream(stage, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+            UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+        }))
+        {
+            await JsonSerializer.SerializeAsync(file, manifest, WireJson.Options, ct);
+        }
+        ct.ThrowIfCancellationRequested();
+        File.Move(stage, path, overwrite: false);
+    }
+    finally
+    {
+        File.Delete(stage);
     }
 }
 

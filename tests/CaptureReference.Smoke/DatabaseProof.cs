@@ -101,7 +101,7 @@ internal static class DatabaseProof
             throw new InvalidDataException("A single approved destination is required by the synthetic technical policy.");
     }
 
-    internal static async Task<JsonElement> ReadApprovedResultAsync(Site site, SignedCaptureV2 command,
+    internal static async Task<ApprovedResult> ReadApprovedResultAsync(Site site, SignedCaptureV2 command,
         CaptureEvidenceEnvelopeV2 envelope, CaptureEvidenceReceiptV2 receipt, ReferenceCaptureFrameV2 frame,
         Guid evaluation, CancellationToken ct)
     {
@@ -112,7 +112,8 @@ internal static class DatabaseProof
             SET LOCAL dc.tenant_id = '{site.TenantId:D}';
             SET LOCAL dc.facility_id = '{site.FacilityId:D}';
             SELECT json_build_object('digest', r.representation_sha256, 'hex', encode(r.representation,'hex'),
-                'resultId', r.result_id, 'revision', r.revision)::text
+                'tenantId', r.tenant_id, 'facilityId', r.facility_id, 'destinationId', e.destination_id,
+                'eventId', e.event_id, 'resultId', r.result_id, 'revision', r.revision)::text
             FROM dc.capture_result_revision r JOIN dc.capture_result_event e
                 USING (tenant_id,facility_id,destination_id,result_id,revision)
             WHERE r.tenant_id='{site.TenantId:D}' AND r.facility_id='{site.FacilityId:D}' AND r.raw_id='{raw:D}';
@@ -124,7 +125,12 @@ internal static class DatabaseProof
         var digest = WireJson.Sha256(bytes);
         var canonical = JsonSerializer.Deserialize<CanonicalCaptureV2>(bytes, WireJson.Options) ??
             throw new InvalidDataException("The published revision has no canonical representation.");
-        if (digest != Text(row, "digest") || canonical.ResultId != row.GetProperty("resultId").GetGuid() ||
+        var tenant = row.GetProperty("tenantId").GetGuid();
+        var facility = row.GetProperty("facilityId").GetGuid();
+        var destination = row.GetProperty("destinationId").GetGuid();
+        var eventId = row.GetProperty("eventId").GetGuid();
+        if (tenant != site.TenantId || facility != site.FacilityId || destination == Guid.Empty || eventId == Guid.Empty ||
+            digest != Text(row, "digest") || canonical.ResultId != row.GetProperty("resultId").GetGuid() ||
             canonical.Revision != 1 || row.GetProperty("revision").GetInt32() != canonical.Revision ||
             canonical.Source.RawId != raw || canonical.Source.ReceiptId != Guid.Parse(receipt.ReceiptId) ||
             canonical.Source.CommandId != command.CommandId || canonical.Source.DeviceSessionId != command.DeviceSessionId ||
@@ -137,7 +143,7 @@ internal static class DatabaseProof
             }))
             throw new InvalidDataException("The published revision does not bind the exact approved source evidence.");
 
-        return JsonSerializer.SerializeToElement(new
+        var projection = JsonSerializer.SerializeToElement(new
         {
             schemaVersion = "2.0", commandId = command.CommandId, canonical.ResultId, canonical.Revision,
             representationSha256 = digest,
@@ -147,7 +153,15 @@ internal static class DatabaseProof
             }),
             sourceObservedAtUtc = canonical.Source.DeviceAssertedCapture.ValueUtc,
         }, WireJson.Options);
+        var publication = new PublicationManifest("2.0", tenant, facility, destination, eventId, canonical.ResultId,
+            canonical.Revision, digest, canonical.Source.CommandId!.Value, canonical.Source.RawId);
+        return new(projection, publication);
     }
+
+    internal sealed record ApprovedResult(JsonElement Projection, PublicationManifest Publication);
+
+    internal sealed record PublicationManifest(string SchemaVersion, Guid TenantId, Guid FacilityId, Guid DestinationId,
+        Guid EventId, Guid ResultId, int Revision, string RepresentationSha256, Guid CommandId, Guid RawId);
 
     private static async Task<string> QueryAsync(string sql, CancellationToken ct)
     {
