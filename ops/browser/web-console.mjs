@@ -76,7 +76,11 @@ async function withOperator(label, viewport, task) {
     await page.locator('#kc-login').click();
     try {
       await page.getByRole('heading', { name: 'Operations', exact: true }).waitFor();
-      await page.getByLabel('Acquisition summary').waitFor();
+      await page.getByLabel('V1 acquisition summary').waitFor();
+      await page.getByRole('heading', { name: 'V2 capture commands', exact: true }).waitFor();
+      await page.getByRole('heading', { name: 'V2 capture policy', exact: true }).waitFor();
+      const relay = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Relay outcomes', exact: true }) });
+      await relay.getByText('Counts unavailable for this facility.', { exact: true }).waitFor();
     } catch (error) {
       const current = new URL(page.url());
       const isAccessDenied = await page.getByRole('heading', { name: 'Access unavailable', exact: true }).isVisible();
@@ -122,7 +126,7 @@ await withOperator('a', { width: 1440, height: 950 }, async page => {
   assert.equal(await page.getByText(reviewId, { exact: true }).count(), 0);
 });
 await withOperator('b', { width: 390, height: 844 }, async page => {
-  const health = await page.getByLabel('Acquisition summary').boundingBox();
+  const health = await page.getByLabel('V1 acquisition summary').boundingBox();
   assert.ok(health && health.width <= 390);
   const viewportFits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   assert.equal(viewportFits, true, 'The mobile workspace must fit its viewport.');

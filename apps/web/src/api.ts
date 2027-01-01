@@ -48,12 +48,19 @@ export function createApi(auth: Keycloak, facilityId?: string) {
 }
 
 export type Api = ReturnType<typeof createApi>
+export type OperationsCountGroup = {
+  availability: 'AVAILABLE' | 'UNAVAILABLE' | 'LIMIT_EXCEEDED'
+  counts: { state: string; count: number }[]
+}
 export type FacilityHealth = {
   facilityId: string
   observedAtUtc: string
   acquisition: { pending: number; leased: number; held: number; oldestPendingAgeSeconds: number | null; lastReceiptAtUtc: string | null }
   delivery: { state: string; count: number }[]
   holdCodes: { code: string; count: number }[]
+  captureCommands?: OperationsCountGroup
+  capturePolicy?: OperationsCountGroup
+  relayOutcomes?: OperationsCountGroup
 }
 
 export type ReviewSummary = { reviewId: string; state: string; reason: string | null; expectedVersion: number }

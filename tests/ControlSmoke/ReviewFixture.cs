@@ -77,7 +77,7 @@ internal sealed class ReviewFixture(string adminDsn)
             INSERT INTO dc.control_principal (issuer, subject, tenant_id, facility_id, actor_id, actor_kind,
                 allowed_scopes, destination_id)
             VALUES
-                (@issuer, @human, @tenant, @facility, gen_random_uuid(), 'HUMAN', ARRAY['technical:approve','technical:review'], NULL),
+                (@issuer, @human, @tenant, @facility, gen_random_uuid(), 'HUMAN', ARRAY['technical:approve','technical:review','ops:read'], NULL),
                 (@issuer, @context, @tenant, @facility, gen_random_uuid(), 'CONTEXT_CLIENT', ARRAY['context:write'], NULL),
                 (@issuer, @consumer, @tenant, @facility, gen_random_uuid(), 'DESTINATION_CLIENT',
                     ARRAY['results:read','receipts:write'], @destination)

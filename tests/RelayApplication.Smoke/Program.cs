@@ -39,13 +39,53 @@ var site = await Seed(client, target);
 var foreign = await Seed(otherClient, target);
 await Execute("""
     INSERT INTO dc.control_principal (issuer,subject,tenant_id,facility_id,actor_id,actor_kind,allowed_scopes)
-    VALUES (@issuer,@subject,@tenant,@facility,@actor,'HUMAN',ARRAY['relay:read'])
+    VALUES (@issuer,@subject,@tenant,@facility,@actor,'HUMAN',ARRAY['relay:read','ops:read'])
     """, ("issuer", RelayOperatorChecks.Issuer), ("subject", RelayOperatorChecks.Subject),
     ("tenant", site.Tenant), ("facility", site.Facility), ("actor", Guid.NewGuid()));
+await Execute("""
+    BEGIN;
+    WITH inserted AS (
+        INSERT INTO dc.capture_command
+            (tenant_id,facility_id,command_id,session_id,assignment_id,generation,gateway_id,device_id,profile_lock,
+             context_id,context_version,payload,signature,requested_at,deadline_at,state,version)
+        SELECT s.tenant_id,s.facility_id,gen_random_uuid(),s.session_id,s.assignment_id,s.generation,s.gateway_id,s.device_id,s.profile_lock,
+               v.context_id,v.version,decode('aa','hex'),decode(repeat('aa',256),'hex'),
+               statement_timestamp(),statement_timestamp()+interval '1 minute',fixture.state,fixture.version
+        FROM dc.capture_session s JOIN dc.context_issuance_version v USING (tenant_id,facility_id)
+        CROSS JOIN (VALUES ('REQUESTED',1),('FAILED',2),('EXECUTING',4)) fixture(state,version)
+        WHERE (s.tenant_id=@tenant AND fixture.state IN ('REQUESTED','FAILED'))
+           OR (s.tenant_id=@foreign AND fixture.state='EXECUTING')
+        RETURNING tenant_id,facility_id,command_id,gateway_id,payload,state,version
+    )
+    INSERT INTO dc.capture_command_event
+        (tenant_id,facility_id,command_id,event_id,version,state,reason_code,actor_id,request_digest)
+    SELECT c.tenant_id,c.facility_id,c.command_id,
+           CASE WHEN history.version=1 THEN c.command_id ELSE gen_random_uuid() END,
+           history.version,
+           CASE WHEN history.version=c.version THEN c.state ELSE history.state END,
+           CASE WHEN c.state='FAILED' AND history.version=2 THEN 'DEVICE_UNAVAILABLE' ELSE history.reason END,
+           CASE WHEN history.version=1 THEN o.evaluator_id ELSE c.gateway_id END,
+           encode(sha256(CASE WHEN history.version=1 THEN c.payload
+               ELSE convert_to(c.command_id::text||':'||history.version::text,'UTF8') END),'hex')
+    FROM inserted c
+    JOIN dc.capture_technical_outcome o ON (o.tenant_id,o.facility_id)=(c.tenant_id,c.facility_id) AND o.ordinal=1
+    CROSS JOIN (VALUES (1,'REQUESTED','OPERATOR_REQUEST'),(2,'ACCEPTED','OWNERSHIP_VERIFIED'),
+                       (3,'ARMED','DEVICE_ARMED'),(4,'EXECUTING','EXECUTION_RECORDED')) history(version,state,reason)
+    WHERE history.version<=c.version;
+
+    INSERT INTO dc.capture_technical_outcome
+        (tenant_id,facility_id,raw_id,evaluation_id,ordinal,evidence_sha256,disposition,reason_code,evaluator_id,recorded_at)
+    SELECT tenant_id,facility_id,raw_id,gen_random_uuid(),new_ordinal,evidence_sha256,'HELD','SYNTHETIC_HOLD',
+           evaluator_id,statement_timestamp()
+    FROM dc.capture_technical_outcome CROSS JOIN generate_series(2,3) new_ordinal
+    WHERE tenant_id IN (@tenant,@foreign) AND ordinal=1;
+    COMMIT;
+    """, ("tenant", site.Tenant), ("foreign", foreign.Tenant));
 var operatorLogin = new NpgsqlConnectionStringBuilder(connectionString) { Username = "relay_operator_fixture" }.ConnectionString;
 await using var operatorDatabase = NpgsqlDataSource.Create(operatorLogin);
 var operatorChecks = new RelayOperatorChecks(operatorDatabase, site.Facility, site.Route, foreign.Route);
 await operatorChecks.AssertAsync("NO_DURABLE_HANDOFF", "NO_HANDOFF", "NO_APPLICATION_OUTCOME_RECORDED", ct);
+await operatorChecks.AssertOperationalCountsAsync("AWAITING_HANDOFF", ct);
 await operatorChecks.AssertScopeAsync(ct);
 
 var receipt = Draft(site) with { ObservedAtUtc = WireJson.Utc(DateTimeOffset.UtcNow.AddMinutes(-1)) };
@@ -71,6 +111,7 @@ Expect(await store.HandoffAsync(site.Certificate, Grant(site), site.Route, site.
     new("2.0", site.Handoff, site.Result, 1, site.Digest, "1"), ct), 201);
 Check(await Count(site) == 0, "durable handoff is not an application outcome");
 await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "CURRENT_GRANT", "NO_APPLICATION_OUTCOME_RECORDED", ct);
+await operatorChecks.AssertOperationalCountsAsync("HANDOFF_DURABLE_AWAITING_APPLICATION", ct);
 await Task.Delay(10, ct);
 receipt = Draft(site) with { ObservedAtUtc = WireJson.Utc(DateTimeOffset.UtcNow.AddMinutes(-1)) };
 var valid = Sign(receipt, target);
@@ -135,6 +176,7 @@ await Execute("""
 Expect(await Forward(site, valid), 422);
 Check(await Count(site) == 1, "revocation retains the prior immutable decision");
 await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "CURRENT_GRANT", "APPLICATION_CONFIRMED", ct);
+await operatorChecks.AssertOperationalCountsAsync("APPLICATION_CONFIRMED", ct);
 await Execute("""
     UPDATE dc.relay_route_grant SET revoked_at=clock_timestamp()
     WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route

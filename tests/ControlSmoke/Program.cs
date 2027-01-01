@@ -17,6 +17,18 @@ if (issuance)
 }
 var primary = fixture.SiteA;
 var foreign = fixture.SiteB;
+var operations = await store.ScopedAsync(primary.HumanActor with { Scopes = ["ops:read"] }, "ops:read", "HUMAN",
+    (tx, p) => ReviewStore.OperationalHealthAsync(tx, p, default), default);
+Expect(operations, 200);
+var health = operations.Payload!.Value;
+if (health.GetProperty("acquisition").GetProperty("lastReceiptAtUtc").ValueKind != JsonValueKind.String)
+    throw new InvalidOperationException("V1 acquisition evidence is unavailable.");
+foreach (var group in new[] { "captureCommands", "capturePolicy", "relayOutcomes" })
+{
+    var optional = health.GetProperty(group);
+    if (optional.GetProperty("availability").GetString() != "UNAVAILABLE" || optional.GetProperty("counts").GetArrayLength() != 0)
+        throw new InvalidOperationException("A missing evidence source must be unavailable rather than an observed zero.");
+}
 var missingContext = await Detail(primary);
 Expect(missingContext, 200);
 ExpectReason(missingContext, "CONTEXT_UNMATCHED");

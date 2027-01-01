@@ -30,6 +30,44 @@ internal sealed partial class ReviewStore
             GROUP BY outcome_code ORDER BY count(*) DESC, outcome_code LIMIT 20
             """, row => new { code = row.GetString(0), count = row.GetInt64(1) }, ct, Scope(p));
 
+        var captureCommands = await ScopedCountsAsync(tx, p, """
+            SELECT CASE WHEN state IN ('REQUESTED','ACCEPTED','ARMED','EXECUTING','UNCERTAIN') THEN state END AS state
+            FROM (SELECT state FROM dc.capture_command WHERE tenant_id=@tenant AND facility_id=@facility LIMIT 10001) command
+            """, [("dc.capture_command", "tenant_id facility_id state")], ct);
+
+        var capturePolicy = await ScopedCountsAsync(tx, p, """
+            SELECT CASE WHEN position=1 AND disposition IN ('HELD','REVIEW_REQUIRED') THEN disposition END AS state
+            FROM (
+                SELECT disposition,row_number() OVER (PARTITION BY raw_id ORDER BY ordinal DESC) position
+                FROM (
+                    SELECT raw_id,ordinal,disposition FROM dc.capture_technical_outcome
+                    WHERE tenant_id=@tenant AND facility_id=@facility LIMIT 10001
+                ) outcomes
+            ) latest
+            """, [("dc.capture_technical_outcome", "tenant_id facility_id raw_id ordinal disposition")], ct);
+
+        var relayOutcomes = await ScopedCountsAsync(tx, p, """
+            SELECT CASE
+                WHEN handoff.handoff_id IS NULL THEN 'AWAITING_HANDOFF'
+                WHEN application.outcome IN ('APPLICATION_CONFIRMED','APPLICATION_REJECTED') THEN application.outcome
+                ELSE 'HANDOFF_DURABLE_AWAITING_APPLICATION'
+            END AS state
+            FROM (
+                SELECT r.tenant_id,r.facility_id,r.route_id,r.destination_id,e.event_id
+                FROM dc.relay_route r JOIN dc.capture_result_event e USING (tenant_id,facility_id,destination_id)
+                WHERE r.tenant_id=@tenant AND r.facility_id=@facility AND r.enabled LIMIT 10001
+            ) scoped_events
+            LEFT JOIN dc.relay_handoff handoff USING (tenant_id,facility_id,route_id,destination_id,event_id)
+            LEFT JOIN dc.relay_application_receipt application ON
+                (application.tenant_id,application.facility_id,application.route_id,application.destination_id,
+                 application.event_id,application.handoff_id,application.grant_epoch,application.relay_id)=
+                (handoff.tenant_id,handoff.facility_id,handoff.route_id,handoff.destination_id,
+                 handoff.event_id,handoff.handoff_id,handoff.grant_epoch,handoff.relay_id)
+            """, [("dc.relay_route", "tenant_id facility_id route_id destination_id enabled"),
+                ("dc.capture_result_event", "tenant_id facility_id destination_id event_id"),
+                ("dc.relay_handoff", "tenant_id facility_id route_id destination_id event_id handoff_id grant_epoch relay_id"),
+                ("dc.relay_application_receipt", "tenant_id facility_id route_id destination_id event_id handoff_id grant_epoch relay_id outcome")], ct);
+
         var observedAt = await ServerTimeAsync(tx, ct);
         var oldestAge = ingest.Oldest is { } oldest
             ? (long?)Math.Max(0, (DateTimeOffset.ParseExact(observedAt, WireJson.UtcFormat,
@@ -40,7 +78,39 @@ internal sealed partial class ReviewStore
             facilityId = p.Facility, observedAtUtc = observedAt,
             acquisition = new { ingest.Pending, ingest.Leased, ingest.Held, oldestPendingAgeSeconds = oldestAge,
                 lastReceiptAtUtc = ingest.LastReceipt is { } receipt ? WireJson.Utc(receipt) : null },
-            delivery, holdCodes
+            delivery, holdCodes, captureCommands, capturePolicy, relayOutcomes
         });
     }
+
+    private static async Task<OperationalCountGroup> ScopedCountsAsync(NpgsqlTransaction tx, Principal principal,
+        string sourceSql, (string Table, string Columns)[] sources, CancellationToken ct)
+    {
+        var required = sources.SelectMany(source => source.Columns.Split(' ').Select(column => (source.Table, Column: column))).ToArray();
+        var permitted = (await Rows(tx, """
+            SELECT bool_and(COALESCE(
+                row_security_active(attribute.attrelid) AND
+                has_column_privilege(attribute.attrelid,attribute.attnum,'SELECT'),false))
+            FROM unnest(@tables::text[],@columns::text[]) AS wanted(table_name,column_name)
+            LEFT JOIN pg_attribute attribute ON attribute.attrelid=to_regclass(wanted.table_name)
+                AND attribute.attname=wanted.column_name AND attribute.attnum>0 AND NOT attribute.attisdropped
+            """, row => row.GetBoolean(0), ct, ("tables", required.Select(entry => entry.Table).ToArray()),
+            ("columns", required.Select(entry => entry.Column).ToArray()))).Single();
+        if (!permitted)
+            return new("UNAVAILABLE", []);
+
+        // The SQL source is an internal fixed query, never user input. An incomplete group is never reported as a count.
+        var rows = await Rows(tx, $"""
+            WITH bounded AS MATERIALIZED ({sourceSql}),
+                 states AS (SELECT state,count(*) amount FROM bounded WHERE state IS NOT NULL GROUP BY state)
+            SELECT totals.sample_size, states.state, states.amount
+            FROM (SELECT count(*) sample_size FROM bounded) totals LEFT JOIN states ON true
+            ORDER BY states.state
+            """, row => (Size: row.GetInt64(0), Count: row.IsDBNull(1) ? null :
+                new OperationalStateCount(row.GetString(1), row.GetInt64(2))), ct, Scope(principal));
+        return rows[0].Size > 10_000 ? new("LIMIT_EXCEEDED", []) :
+            new("AVAILABLE", rows.Select(row => row.Count).OfType<OperationalStateCount>().ToArray());
+    }
+
+    private sealed record OperationalCountGroup(string Availability, OperationalStateCount[] Counts);
+    private sealed record OperationalStateCount(string State, long Count);
 }

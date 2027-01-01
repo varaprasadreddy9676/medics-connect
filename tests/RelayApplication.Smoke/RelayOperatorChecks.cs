@@ -25,6 +25,28 @@ internal sealed class RelayOperatorChecks(NpgsqlDataSource dataSource, Guid faci
         }
     }
 
+    internal async Task AssertOperationalCountsAsync(string relayState, CancellationToken ct)
+    {
+        var operational = actor with { Scopes = ["ops:read"] };
+        var reply = await control.ScopedAsync(operational, "ops:read", "HUMAN", (tx, p) => ReviewStore.OperationalHealthAsync(tx, p, ct), ct);
+        Verify(reply.Status == 200 && reply.Payload is not null, "operational snapshot");
+        var payload = reply.Payload!.Value;
+        AssertCount("captureCommands", "REQUESTED");
+        AssertCount("capturePolicy", "HELD");
+        AssertCount("relayOutcomes", relayState);
+        Verify((await control.ScopedAsync(actor, "ops:read", "HUMAN", (tx, p) => ReviewStore.OperationalHealthAsync(tx, p, ct), ct)).Status == 403,
+            "relay details scope cannot read the operations aggregate");
+
+        void AssertCount(string group, string state)
+        {
+            var selected = payload.GetProperty(group);
+            Verify(selected.GetProperty("availability").GetString() == "AVAILABLE", $"{group} available");
+            var entry = selected.GetProperty("counts").EnumerateArray().Single();
+            Verify(entry.GetProperty("state").GetString() == state && entry.GetProperty("count").GetInt64() == 1 &&
+                entry.EnumerateObject().Count() == 2, $"{group} exact scoped count and safe fields");
+        }
+    }
+
     internal async Task AssertScopeAsync(CancellationToken ct)
     {
         Verify((await Read(actor, foreignRoute, ct)).Status == 404, "foreign route hidden by scope");
