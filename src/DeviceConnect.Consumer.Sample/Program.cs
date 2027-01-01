@@ -9,12 +9,13 @@ using DeviceConnect.Delivery.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Data.Sqlite;
 
-if (args.Length != 2 || args[0] != "--synthetic")
+if (args.Length != 2 || args[0] is not ("--synthetic" or "--synthetic-workspace"))
 {
-    Console.Error.WriteLine("Usage: DeviceConnect.Consumer.Sample --synthetic <consumer-config.json>");
+    Console.Error.WriteLine("Usage: DeviceConnect.Consumer.Sample --synthetic|--synthetic-workspace <consumer-config.json>");
     return 2;
 }
 
+var manual = args[0] == "--synthetic-workspace";
 var keys = new Dictionary<string, byte[]>(StringComparer.Ordinal);
 try
 {
@@ -31,6 +32,12 @@ try
     {
         throw new InvalidDataException("Synthetic consumer configuration is invalid.");
     }
+
+    var workspace = config.Workspace;
+    var now = TimeProvider.System.GetUtcNow();
+    if (manual != (workspace is not null) || (workspace is not null &&
+        (!workspace.IsValid(now) || workspace.Origin.Port == config.BindPort)))
+        throw new InvalidDataException("The independent synthetic operator listener requires a valid loopback workspace grant.");
 
     string ConfigPath(string candidate) => Path.GetFullPath(candidate, directory);
     var keyDigests = new HashSet<string>(StringComparer.Ordinal);
@@ -89,13 +96,19 @@ try
         }
     }
 
-    var journal = new ConsumerJournal(databasePath, TimeProvider.System);
+    // Expiry closes the operator listener. An exactly bound journal can still report previously committed receipts.
+    var operatorWorkspace = workspace is not null && workspace.ExpiresAt > now ? workspace : null;
+    using var operatorCa = operatorWorkspace is null ? null :
+        X509CertificateLoader.LoadCertificateFromFile(ConfigPath(operatorWorkspace.OperatorCaPath));
+    var journal = new ConsumerJournal(databasePath, TimeProvider.System, workspace);
     var receiver = new WebhookReceiver(journal, remote, keys, TimeProvider.System);
     var builder = WebApplication.CreateBuilder();
     builder.Logging.SetMinimumLevel(LogLevel.Warning);
     builder.Services.AddSingleton(journal);
     builder.Services.AddSingleton(remote);
     builder.Services.AddHostedService<ReceiptReporter>();
+    if (operatorWorkspace is not null)
+        DirectConsumerWorkspace.AddServices(builder.Services);
     builder.WebHost.ConfigureKestrel(options =>
     {
         options.AddServerHeader = false;
@@ -107,6 +120,14 @@ try
             tls.ServerCertificate = server;
             tls.ClientCertificateMode = ClientCertificateMode.NoCertificate;
         }));
+        if (operatorWorkspace is not null)
+            options.Listen(IPAddress.Loopback, operatorWorkspace.Origin.Port, endpoint => endpoint.UseHttps(tls =>
+            {
+                tls.ServerCertificate = server;
+                tls.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+                tls.ClientCertificateValidation = (client, chain, _) =>
+                    DirectConsumerWorkspace.ValidateOperator(operatorWorkspace, client, operatorCa!, chain, TimeProvider.System.GetUtcNow());
+            }));
     });
 
     var app = builder.Build();
@@ -115,11 +136,15 @@ try
         context.Response.Headers.CacheControl = "no-store";
         await next(context);
     });
-    app.MapPost(DirectDelivery.EventPath, receiver.ReceiveAsync);
+    app.MapPost(DirectDelivery.EventPath, (HttpRequest request, CancellationToken ct) =>
+        request.HttpContext.Connection.LocalPort == config.BindPort
+            ? receiver.ReceiveAsync(request, ct) : Task.FromResult(Results.NotFound()));
+    if (operatorWorkspace is not null)
+        DirectConsumerWorkspace.Map(app, operatorWorkspace, journal, TimeProvider.System);
     await app.RunAsync();
     return 0;
 }
-catch (Exception exception) when (exception is IOException or CryptographicException or JsonException or
+catch (Exception exception) when (exception is IOException or InvalidDataException or CryptographicException or JsonException or
     UnauthorizedAccessException or ArgumentException or SqliteException)
 {
     Console.Error.WriteLine("SYNTHETIC_CONSUMER_CONFIGURATION_OR_STORAGE_UNAVAILABLE");
@@ -136,6 +161,7 @@ finally
 internal sealed record ConsumerConfig(
     string BindIp, int BindPort, string ServerPfxPath, Uri CloudOrigin, string CloudApprovedIp,
     string CloudRootPath, Uri KeycloakTokenEndpoint, string KeycloakApprovedIp, string KeycloakRootPath,
-    string KeycloakClientId, string KeycloakSecretPath, string DatabasePath, ConsumerKey[] Keys);
+    string KeycloakClientId, string KeycloakSecretPath, string DatabasePath, ConsumerKey[] Keys,
+    DirectWorkspaceOptions? Workspace = null);
 
 internal sealed record ConsumerKey(string KeyId, string KeyPath);

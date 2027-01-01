@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -70,7 +70,7 @@ jobs:
       - run: dotnet restore tests/Edge.Tests --locked-mode
       - run: dotnet test tests/Edge.Tests -c Release --no-restore
   reference-e2e:
-    if: inputs.selection == '' || inputs.selection == 'all' || inputs.selection == 'reference' || inputs.selection == 'remaining'
+    if: inputs.selection == '' || inputs.selection == 'all' || inputs.selection == 'reference' || inputs.selection == 'remaining' || inputs.selection == 'build-04-direct-web'
     name: Linux Device Connect reference stack
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -91,7 +91,7 @@ jobs:
           npm exec --prefix ops/browser -- playwright install --with-deps chromium
           sudo apt-get update -qq
           sudo apt-get install -y -qq libnss3-tools
-      - name: Verify parser packages and delivery contracts
+      - name: Build and verify approved parser packages
         run: |
           export DC_ROLLOUT_V100="$RUNNER_TEMP/dc-parser-100"
           export DC_ROLLOUT_V101="$RUNNER_TEMP/dc-parser-101"
@@ -100,6 +100,9 @@ jobs:
           dotnet publish src/DeviceConnect.Plugin.SampleParser -c Release --no-restore -p:ParserPackageVersion=1.0.1 -o "$DC_ROLLOUT_V101"
           dotnet test tests/Plugin.Tests -c Release --no-restore --logger 'trx;LogFileName=parser.trx' --results-directory "$RUNNER_TEMP/dc-test"
           DC_PLUGIN_TEST_TRX="$RUNNER_TEMP/dc-test/parser.trx" ./scripts/package-parser.sh
+      - name: Verify existing delivery contracts
+        if: inputs.selection != 'build-04-direct-web'
+        run: |
           dotnet restore tests/Delivery.Tests --locked-mode
           dotnet test tests/Delivery.Tests -c Release --no-restore
       - name: Start PostgreSQL and Keycloak, apply migrations and seed tenants
@@ -109,12 +112,19 @@ jobs:
           ./scripts/migrate.sh
           ./scripts/seed-demo.sh
       - name: Execute device to HIS with actual operator authentication
+        if: inputs.selection != 'build-04-direct-web'
         run: |
           python3 ops/faults/setup.py
           ./ops/compose.sh -f compose.yaml -f ops/compose.faults.yaml up -d --build
           ./ops/verify-parser-isolation.sh --receipt-faults
           ./scripts/demo-e2e.sh --automated --receipt-faults
+      - name: Verify direct receiving application Save with an authorized browser
+        if: inputs.selection == 'build-04-direct-web'
+        run: |
+          ./ops/compose.sh up -d --build
+          ./scripts/demo-e2e.sh --automated --direct-workspace
       - name: Exercise synthetic recovery and real mTLS ingest load
+        if: inputs.selection != 'build-04-direct-web'
         run: |
           ./scripts/test-backup-restore.sh
           ./scripts/test-reference-load.sh

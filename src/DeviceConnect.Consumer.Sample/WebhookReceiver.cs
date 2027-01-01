@@ -66,16 +66,17 @@ public sealed class WebhookReceiver(
         var digest = WireJson.Sha256(body);
         try
         {
-            var outcome = journal.Record(message, digest, headers.AttemptId);
+            var outcome = journal.RecordIncoming(message, digest, headers.AttemptId, body);
             if (outcome == ConsumerDisposition.RequiresRevision)
             {
                 var reference = await cloud.ReadRevisionAsync(message.Data, cancellationToken);
-                outcome = journal.Record(message, digest, headers.AttemptId, reference);
+                outcome = journal.RecordIncoming(message, digest, headers.AttemptId, body, reference);
             }
 
             return outcome switch
             {
                 ConsumerDisposition.Committed or ConsumerDisposition.Duplicate => Results.NoContent(),
+                ConsumerDisposition.TransportStaged => Results.StatusCode(StatusCodes.Status202Accepted),
                 ConsumerDisposition.Conflict => Results.Conflict(),
                 _ => Results.StatusCode(StatusCodes.Status503ServiceUnavailable),
             };

@@ -1,5 +1,6 @@
 """Drive one fresh synthetic lossless path through the real Build 01 services."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -12,6 +13,7 @@ import uuid
 from bootstrap import CONSUMER_SCOPES, CONTEXT_SCOPES, DEV, HUMAN_SCOPES, ROOT
 from urllib.error import URLError
 
+from direct_workspace import DirectWorkspace
 from local_http import AUTH, CONTROL, HttpRefusal, claims_for_bootstrap, request, service_token, wait_for_idp
 
 RAW = b"DC1|MID=SIM-0001|CTX=TEST-ORDER-1001|R=15.0|L=16.00\n"
@@ -108,7 +110,7 @@ def stop(process):
         process.wait()
 
 
-def main(automated, receipt_faults):
+def main(automated, receipt_faults, workspace=None):
     fault_state = DEV / "faults/state"
     if receipt_faults and (not fault_state.is_dir() or any(fault_state.iterdir())):
         raise RuntimeError("The receipt fault run requires a fresh, closed test fault overlay.")
@@ -138,6 +140,9 @@ def main(automated, receipt_faults):
     operator = authorize(metadata, site, automated)
     if api("/review-items", operator)["items"]:
         raise RuntimeError("The E2E demo requires a fresh synthetic facility with no prior raw evidence.")
+
+    if workspace is not None:
+        workspace.start(context)
 
     edge = run_gateway()
     try:
@@ -185,7 +190,8 @@ def main(automated, receipt_faults):
                 raise RuntimeError("Consumer application confirmation failed.")
             return delivery[0]["state"]
 
-        consumer_file = (DEV / "consumer/data/synthetic.sqlite").as_uri() + "?mode=ro"
+        consumer_file = workspace.sqlite if workspace is not None else (
+            DEV / "consumer/data/synthetic.sqlite").as_uri() + "?mode=ro"
 
         def consumer_commit(expected_states):
             try:
@@ -196,6 +202,13 @@ def main(automated, receipt_faults):
                     return row and row[:2] == (result_id, 1) and len(row[2]) > 0 and row[3] in expected_states
             except sqlite3.OperationalError:
                 return False
+
+        if workspace is not None:
+            until(lambda: delivery_status() == "TRANSPORT_ACCEPTED" and workspace.staged(event_id, result_id),
+                  "Authenticated transport staged without application commit")
+            if workspace.cloud_receipts(site["tenantId"], site["facilityId"], fixture["destinationId"], event_id):
+                raise RuntimeError("A cloud application receipt was recorded before explicit browser Save.")
+            browser_receipt = workspace.browser("save")
 
         if receipt_faults:
             until(lambda: (fault_state / "delay-observed.json").is_file() and
@@ -215,6 +228,9 @@ def main(automated, receipt_faults):
                     dropped["bodySha256"] != replay["bodySha256"]):
                 raise RuntimeError("The dropped committed receipt did not recover with an exact idempotent replay.")
             print("PASS delayed receipt after local consumer commit and lost 201 response recovered via exact 200 replay.")
+        if workspace is not None:
+            workspace.check_committed(site, fixture["destinationId"], event_id, browser_receipt)
+            print("PASS direct browser operator mTLS, separate transport, explicit Save and exact authenticated cloud receipt.")
         representation = api(f"/results/{result_id}/revisions/1", consumer)
         observations = representation["observations"]
         if [item["valueOriginal"] for item in observations] != ["15.0", "16.00"] or any(
@@ -239,10 +255,16 @@ def expect_denial(status, operation):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--automated", action="store_true")
-    parser.add_argument("--receipt-faults", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--receipt-faults", action="store_true")
+    modes.add_argument("--direct-workspace", action="store_true")
     options = parser.parse_args()
     try:
-        main(options.automated, options.receipt_faults)
+        with ExitStack() as resources:
+            workspace = DirectWorkspace() if options.direct_workspace else None
+            if workspace is not None:
+                resources.callback(workspace.close)
+            main(options.automated, options.receipt_faults, workspace)
     except (ValueError, RuntimeError, KeyError, OSError, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, (HttpRefusal, RuntimeError)) else type(error).__name__
         raise SystemExit("Synthetic end-to-end verification failed. " + message) from None

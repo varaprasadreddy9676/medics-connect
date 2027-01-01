@@ -5,8 +5,8 @@ cd "$(dirname "$0")/.."
 [[ -f .dev/plugin/.packaged ]] || { printf '%s\n' 'Prepare the signed synthetic reference package first.' >&2; exit 1; }
 for argument in "$@"; do
     case "$argument" in
-        --automated|--receipt-faults) ;;
-        *) printf '%s\n' 'Usage: ./scripts/demo-e2e.sh [--automated] [--receipt-faults]' >&2; exit 2 ;;
+        --automated|--receipt-faults|--direct-workspace) ;;
+        *) printf '%s\n' 'Usage: ./scripts/demo-e2e.sh [--automated] [--receipt-faults | --direct-workspace]' >&2; exit 2 ;;
     esac
 done
 dotnet_bin=${DOTNET_HOST_PATH:-dotnet}

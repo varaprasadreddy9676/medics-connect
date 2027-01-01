@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -239,6 +241,123 @@ public sealed class DirectDeliveryTests : IDisposable
         Assert.Equal(1, tokenCalls);
         Assert.Equal(2, posted.Count);
         Assert.Equal(posted[0], posted[1]);
+    }
+
+    [Fact]
+    public async Task ManualWorkspaceStagesVerifiedTransportAndSaveCommitsOneExactReceipt()
+    {
+        var requested = Revision(ResultId, 1);
+        var options = new DirectWorkspaceOptions(new Uri("https://localhost:7544/"), "fixture-ca.cer",
+            new string('2', 64), requested.Context.ContextId, 1, "TEST-ORDER-1001", WireJson.Utc(clock.GetUtcNow().AddHours(1)));
+        var path = Path.Combine(scratch, "manual.sqlite");
+        var journal = new ConsumerJournal(path, clock, options);
+        var configuredContext = requested.Context;
+        var reads = 0;
+        using var identity = new HttpClient(new HttpStub((_, _) => Task.FromResult(Json(HttpStatusCode.OK,
+            new { access_token = "synthetic.consumer.token", token_type = "Bearer", expires_in = 60 }))));
+        using var cloud = new HttpClient(new HttpStub((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("synthetic.consumer.token", request.Headers.Authorization?.Parameter);
+            reads++;
+            return Task.FromResult(Json(HttpStatusCode.OK, requested with { Context = configuredContext }));
+        })) { BaseAddress = Origin };
+        using var tokens = new ClientCredentials(identity, TokenEndpoint, "source", "synthetic-test", clock);
+        var receiver = new WebhookReceiver(journal, new CloudConsumerClient(cloud, tokens, clock), KnownKeys(), clock);
+
+        configuredContext = requested.Context with { Value = "TEST-NONMATCHING-ORDER" };
+        var refused = await receiver.ReceiveAsync(PrepareRequest(VectorBody, Sign(VectorBody)), CancellationToken.None);
+        Assert.Equal(409, Assert.IsAssignableFrom<IStatusCodeHttpResult>(refused).StatusCode);
+        Assert.Null(journal.ReadWorkspace());
+        Assert.Null(journal.TakeReceipt());
+
+        configuredContext = requested.Context;
+        var staged = await receiver.ReceiveAsync(PrepareRequest(VectorBody, Sign(VectorBody)), CancellationToken.None);
+        Assert.Equal(202, Assert.IsAssignableFrom<IStatusCodeHttpResult>(staged).StatusCode);
+        var restart = new ConsumerJournal(path, clock, options);
+        var preview = Assert.IsType<DirectWorkspaceSnapshot>(restart.ReadWorkspace());
+        Assert.Equal("16.00", preview.Result.Observations[1].ValueOriginal);
+        Assert.Null(preview.ReceiptId);
+        Assert.Throws<InvalidDataException>(() => new ConsumerJournal(path, clock));
+        Assert.False(restart.SaveWorkspace(Guid.NewGuid().ToString("D")));
+        Assert.Null(restart.TakeReceipt());
+
+        Assert.True(restart.SaveWorkspace(EventId));
+        var receipt = Assert.IsType<ReceiptWork>(restart.TakeReceipt());
+        Assert.Equal(EventId, receipt.Receipt.EventId);
+        Assert.Equal("APPLICATION_CONFIRMED", receipt.Receipt.Outcome);
+        Assert.True(restart.FinishReceipt(receipt, new ReceiptReport(true, false)));
+        Assert.True(restart.SaveWorkspace(EventId));
+        var retry = await receiver.ReceiveAsync(PrepareRequest(VectorBody, Sign(VectorBody)), CancellationToken.None);
+        Assert.Equal(202, Assert.IsAssignableFrom<IStatusCodeHttpResult>(retry).StatusCode);
+        Assert.Equal(2, reads);
+        Assert.Null(restart.TakeReceipt());
+        var committed = Assert.IsType<DirectWorkspaceSnapshot>(restart.ReadWorkspace());
+        Assert.Equal(receipt.Receipt.ReceiptId, committed.ReceiptId);
+        Assert.Equal("SENT", committed.ReceiptState);
+    }
+
+    [Fact]
+    public void ExpiredWorkspaceCanOnlyDrainExactReceiptsFromThePreviouslyBoundJournal()
+    {
+        var requested = Revision(ResultId, 1);
+        var options = new DirectWorkspaceOptions(new Uri("https://localhost:7544/"), "fixture-ca.cer",
+            new string('2', 64), requested.Context.ContextId, 1, "TEST-ORDER-1001", WireJson.Utc(clock.GetUtcNow().AddMinutes(1)));
+        var path = Path.Combine(scratch, "expired.sqlite");
+        var journal = new ConsumerJournal(path, clock, options);
+        var message = DirectDelivery.ReadEvent(VectorBody);
+        var digest = WireJson.Sha256(VectorBody);
+        Assert.Equal(ConsumerDisposition.TransportStaged,
+            journal.RecordIncoming(message, digest, AttemptId, VectorBody, RevisionBody(ResultId, 1)));
+        Assert.True(journal.SaveWorkspace(EventId));
+        var interrupted = Assert.IsType<ReceiptWork>(journal.TakeReceipt());
+
+        clock.Advance(TimeSpan.FromMinutes(2));
+        Assert.Throws<InvalidDataException>(() => new ConsumerJournal(Path.Combine(scratch, "unbound.sqlite"), clock, options));
+        var reopened = new ConsumerJournal(path, clock, options);
+        Assert.Null(reopened.ReadWorkspace());
+        Assert.False(reopened.SaveWorkspace(EventId));
+        Assert.Equal(ConsumerDisposition.Conflict, reopened.RecordIncoming(message, digest, AttemptId, VectorBody));
+        var work = Assert.IsType<ReceiptWork>(reopened.TakeReceipt());
+        Assert.Equal(interrupted.Receipt.ReceiptId, work.Receipt.ReceiptId);
+        Assert.Equal(interrupted.Body, work.Body);
+        Assert.True(reopened.FinishReceipt(work, new ReceiptReport(true, false)));
+        Assert.Null(reopened.TakeReceipt());
+    }
+
+    [Fact]
+    public void ManualWorkspaceOperatorMustMatchTheProvisionedCertificateAndGrant()
+    {
+        var now = clock.GetUtcNow();
+        using var caKey = RSA.Create(2048);
+        var authorityRequest = new CertificateRequest("CN=Synthetic direct workspace CA", caKey,
+            HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        authorityRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        authorityRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using var authority = authorityRequest.CreateSelfSigned(now.AddHours(-1), now.AddHours(2));
+        using var approved = Client("approved");
+        using var other = Client("other");
+        var options = new DirectWorkspaceOptions(new("https://localhost:7544/"), "fixture-ca.cer",
+            WireJson.Sha256(approved.RawData), Revision(ResultId, 1).Context.ContextId, 1, "TEST-ORDER-1001",
+            WireJson.Utc(now.AddMinutes(10)));
+
+        Assert.True(options.IsValid(now));
+        Assert.True(DirectConsumerWorkspace.ValidateOperator(options, approved, authority, null, now));
+        Assert.False(DirectConsumerWorkspace.ValidateOperator(options, other, authority, null, now));
+        Assert.False(DirectConsumerWorkspace.ValidateOperator(options, approved, authority, null, now.AddMinutes(11)));
+        Assert.False((options with { Origin = new("https://192.0.2.1:7544/") }).IsValid(now));
+        Assert.False((options with { Origin = new("https://[::1]:7544/") }).IsValid(now));
+
+        X509Certificate2 Client(string name)
+        {
+            using var key = RSA.Create(2048);
+            var request = new CertificateRequest($"CN=Synthetic direct workspace {name}", key,
+                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.2")], true));
+            return request.Create(authority, now.AddMinutes(-1), now.AddHours(1), RandomNumberGenerator.GetBytes(16));
+        }
     }
 
     [Fact]

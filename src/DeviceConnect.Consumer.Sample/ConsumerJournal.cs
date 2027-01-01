@@ -11,18 +11,23 @@ public enum ConsumerDisposition
     Committed,
     Duplicate,
     Conflict,
+    TransportStaged,
 }
 
 public sealed record ReceiptWork(ApplicationReceipt Receipt, byte[] Body, string Lease, int Attempt);
 
-public sealed class ConsumerJournal
+public sealed partial class ConsumerJournal
 {
     private readonly string connectionString;
     private readonly TimeProvider clock;
+    private readonly DirectWorkspaceOptions? workspace;
 
-    public ConsumerJournal(string path, TimeProvider clock)
+    public ConsumerJournal(string path, TimeProvider clock) : this(path, clock, null) { }
+
+    internal ConsumerJournal(string path, TimeProvider clock, DirectWorkspaceOptions? workspace)
     {
         this.clock = clock;
+        this.workspace = workspace;
         var pathFull = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(pathFull)!);
         connectionString = new SqliteConnectionStringBuilder
@@ -39,9 +44,16 @@ public sealed class ConsumerJournal
     public ConsumerDisposition Record(
         DirectEvent message, string eventDigest, string attemptId, byte[]? representation = null)
     {
+        if (workspace is not null)
+            return ConsumerDisposition.Conflict;
         using var connection = Open();
         using var transaction = connection.BeginTransaction(deferred: false);
+        return Record(connection, transaction, message, eventDigest, attemptId, representation);
+    }
 
+    private ConsumerDisposition Record(SqliteConnection connection, SqliteTransaction transaction,
+        DirectEvent message, string eventDigest, string attemptId, byte[]? representation)
+    {
         using var attempt = Command(connection, transaction, """
             SELECT event_id FROM webhook_attempt WHERE attempt_id = $attempt
             """, ("$attempt", attemptId));
@@ -222,6 +234,7 @@ public sealed class ConsumerJournal
             CREATE INDEX IF NOT EXISTS pending_receipt ON receipt_outbox (state, due_at_ms);
             """);
         schema.ExecuteNonQuery();
+        InitializeWorkspace(connection, transaction);
         transaction.Commit();
     }
 
