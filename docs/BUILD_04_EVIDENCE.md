@@ -8,6 +8,8 @@
 | GitHub Ubuntu 24.04 x64, `53e2071` | The private reference receiver passed real mTLS transport, disjoint Docker network and socket isolation, a separate operator-authenticated durable Save, receiver and relay restart, and exact signed application receipt with one delivery. [Private receiver job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53122736730/job/164501468864) |
 | GitHub Ubuntu 24.04 x64, `ed3245f` | Desktop and mobile Chromium verified the private receiving workspace and same-origin operator Save. The job also checked isolation, state recovery after restart, and one signed cloud application receipt. [Private receiving browser job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53123620668/job/164504251662) |
 | GitHub Ubuntu 24.04 x64, `e4d88bd` | Restored a relay inbox from after transport acceptance and before operator Save. The isolated receiver retained one application record. Reconciliation reused the exact attempt and signed receipt, and both cloud rows were unchanged. [Relay restore job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53125074454/job/164508779890) |
+| macOS ARM64, `e51f394` | Eight focused relay-runner cases passed, including no new send or handoff from recovery mode. |
+| GitHub Ubuntu 24.04 x64, `e51f394` | The restored relay passed the one-shot reconciliation command. The receiving application and both cloud rows retained their original identity and exact evidence. [Recovery-only job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53125466970/job/164510002956) |
 
 Reproduce with the [Build 04 phase batch](../scripts/test-build-04.sh). The
 [private reference receiver probe](../docs/build-04/RELAY_PRIVATE_REFERENCE.md)

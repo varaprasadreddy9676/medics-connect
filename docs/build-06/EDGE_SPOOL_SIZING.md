@@ -45,3 +45,12 @@ and shared-memory file lengths were 4,148,872 and 32,768 bytes respectively.
 At one record per second, a 72-hour window and 35% headroom, the example
 projects 429,949,117 bytes for 259,200 records. Its separate artifact reserve
 is zero. The `spool-sizing` workflow runs the same measurement on Windows.
+
+## Executed Windows subset
+
+GitHub Windows Server 2025 x64 at `b8ec1f4` acknowledged all 2,000 records
+and independently confirmed reopen and exact replay. The largest database
+growth was 1,220.608 bytes per record. Peak WAL and shared memory were
+4,152,992 and 32,768 bytes. The same 72-hour, one-record-per-second example
+projects 432,821,224 bytes including 35% headroom and zero artifact reserve.
+[Native measurement and JSON artifact](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53125785790)
