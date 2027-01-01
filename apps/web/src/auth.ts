@@ -9,6 +9,7 @@ export type RuntimeConfig = {
   catalog?: boolean
   captureReview?: boolean
   hisCapture?: boolean
+  hisCaptureArtifactPreview?: boolean
   studio?: boolean
   relayStatus?: boolean
 }

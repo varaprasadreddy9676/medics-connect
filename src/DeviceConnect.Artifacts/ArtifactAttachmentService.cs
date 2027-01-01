@@ -5,7 +5,7 @@ using static DeviceConnect.Artifacts.ArtifactDb;
 
 namespace DeviceConnect.Artifacts;
 
-public sealed class ArtifactAttachmentService(NpgsqlDataSource db, IArtifactObjectStore readOnlyObjects)
+public sealed partial class ArtifactAttachmentService(NpgsqlDataSource db, IArtifactObjectStore readOnlyObjects)
 {
     // The caller first authorizes the signed JWT for artifact:read, then passes its trusted actor and site.
     public async Task<IResult> OpenAuthorizedActorAsync(ArtifactSite site, Guid actorId, Guid rawId, CancellationToken cancellationToken)

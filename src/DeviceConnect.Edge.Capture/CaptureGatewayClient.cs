@@ -95,6 +95,89 @@ public sealed class CaptureGatewayClient
             ? receipt : throw new InvalidDataException("The capture receipt did not match the original durable evidence.");
     }
 
+    public async Task<ArtifactReceiptV2> UploadSinglePartArtifactAsync(ArtifactInitV2 artifact, ReadOnlyMemory<byte> content,
+        CancellationToken cancellationToken)
+    {
+        if (!artifact.IsValid() || content.Length != artifact.ByteLength || content.Length > ArtifactV2.PartBytes ||
+            WireJson.Sha256(content.Span) != artifact.ArtifactSha256)
+            throw new ArgumentException("The exact bounded artifact does not match its reference upload metadata.", nameof(content));
+
+        const string artifactPath = "/api/v2/edge/artifacts/";
+        using var begin = JsonRequest(HttpMethod.Post, artifactPath + "uploads", artifact);
+        using var started = await authorizedClient.SendAsync(begin, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (started.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Created))
+            throw new HttpRequestException("Artifact upload initialization failed.", null, started.StatusCode);
+
+        var upload = await ReadJsonAsync<ArtifactUploadV2>(started, ActionResponseLimit, cancellationToken);
+        if (upload is not { SchemaVersion: "2.0", PartCount: 1, PartSizeBytes: ArtifactV2.PartBytes } ||
+            upload.RawId != artifact.RawId || !WireJson.IsId(upload.UploadId) ||
+            upload.State is not ("OPEN" or "FINALIZING" or "COMMITTED"))
+            throw new InvalidDataException("The upload reference did not match the exact artifact.");
+
+        var part = new ArtifactPartV2(1, content.Length, artifact.ArtifactSha256);
+        var manifest = new ArtifactCompleteV2("2.0", ArtifactV2.ManifestDigest([part]), [part]);
+        if (upload.State == "OPEN")
+        {
+            using var put = new HttpRequestMessage(HttpMethod.Put, new Uri(origin, $"{artifactPath}uploads/{upload.UploadId}/parts/1"))
+            {
+                Content = new ReadOnlyMemoryContent(content)
+            };
+            put.Content.Headers.ContentType = new("application/octet-stream");
+            put.Headers.Add(ArtifactV2.PartDigestHeader, artifact.ArtifactSha256);
+            using var staged = await authorizedClient.SendAsync(put, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (staged.StatusCode != HttpStatusCode.NoContent)
+                throw new HttpRequestException("Artifact part staging failed.", null, staged.StatusCode);
+        }
+
+        using var finish = upload.State == "COMMITTED"
+            ? new HttpRequestMessage(HttpMethod.Get, new Uri(origin, $"{artifactPath}raw-records/{artifact.RawId}/receipt"))
+            : JsonRequest(HttpMethod.Post, $"{artifactPath}uploads/{upload.UploadId}/complete", manifest);
+        using var completed = await authorizedClient.SendAsync(finish, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (completed.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Created))
+            throw new HttpRequestException("The durable artifact receipt is unavailable.", null, completed.StatusCode);
+
+        var receipt = await ReadJsonAsync<ArtifactReceiptV2>(completed, ActionResponseLimit, cancellationToken);
+        return receipt is not null && receipt.UploadId == upload.UploadId && receipt.Matches(artifact, manifest.ManifestSha256)
+            ? receipt : throw new InvalidDataException("The artifact receipt did not match the exact acknowledged upload.");
+    }
+
+    public Task<CaptureArtifactLinkReplyV2> LinkCompletedCaptureArtifactAsync(Guid commandId,
+        CaptureEvidenceEnvelopeV2 evidence, CaptureEvidenceReceiptV2 captureReceipt, ArtifactReceiptV2 artifactReceipt,
+        CancellationToken cancellationToken)
+    {
+        if (commandId == Guid.Empty || !captureReceipt.Matches(evidence, commandId) ||
+            artifactReceipt is not { SchemaVersion: "2.0", Status: "DURABLE_RECEIVED" } ||
+            artifactReceipt.AssignmentId != evidence.AssignmentId || artifactReceipt.Generation != evidence.Generation ||
+            artifactReceipt.ProfileLockSha256 != evidence.ProfileLockSha256)
+            throw new InvalidDataException("The capture and artifact receipts do not bind to the same assignment generation.");
+
+        _ = evidence.Decode(commandId);
+        return LinkArtifactAsync(new("2.0", evidence.RawId, commandId.ToString("D"), evidence.DeviceSessionId,
+            evidence.IssuanceId, evidence.ContextId, evidence.ContextVersion, evidence.GatewayId, evidence.AssignmentId,
+            evidence.Generation, evidence.DeviceId, evidence.ProfileLockSha256, artifactReceipt.RawId, artifactReceipt.UploadId,
+            artifactReceipt.ReceiptId, artifactReceipt.ArtifactSha256, artifactReceipt.ManifestSha256), cancellationToken);
+    }
+
+    public async Task<CaptureArtifactLinkReplyV2> LinkArtifactAsync(CaptureArtifactLinkAssertionV2 assertion,
+        CancellationToken cancellationToken)
+    {
+        if (!assertion.IsValid())
+            throw new ArgumentException("The capture artifact assertion is invalid.", nameof(assertion));
+
+        using var request = JsonRequest(HttpMethod.Post, "/api/v2/edge/artifacts/capture-links", assertion);
+        using var response = await authorizedClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        if (response.StatusCode is not (HttpStatusCode.Created or HttpStatusCode.OK))
+            throw new HttpRequestException("The capture artifact link was not accepted.", null, response.StatusCode);
+
+        var reply = await ReadJsonAsync<CaptureArtifactLinkReplyV2>(response, ActionResponseLimit, cancellationToken);
+        var outcome = response.StatusCode == HttpStatusCode.Created ? "LINKED" : "REPLAY";
+        if (reply is not { SchemaVersion: "2.0", ReasonCode: null } || reply.Outcome != outcome ||
+            reply.CaptureRawId != assertion.CaptureRawId || reply.ArtifactRawId != assertion.ArtifactRawId ||
+            !WireJson.IsUtc(reply.LinkedAtUtc))
+            throw new InvalidDataException("The artifact linkage reply did not match the exact capture assertion.");
+        return reply;
+    }
+
     private HttpRequestMessage JsonRequest<T>(HttpMethod method, string relative, T body) => new(method, new Uri(origin, relative))
     {
         Content = JsonContent.Create(body, options: WireJson.Options),

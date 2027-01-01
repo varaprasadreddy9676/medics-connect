@@ -102,6 +102,9 @@ internal static partial class ControlRoutes
                     (tx, p, request, key) => ReviewStore.RequestCaptureAsync(tx, p, request, key, signer, ct), ct));
         }
 
+        if (enableCapture && enableArtifacts && app.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_ARTIFACT_LINK_V2"))
+            MapCaptureOperatorArtifactPreview(scoped);
+
         if (enableArtifacts)
         {
             scoped.MapGet("/v2/artifacts/{rawId}", (HttpContext http, ReviewStore store,

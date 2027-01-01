@@ -17,6 +17,9 @@ string Required(string key) =>
 
 var database = Required("DC_INGRESS_DATABASE");
 var enableArtifacts = config.GetValue<bool>("DC_ENABLE_ARTIFACT_V2");
+var enableCaptureArtifactLink = config.GetValue<bool>("DC_ENABLE_CAPTURE_ARTIFACT_LINK_V2");
+if (enableCaptureArtifactLink && !enableArtifacts)
+    throw new InvalidOperationException("DC_ENABLE_CAPTURE_ARTIFACT_LINK_V2 requires DC_ENABLE_ARTIFACT_V2.");
 var enableOwnership = config.GetValue<bool>("DC_ENABLE_OWNERSHIP_V2");
 var enableCapture = config.GetValue<bool>("DC_ENABLE_CAPTURE_V2");
 var issuer = X509CertificateLoader.LoadCertificateFromFile(Required("DC_CLIENT_CA"));
@@ -63,6 +66,8 @@ builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 builder.Services.AddSingleton<IngressStore>();
 if (enableArtifacts)
     builder.Services.AddReferenceArtifactIngress(config);
+if (enableCaptureArtifactLink)
+    builder.Services.AddSingleton<CaptureArtifactLinkIngress>();
 builder.Services.AddRequestTimeouts(options => options.DefaultPolicy = new()
 {
     Timeout = TimeSpan.FromSeconds(30)
@@ -100,7 +105,7 @@ app.UseRateLimiter();
 app.MapGet("/health/live", () => Results.NoContent());
 app.MapIngress();
 if (enableArtifacts)
-    app.MapArtifactIngressV2(IngressRoutes.Fingerprint);
+    app.MapArtifactIngressV2(IngressRoutes.Fingerprint, enableCaptureArtifactLink);
 if (enableOwnership)
 {
     _ = app.Services.GetRequiredService<FreshnessSigner>();

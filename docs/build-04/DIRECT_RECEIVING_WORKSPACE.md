@@ -83,9 +83,8 @@ and representation digest. The command result read does not create a
 receiving-system application receipt.
 
 The artifact service tracks a versioned object, scan outcome and
-independent actor grant. An artifact preview from a capture still needs
-a verified source link between that object and the exact command and
-issuance. An uploaded artifact's opaque source ID or timestamp does not
+independent actor grant. An artifact preview from a capture requires a verified source link between
+that object and the exact command and issuance. An uploaded artifact's opaque source ID or timestamp does not
 establish that relationship.
 
 The later hosted phase at `c15c385` verified the same browser cannot read the
@@ -116,3 +115,21 @@ in `.dev/capture/direct/fixture.json`. The receiving workspace listens on the
 consumer container's loopback at `https://localhost:8457/capture`, using the
 separate operator bundle in `.dev/capture/direct/operator`. This V2 path is
 awaiting an integrated browser verification run.
+
+## Linked source preview development fixture
+
+Prepare the private artifact backend and application roles described in
+[Build 02 artifacts](../build-02/ARTIFACTS.md). In the same disposable project,
+set `DC_HIS_CAPTURE_LINKED_ARTIFACT_FIXTURE=1` before running the direct
+launcher. Prepare the web assets with the direct fixture opt-in and run
+`python3 -B ops/web/setup.py --his-capture --his-artifact-preview`. The launcher
+applies the link migration and adds the artifact reference worker and preview routes.
+
+The optional capture fixture uploads the original synthetic source bytes over
+the same authenticated gateway. The upload pins the device session, assignment,
+content digest and manifest. The gateway can then link the durable artifact
+receipt to the original completed capture. The browser previews at most one
+small UTF-8 text artifact for that capture after technical eligibility, a clean
+scan and the original operator's independent artifact grant. The preview hashes
+the exact pinned object bytes and displays them as text. Integrated preview
+verification is deferred.

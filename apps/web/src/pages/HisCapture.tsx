@@ -9,7 +9,7 @@ const path = '/api/v2/capture-commands'
 const storageIssue = 'Saved capture state is unavailable. Capture actions are locked in this session.'
 const refused = ['CAPTURE_AUTHORITY_NOT_VERIFIED', 'CAPTURE_DEADLINE_INVALID', 'CAPTURE_SESSION_EXPIRED']
 
-export default function HisCapture({ api, scope }: { api: Api; scope: string | null }) {
+export default function HisCapture({ api, scope, artifactPreview }: { api: Api; scope: string | null; artifactPreview?: boolean }) {
   const [context, setContext] = useState<Fields>(emptyFields)
   const [lookup, setLookup] = useState('')
   const [state, setState] = useState<CaptureState>({})
@@ -159,7 +159,7 @@ export default function HisCapture({ api, scope }: { api: Api; scope: string | n
           disabled={locked || Boolean(pending)} onClick={() => cancel(command)}>Cancel request</Button>}
       </Stack>
     </Paper>
-    <HisCaptureResult key={completedId} api={api} commandId={completedId} />
-    <Alert severity="info">Result delivery, artifact preview, and receiving-system Save are unavailable in this capture view.</Alert>
+    <HisCaptureResult key={completedId} api={api} commandId={completedId} artifactPreview={artifactPreview} />
+    <Alert severity="info">Receiving-system Save takes place in the receiving workspace.</Alert>
   </Stack>
 }

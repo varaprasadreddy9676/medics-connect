@@ -16,7 +16,8 @@ namespace DeviceConnect.Artifacts;
 public static class ArtifactIngressRoutes
 {
     public static RouteGroupBuilder MapArtifactIngressV2(
-        this IEndpointRouteBuilder endpoints, Func<HttpContext, string> gatewayFingerprint)
+        this IEndpointRouteBuilder endpoints, Func<HttpContext, string> gatewayFingerprint,
+        bool enableCaptureArtifactLink = false)
     {
         var group = endpoints.MapGroup("/api/v2/edge/artifacts");
 
@@ -27,6 +28,18 @@ public static class ArtifactIngressRoutes
                 return init is null ? Problem(context, 400, "INVALID_ARTIFACT_METADATA")
                     : Result(context, await service.InitializeAsync(fingerprint, init, cancellationToken));
             }, gatewayFingerprint));
+
+        if (enableCaptureArtifactLink)
+        {
+            group.MapPost("/capture-links", (HttpContext context, CaptureArtifactLinkIngress service, CancellationToken cancellationToken) =>
+                Handle(context, async fingerprint =>
+                {
+                    var assertion = await ReadJsonAsync<CaptureArtifactLinkAssertionV2>(context, cancellationToken);
+                    return assertion is null || !assertion.IsValid()
+                        ? Problem(context, 400, "INVALID_CAPTURE_LINK_ASSERTION")
+                        : Result(context, await service.LinkAsync(fingerprint, assertion, cancellationToken));
+                }, gatewayFingerprint));
+        }
 
         group.MapGet("/uploads/{uploadId:guid}", (HttpContext context, Guid uploadId, ArtifactIngress service, CancellationToken cancellationToken) =>
             Handle(context, async fingerprint => Result(context, await service.StatusAsync(fingerprint, uploadId, cancellationToken)),

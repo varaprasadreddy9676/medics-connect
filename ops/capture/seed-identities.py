@@ -1,6 +1,7 @@
 """Seed disposable gateway and Keycloak memberships for the standalone V2 capture run."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 import uuid
@@ -29,6 +30,10 @@ VALUES ({guid(site['tenantId'])},{guid(site['facilityId'])},{literal(ISSUER)},{a
 
 fixture = json.loads((DEV / "fixture.json").read_text())
 capture = json.loads((DEV / "capture/fixture.json").read_text())["site"]
+web_config_path = DEV / "web/runtime-config.json"
+artifact_preview = web_config_path.is_file() and json.loads(web_config_path.read_text()).get("hisCaptureArtifactPreview") is True
+if artifact_preview and os.environ.get("COMPOSE_PROJECT_NAME") != "device-connect-capture-smoke":
+    raise SystemExit("Artifact preview identity grants require the disposable capture smoke project.")
 wait_for_idp()
 _, context = service_token("dc-context-demo", DEV / "auth/context-client-secret", CONTEXT_SCOPES)
 _, consumer = service_token("dc-consumer-demo", DEV / "consumer/configuration/client-secret", CONSUMER_SCOPES)
@@ -52,4 +57,12 @@ VALUES ({tenant},{facility},{destination},true,true,'https://consumer:8555/',{li
 ON CONFLICT DO NOTHING;""")
 print(membership(capture, context["sub"], "CONTEXT_CLIENT", CONTEXT_SCOPES))
 print(membership(capture, consumer["sub"], "DESTINATION_CLIENT", CONSUMER_SCOPES, destination))
+if artifact_preview:
+    print(f"""INSERT INTO dc.artifact_quota (tenant_id,byte_limit,upload_limit)
+VALUES ({tenant},268435456,2) ON CONFLICT (tenant_id) DO NOTHING;
+UPDATE dc.control_principal
+SET allowed_scopes=array_append(allowed_scopes,'artifact:read')
+WHERE tenant_id={tenant} AND facility_id={facility} AND subject={guid(capture['operatorId'])}::text
+    AND actor_id={guid(capture['operatorId'])} AND actor_kind='HUMAN'
+    AND 'capture:request'=ANY(allowed_scopes) AND NOT 'artifact:read'=ANY(allowed_scopes);""")
 print("COMMIT;")

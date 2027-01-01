@@ -128,7 +128,8 @@ function Workbench({ auth, config }: Loaded) {
             {active?.key === 'operations' && <Overview api={api} />}
             {active?.key === 'review' && <Review api={api} canApprove={availableScopes.has('technical:approve')} />}
             {active?.key === 'capture-review' && <CaptureReview api={api} canApprove={availableScopes.has('technical:approve')} />}
-            {active?.key === 'his-capture' && <HisCapture key={hisCaptureScope} api={api} scope={hisCaptureScope} />}
+            {active?.key === 'his-capture' && <HisCapture key={hisCaptureScope} api={api} scope={hisCaptureScope}
+              artifactPreview={config.hisCaptureArtifactPreview === true && availableScopes.has('artifact:read')} />}
             {active?.key === 'delivery' && <Delivery api={api} canRetry={availableScopes.has('delivery:retry')} />}
             {active?.key === 'relay' && <RelayStatus api={api} />}
             {active?.key === 'studio' && <Studio api={api} />}

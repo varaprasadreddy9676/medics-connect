@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Paper, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material'
 import { ApiError, type Api } from '../api'
 import { canonicalId } from './HisCaptureState'
+import HisCaptureArtifactPreview from './HisCaptureArtifactPreview'
 
 type Observation = {
   position: number
@@ -47,7 +48,7 @@ function readResult(value: unknown, commandId: string): Result {
   return result as Result
 }
 
-export default function HisCaptureResult({ api, commandId }: { api: Api; commandId?: string }) {
+export default function HisCaptureResult({ api, commandId, artifactPreview }: { api: Api; commandId?: string; artifactPreview?: boolean }) {
   const [load, setLoad] = useState<Load>({ state: 'loading' })
   const [retry, setRetry] = useState(0)
 
@@ -97,6 +98,7 @@ export default function HisCaptureResult({ api, commandId }: { api: Api; command
             <TableCell>{item.valueOriginal}</TableCell><TableCell>{item.unitProfileDeclared ?? 'Unspecified'}</TableCell>
           </TableRow>)}</TableBody>
         </Table>
+        {artifactPreview && <HisCaptureArtifactPreview key={commandId} api={api} commandId={commandId} />}
       </>}
       {commandId && <Button variant="outlined" disabled={load.state === 'loading'} onClick={() => {
         setLoad({ state: 'loading' })

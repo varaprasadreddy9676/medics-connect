@@ -217,6 +217,20 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
         Require(cancelledReply.StatusCode == HttpStatusCode.NotFound && problem.GetProperty("code").GetString() == "NOT_FOUND",
             "a different cancelled command in the same scope cannot retrieve the approved result");
         await browser.VerifyResultAsync(expected.Projection, ct);
+        if (Environment.GetEnvironmentVariable("DC_HIS_CAPTURE_LINKED_ARTIFACT_FIXTURE") == "1")
+        {
+            Require(Environment.GetEnvironmentVariable("COMPOSE_PROJECT_NAME") == "device-connect-capture-smoke",
+                "isolated linked capture artifact fixture");
+            var source = pending.Evidence;
+            var artifactSequence = checked(long.Parse(source.Sequence, CultureInfo.InvariantCulture) + 1);
+            var artifact = new ArtifactInitV2("2.0", Guid.NewGuid().ToString("D"), source.GatewayId, source.AssignmentId,
+                source.Generation, artifactSequence.ToString(CultureInfo.InvariantCulture), source.DeviceId, source.ProfileLockSha256,
+                source.DeviceSessionId, WireJson.Utc(DateTimeOffset.UtcNow), "text/plain", payload.Length, WireJson.Sha256(payload), source.RawId);
+            var artifactReceipt = await capture.UploadSinglePartArtifactAsync(artifact, payload, ct);
+            var linked = await capture.LinkCompletedCaptureArtifactAsync(commandId, source, receipt, artifactReceipt, ct);
+            Require(linked.Outcome == "LINKED", "the original synthetic capture has one independently receipted artifact link");
+            await DatabaseProof.GrantLinkedArtifactViewerAsync(site, commandId, Guid.Parse(linked.ArtifactRawId), ct);
+        }
         if (publicationPath is not null)
             await WritePublicationAsync(publicationPath, expected.Publication, ct);
         Console.WriteLine("Reference HIS result withheld until approval and exact published observations displayed in browser.");

@@ -78,6 +78,29 @@ internal static class DatabaseProof
 
     private static string? Text(JsonElement value, string key) => value.GetProperty(key).GetString();
 
+    internal static async Task GrantLinkedArtifactViewerAsync(Site site, Guid commandId, Guid artifactRawId,
+        CancellationToken ct)
+    {
+        var output = await QueryAsync($"""
+            BEGIN;
+            SET LOCAL statement_timeout = '3s';
+            SET LOCAL dc.tenant_id = '{site.TenantId:D}';
+            SET LOCAL dc.facility_id = '{site.FacilityId:D}';
+            INSERT INTO dc.artifact_access_grant (tenant_id,facility_id,actor_id,raw_id,expires_at)
+            SELECT c.tenant_id,c.facility_id,e.actor_id,a.raw_id,clock_timestamp() + interval '10 minutes'
+            FROM dc.capture_command c
+            JOIN dc.capture_command_event e USING (tenant_id,facility_id,command_id)
+            JOIN dc.artifact_upload a USING (tenant_id,facility_id,assignment_id,generation,gateway_id,device_id,profile_lock)
+            WHERE c.tenant_id='{site.TenantId:D}' AND c.facility_id='{site.FacilityId:D}' AND c.command_id='{commandId:D}'
+                AND c.state='COMPLETED' AND e.version=1 AND e.state='REQUESTED' AND e.reason_code='OPERATOR_REQUEST'
+                AND a.raw_id='{artifactRawId:D}' AND a.state='COMMITTED'
+            RETURNING raw_id;
+            COMMIT;
+            """, ct);
+        if (!Guid.TryParse(output.Trim(), out var granted) || granted != artifactRawId)
+            throw new InvalidDataException("The exact synthetic artifact viewer grant was not created.");
+    }
+
     internal static async Task SeedManualPolicyAsync(Site site, SignedCaptureV2 command, CancellationToken ct)
     {
         if (!WireJson.IsDigest(command.ProfileLockSha256))
