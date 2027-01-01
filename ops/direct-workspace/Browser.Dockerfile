@@ -3,4 +3,4 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends libnss3-too
 WORKDIR /workspace
 COPY ops/browser/package.json ops/browser/package-lock.json ./
 RUN npm ci
-COPY ops/browser/direct-workspace.mjs ./
+COPY ops/browser/direct-workspace.mjs ops/browser/direct-capture-workspace.mjs ./

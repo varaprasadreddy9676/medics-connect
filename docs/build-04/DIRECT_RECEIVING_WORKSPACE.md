@@ -114,7 +114,13 @@ The capture browser fixture can then use the exact synthetic issuance recorded
 in `.dev/capture/direct/fixture.json`. The receiving workspace listens on the
 consumer container's loopback at `https://localhost:8457/capture`, using the
 separate operator bundle in `.dev/capture/direct/operator`. This V2 path is
-awaiting an integrated browser verification run.
+awaiting an integrated browser verification run. On the disposable
+non-root Linux host, keep the opt-in variables set and run
+`./scripts/test-capture-direct-reference.sh`. The probe checks the empty
+operator workspace, performs the original browser acquisition and technical
+approval, then verifies the separate Save and reconciles its exact signed
+receipt against SQLite and PostgreSQL. Install the existing HIS Playwright
+dependencies on the reference host before running the probe.
 
 ## Linked source preview development fixture
 

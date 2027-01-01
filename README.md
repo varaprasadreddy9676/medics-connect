@@ -44,6 +44,41 @@ Run it against a fresh disposable reference stack. For the batched local
 tests, install PostgreSQL 18 utilities and run `./scripts/test-build-01.sh`.
 The hosted phase workflow adds Linux Compose and native Windows service checks.
 
+## Windows pilot handoff
+
+On the Windows x64 signing workstation, use the SDK in `global.json`, the
+approved public assignment-authority certificate, authorized WiX 7 build
+access and an authorized Windows SDK signing tool. The installer publishes
+an inventory with the SHA-256 and signer status for both the MSI and Setup
+EXE. Treat each version directory as a separate candidate.
+
+```powershell
+./scripts/build-windows-installer.ps1 -Version 0.2.0 `
+  -AssignmentAuthorityCertificate $AssignmentAuthorityCertificate `
+  -SigningCertificateThumbprint $SignerThumbprint -SigningTool $SignTool `
+  -RequireTrustedSigning
+```
+
+Run the installer check on a fresh disposable Windows x64 VM or PC. Keep
+upgrade validation separate from any workstation holding live data. Pass the
+signed original and a newer signed build to exercise upgrade, repair,
+uninstall and reinstall with an exact synthetic retention marker.
+
+```powershell
+./scripts/test-windows-installer.ps1 -DisposableWindowsHost -Interactive `
+  -Setup ./artifacts/windows/installer/0.2.0/DeviceConnectSetup.exe `
+  -ExpectedVersion 0.2.0 -ExpectedSignerThumbprint $SignerThumbprint `
+  -UpgradeSetup ./artifacts/windows/installer/0.2.1/DeviceConnectSetup.exe `
+  -UpgradeVersion 0.2.1
+```
+
+On the disposable Linux reference stack, the
+[direct receiver runbook](docs/build-04/DIRECT_RECEIVING_WORKSPACE.md) describes
+`./scripts/test-capture-direct-reference.sh`. It uses real browser Save and
+reconciles the signed receipt with the exact capture in both journals.
+Qualify the actual pilot instrument, selected HIS, and site separately from
+these synthetic checks.
+
 ## Verify a phase
 
 Run the targeted phase after finishing its changes. Each local batch accepts

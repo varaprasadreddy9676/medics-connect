@@ -216,7 +216,7 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
         var problem = await cancelledReply.Content.ReadFromJsonAsync<JsonElement>(WireJson.Options, ct);
         Require(cancelledReply.StatusCode == HttpStatusCode.NotFound && problem.GetProperty("code").GetString() == "NOT_FOUND",
             "a different cancelled command in the same scope cannot retrieve the approved result");
-        await browser.VerifyResultAsync(expected.Projection, ct);
+        HisCaptureBrowser.ArtifactPreview? preview = null;
         if (Environment.GetEnvironmentVariable("DC_HIS_CAPTURE_LINKED_ARTIFACT_FIXTURE") == "1")
         {
             Require(Environment.GetEnvironmentVariable("COMPOSE_PROJECT_NAME") == "device-connect-capture-smoke",
@@ -230,7 +230,9 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
             var linked = await capture.LinkCompletedCaptureArtifactAsync(commandId, source, receipt, artifactReceipt, ct);
             Require(linked.Outcome == "LINKED", "the original synthetic capture has one independently receipted artifact link");
             await DatabaseProof.GrantLinkedArtifactViewerAsync(site, commandId, Guid.Parse(linked.ArtifactRawId), ct);
+            preview = new(linked.ArtifactRawId, artifactReceipt.ArtifactSha256, new UTF8Encoding(false, true).GetString(payload));
         }
+        await browser.VerifyResultAsync(expected.Projection, ct, preview);
         if (publicationPath is not null)
             await WritePublicationAsync(publicationPath, expected.Publication, ct);
         Console.WriteLine("Reference HIS result withheld until approval and exact published observations displayed in browser.");

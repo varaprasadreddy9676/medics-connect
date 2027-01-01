@@ -149,7 +149,7 @@ try {
   assert.equal(await result.getByRole('table').count(), 0);
   process.stdout.write('unavailable\n');
 
-  const expected = JSON.parse((await messages.next()).value);
+  const { result: expected, artifact } = JSON.parse((await messages.next()).value);
   assert.equal(expected.commandId, command.commandId);
   const published = await action('Check eligible result', 'GET', resultPath, 200);
   assert.deepEqual(await published.json(), expected);
@@ -165,6 +165,29 @@ try {
     for (const value of [observation.laterality, observation.valueOriginal, observation.unitProfileDeclared ?? 'Unspecified']) {
       await row.getByRole('cell', { name: value, exact: true }).waitFor();
     }
+  }
+  if (artifact) {
+    const previewPath = `${endpoint}/${command.commandId}/artifact-preview`;
+    const loadPreview = result.getByRole('button', { name: 'Load artifact preview', exact: true });
+    const until = Date.now() + 45000;
+    let preview;
+    do {
+      const [response] = await Promise.all([page.waitForResponse(item => {
+        const url = new URL(item.url());
+        return url.origin === origin && url.pathname === previewPath && item.request().method() === 'GET';
+      }), loadPreview.click()]);
+      if (response.status() === 200) {
+        preview = await response.json();
+        break;
+      }
+      assert.equal(response.status(), 404);
+      await page.getByText('An authorized artifact preview is unavailable.', { exact: true }).waitFor();
+      await new Promise(resolve => setTimeout(resolve, 750));
+    } while (Date.now() < until);
+    assert.deepEqual(preview, { schemaVersion: '2.0', commandId: command.commandId, mediaType: 'text/plain', ...artifact });
+    const original = result.locator('pre[aria-label="Original artifact text"]');
+    await original.waitFor();
+    assert.equal(await original.textContent(), artifact.text);
   }
   process.stdout.write('confirmed\n');
 } finally {
