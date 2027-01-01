@@ -1,0 +1,246 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Device Connect V2 canonical capture results",
+    "version": "2.0.0",
+    "description": "Read-only Control API for an authenticated destination client with results:read in both its token and facility grant. The feed contains technically eligible synthetic capture events with immutable revision representations."
+  },
+  "security": [
+    {
+      "oidc": [
+        "results:read"
+      ]
+    }
+  ],
+  "paths": {
+    "/api/v2/result-feed": {
+      "get": {
+        "operationId": "readCanonicalCaptureFeed",
+        "description": "Read committed events in ascending cursor order within the destination. nextCursor is the last returned cursor, or the supplied position when the page is empty. hasMore indicates another page.",
+        "parameters": [
+          {
+            "name": "facilityId",
+            "in": "query",
+            "required": false,
+            "description": "Disambiguates the facility when permitted by the authenticated destination membership.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Exclusive committed position. Supply one canonical decimal string in the range 0\u20139223372036854775807. Omit it or use 0 to start.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$",
+              "default": "0"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum events returned in one page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 50
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Destination-scoped page of committed events.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/canonical-capture-feed.v2.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid cursor, page limit or facility selector (INVALID_CURSOR or INVALID_FACILITY). Framework parameter decoding can also return a bare 400."
+          },
+          "404": {
+            "description": "Destination unavailable to the scoped client (NOT_FOUND).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer token for the Control API is required."
+          },
+          "403": {
+            "description": "The authenticated client lacks the required scope or matching destination membership (SCOPE_FORBIDDEN).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded."
+          },
+          "503": {
+            "description": "The Control API could not read its store (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/results/{id}/revisions/{revision}": {
+      "get": {
+        "operationId": "readCanonicalCaptureRevision",
+        "parameters": [
+          {
+            "name": "facilityId",
+            "in": "query",
+            "required": false,
+            "description": "Disambiguates the facility when permitted by the authenticated destination membership.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Result UUID from the feed.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "revision",
+            "in": "path",
+            "required": true,
+            "description": "The published V2 reference representation currently supports revision 1.",
+            "schema": {
+              "type": "integer",
+              "const": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact stored JSON bytes, whose SHA-256 is representationSha256 in the feed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/canonical-capture.v2.schema.json"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid facility selector (INVALID_FACILITY).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Result revision unavailable in this destination scope (NOT_FOUND).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A valid bearer token for the Control API is required."
+          },
+          "403": {
+            "description": "The authenticated client lacks the required scope or matching destination membership (SCOPE_FORBIDDEN).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded."
+          },
+          "503": {
+            "description": "The Control API could not read its store (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "oidc": {
+        "type": "openIdConnect",
+        "openIdConnectUrl": "https://localhost:8543/realms/device-connect/.well-known/openid-configuration"
+      }
+    },
+    "schemas": {
+      "Identifier": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+        "not": {
+          "const": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      "ControlProblem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code",
+          "traceId"
+        ],
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

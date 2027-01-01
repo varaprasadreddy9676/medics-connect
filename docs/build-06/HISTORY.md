@@ -5,12 +5,23 @@ DC_TEST_POSTGRES_BIN if the binaries are outside the pg_config path. The
 launcher creates a disposable cluster with a private Unix socket, applies
 the unchanged V1 production schema migrations, seeds and measures it, and
 removes the cluster on exit. It accepts no database connection string.
-Keep enough free local disk for heap, indexes, WAL and probe work.
+Keep enough free local disk for heap, indexes, WAL and probe work. With
+`--restore`, also install `pg_dump` and `pg_restore` and allow space for the
+archive and a second database. The drill streams every row in primary-key
+order to check the restored database against the source, verifies unscoped
+ingress cannot read restored rows, and records backup, restore and
+verification times.
 
 Run the small verification case on the reference host:
 
 ```sh
 ./ops/history/run.sh --synthetic 1000 250 /tmp/dc-history-smoke.json
+```
+
+Run the bounded database-only restore drill:
+
+```sh
+./ops/history/run.sh --synthetic 10000 1250 /tmp/dc-history-restore.json --restore
 ```
 
 Run the 10-million-row history measurement on a qualified host:
@@ -48,5 +59,5 @@ fixture mix and add separate WAL, backup, artifact and operational free-space
 allowances. The observed ratio depends on row mix, compression and indexes.
 The seeder generates no uploaded artifact objects. Its rate measures fixture
 generation. The 10M run, 24-hour sustained ingress, concurrent artifacts,
-archive/legal holds, backup and restore RPO/RTO, live UI latency and
-environment-specific costs require their own evidence.
+archive/legal holds, live UI latency, full-system RPO/RTO and deployment costs
+require their own evidence.

@@ -6,7 +6,6 @@
 | macOS ARM64 and PostgreSQL 18, `97733f0` | Targeted relay application rerun passed after correcting the migration's exact destination and grant foreign keys. It verified a durable handoff, independent target signature, concurrent exact receipt replay, conflict and revoked signer denial. |
 | macOS ARM64 with `Asia/Kolkata` host timezone, `c8bb34c` | The two affected FHIR/HL7 cases passed after preserving literal-Z UTC in HL7 validation and formatting. The FHIR R4 and HL7 v2.5.1 fixtures use Firely and nHapi for the supported synthetic export shapes. |
 | GitHub Ubuntu 24.04 x64, `53e2071` | The private reference receiver passed real mTLS transport, disjoint Docker network and socket isolation, a separate operator-authenticated durable Save, receiver and relay restart, and exact signed application receipt with one delivery. [Private receiver job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53122736730/job/164501468864) |
-
 | GitHub Ubuntu 24.04 x64, `ed3245f` | Desktop and mobile Chromium verified the private receiving workspace and same-origin operator Save. The job also checked isolation, state recovery after restart, and one signed cloud application receipt. [Private receiving browser job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53123620668/job/164504251662) |
 
 Reproduce with the [Build 04 phase batch](../scripts/test-build-04.sh). The

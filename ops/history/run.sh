@@ -3,13 +3,15 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/../.."
 
-if [[ $# != 4 || "$1" != "--synthetic" || ! "$2" =~ ^[1-9][0-9]{2,7}$ || ! "$3" =~ ^[1-9][0-9]{2,5}$ ]]; then
-    printf 'Usage: %s --synthetic <100..20000000 rows> <100..100000 chunk> <new-report.json>\n' "$0" >&2
+if [[ ( $# != 4 && $# != 5 ) || "$1" != "--synthetic" || ! "$2" =~ ^[1-9][0-9]{2,7}$ || ! "$3" =~ ^[1-9][0-9]{2,5}$ ]]; then
+    printf 'Usage: %s --synthetic <100..20000000 rows> <100..100000 chunk> <new-report.json> [--restore]\n' "$0" >&2
     exit 2
 fi
 rows=$2
 batch=$3
 report=$4
+restore=${5:-}
+if [[ $# == 5 && "$restore" != --restore ]]; then exit 2; fi
 (( rows <= 20000000 && batch <= 100000 )) || exit 2
 if [[ -e "$report" || -L "$report" ]]; then
     printf '%s\n' 'The evidence report must be a new file.' >&2
@@ -17,7 +19,13 @@ if [[ -e "$report" || -L "$report" ]]; then
 fi
 
 bin=${DC_TEST_POSTGRES_BIN:-$(pg_config --bindir)}
-for tool in initdb pg_ctl postgres psql; do
+required_tools=(initdb pg_ctl postgres psql)
+minimum_kib_per_raw=6
+if [[ $restore == --restore ]]; then
+    required_tools+=(pg_dump pg_restore)
+    minimum_kib_per_raw=15
+fi
+for tool in "${required_tools[@]}"; do
     [[ -x "$bin/$tool" ]] || { printf 'PostgreSQL 18 binary missing: %s\n' "$tool" >&2; exit 2; }
 done
 [[ "$("$bin/postgres" --version)" =~ ^postgres\ \(PostgreSQL\)\ 18\. ]] || exit 2
@@ -29,7 +37,7 @@ cleanup() {
 trap cleanup EXIT
 mkdir -m 700 "$scratch/socket"
 free=$(df -Pk "$scratch" | awk 'NR==2 {print $4}')
-if (( free < 1048576 + rows*6 )); then
+if (( free < 1048576 + rows*minimum_kib_per_raw )); then
     printf '%s\n' 'Insufficient free space for the disposable history database and WAL.' >&2
     exit 2
 fi
@@ -56,7 +64,12 @@ start=$SECONDS
 seed_seconds=$((SECONDS-start))
 "${psql[@]}" -qAt -v "rows=$rows" -v "batch=$batch" -v "seed_seconds=$seed_seconds" -v repetitions=30 \
     -f ops/history/probe.sql > "$scratch/measurements.json"
-( set -o noclobber; python3 - "$scratch/measurements.json" <<'PY'
+restore_report=
+if [[ $restore == --restore ]]; then
+    restore_report="$scratch/restore.json"
+    bash ops/history/restore.sh "$bin" "$scratch" "$rows" > "$restore_report"
+fi
+( set -o noclobber; python3 - "$scratch/measurements.json" "${restore_report:-}" <<'PY'
 import json
 import os
 import platform
@@ -71,6 +84,9 @@ except (ValueError, OSError):
 measurements["host"] = {"os": platform.system(), "release": platform.release(),
                         "architecture": platform.machine(), "logicalCpus": os.cpu_count(), "physicalMemoryBytes": physical_bytes,
                         "scratchVolumeBytes": shutil.disk_usage(sys.argv[1]).total}
+if sys.argv[2]:
+    with open(sys.argv[2], encoding="utf-8") as source:
+        measurements["restore"] = json.load(source)
 print(json.dumps(measurements, indent=2))
 PY
 ) > "$report"
