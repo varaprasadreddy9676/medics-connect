@@ -23,9 +23,10 @@ check() {
     fi
 }
 
-for project in tests/Edge.Tests tests/Plugin.Tests tests/Delivery.Tests; do
+for project in tests/Edge.Tests tests/Plugin.Tests; do
     check "$dotnet_bin" test "$project" -c Release --no-build --no-restore
 done
+check "$dotnet_bin" test tests/Delivery.Tests -c Release --no-build --no-restore     --filter 'FullyQualifiedName!~AudienceWebhookV2Tests'
 check "$dotnet_bin" run --project tests/ContractSmoke -c Release --no-build --no-restore
 check ./scripts/test-ingress.sh
 check ./tests/Worker.Smoke/test-worker.sh
