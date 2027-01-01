@@ -210,6 +210,177 @@ public sealed class ReferenceTransportTests
         }
     }
 
+    [Fact]
+    public async Task LoopbackMllpCommitsFragmentedAndCombinedFramesBeforePositiveAcknowledgement()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var first = Hl7("SYNTHETIC-SOCKET-01");
+        var second = Hl7("SYNTHETIC-SOCKET-02");
+        using var sink = new DurableFileSink(evidence => evidence.SourceMessageId == "SYNTHETIC-SOCKET-01");
+        var pair = await OpenLoopbackAsync(token);
+        using var sender = pair.Sender;
+        using var receiver = pair.Receiver;
+        var run = FramedTransportSession.RunAsync(receiver.GetStream(),
+            new ReferenceFramingProfile(ReferenceProtocol.Hl7Mllp251, 4096, TimeSpan.FromSeconds(3)), sink, null, token);
+
+        var wire = sender.GetStream();
+        try
+        {
+            await wire.WriteAsync(first.AsMemory(0, first.Length - 1), token);
+            Assert.False(sender.Client.Poll(100_000, SelectMode.SelectRead));
+            await wire.WriteAsync((byte[])[first[^1], .. second], token);
+            await sink.CommitStarted.Task.WaitAsync(token);
+            Assert.False(sink.HasFile(1));
+            Assert.False(sender.Client.Poll(100_000, SelectMode.SelectRead));
+            sink.AllowCommit.TrySetResult();
+
+            Assert.Contains("\rMSA|AA|SYNTHETIC-SOCKET-01\r", await ReadMllpReplyAsync(wire, token));
+            Assert.Equal(first, sink.ReadFile(1));
+            Assert.Contains("\rMSA|AA|SYNTHETIC-SOCKET-02\r", await ReadMllpReplyAsync(wire, token));
+            Assert.Equal(second, sink.ReadFile(2));
+        }
+        finally
+        {
+            sink.AllowCommit.TrySetResult();
+            sender.Client.Shutdown(SocketShutdown.Send);
+            await run;
+        }
+        Assert.Equal([TransportEvidenceKind.CompleteFrame, TransportEvidenceKind.CompleteFrame], sink.Committed.Select(e => e.Kind));
+    }
+
+    [Fact]
+    public async Task LoopbackAstmRejectsWrongChecksumAndPersistsExactAcceptedFragmentsBeforeAck()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var token = deadline.Token;
+        var fragment = AstmFrame(1, "H|SYNTHETIC-SOCKET\r", final: false);
+        var final = AstmFrame(2, "L|1\r", final: true);
+        var malformed = (byte[])fragment.Clone();
+        malformed[^4] = malformed[^4] == (byte)'0' ? (byte)'1' : (byte)'0';
+        using var sink = new DurableFileSink(evidence => evidence.Kind == TransportEvidenceKind.TransferFragment &&
+            evidence.WireBytes.Span.SequenceEqual(fragment));
+        var pair = await OpenLoopbackAsync(token);
+        using var sender = pair.Sender;
+        using var receiver = pair.Receiver;
+        var run = FramedTransportSession.RunAsync(receiver.GetStream(),
+            new ReferenceFramingProfile(ReferenceProtocol.AstmReference, 4096, TimeSpan.FromSeconds(3)), sink, null, token);
+
+        var wire = sender.GetStream();
+        try
+        {
+            await wire.WriteAsync(new byte[] { 0x05 }, token);
+            Assert.Equal(0x06, await ReadProtocolByteAsync(wire, token));
+            Assert.Equal(new byte[] { 0x05 }, sink.ReadFile(0));
+
+            await wire.WriteAsync(malformed.AsMemory(0, malformed.Length - 2), token);
+            Assert.False(sender.Client.Poll(100_000, SelectMode.SelectRead));
+            await wire.WriteAsync(malformed.AsMemory(malformed.Length - 2), token);
+            Assert.Equal(0x15, await ReadProtocolByteAsync(wire, token));
+            Assert.Equal(malformed, sink.ReadFile(1));
+
+            await wire.WriteAsync((byte[])[.. fragment, .. final, 0x04], token);
+            await sink.CommitStarted.Task.WaitAsync(token);
+            Assert.False(sink.HasFile(2));
+            Assert.False(sender.Client.Poll(100_000, SelectMode.SelectRead));
+            sink.AllowCommit.TrySetResult();
+
+            Assert.Equal(0x06, await ReadProtocolByteAsync(wire, token));
+            Assert.Equal(fragment, sink.ReadFile(2));
+            Assert.Equal(0x06, await ReadProtocolByteAsync(wire, token));
+            Assert.Equal(final, sink.ReadFile(3));
+        }
+        finally
+        {
+            sink.AllowCommit.TrySetResult();
+            sender.Client.Shutdown(SocketShutdown.Send);
+            await run;
+        }
+        Assert.Equal(new byte[] { 0x04 }, sink.ReadFile(4));
+        Assert.False(sink.HasFile(5));
+        Assert.Equal(TransportEvidenceKind.TransferCompleted, sink.Committed[4].Kind);
+        Assert.Single(sink.Committed.Select(e => e.TransferId).Distinct());
+        var rejected = Assert.Single(sink.Committed, e => e.Kind == TransportEvidenceKind.Rejected);
+        Assert.Equal("ASTM_CHECKSUM_MISMATCH", rejected.IssueCode);
+    }
+
+    private static async Task<(TcpClient Sender, TcpClient Receiver)> OpenLoopbackAsync(CancellationToken token)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var sender = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+        try
+        {
+            await sender.ConnectAsync((IPEndPoint)listener.LocalEndpoint, token);
+            var receiver = await listener.AcceptTcpClientAsync(token);
+            receiver.NoDelay = true;
+            return (sender, receiver);
+        }
+        catch
+        {
+            sender.Dispose();
+            throw;
+        }
+    }
+
+    private static async Task<int> ReadProtocolByteAsync(NetworkStream stream, CancellationToken token)
+    {
+        var next = new byte[1];
+        await stream.ReadExactlyAsync(next, token);
+        return next[0];
+    }
+
+    private static async Task<string> ReadMllpReplyAsync(NetworkStream stream, CancellationToken token)
+    {
+        Assert.Equal(0x0b, await ReadProtocolByteAsync(stream, token));
+        var reply = new StringBuilder();
+        for (var index = 0; index < 4096; index++)
+        {
+            var value = await ReadProtocolByteAsync(stream, token);
+            if (value == 0x1c)
+            {
+                Assert.Equal(0x0d, await ReadProtocolByteAsync(stream, token));
+                return reply.ToString();
+            }
+
+            reply.Append((char)value);
+        }
+
+        throw new InvalidDataException("The loopback acknowledgement had no MLLP terminator.");
+    }
+
+    private sealed class DurableFileSink(Func<TransportEvidence, bool> pause) : ITransportEvidenceSink, IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("dc-reference-wire-");
+        internal TaskCompletionSource CommitStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource AllowCommit { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal List<TransportEvidence> Committed { get; } = [];
+
+        public async ValueTask<EvidenceCommitStatus> CommitAsync(TransportEvidence evidence, CancellationToken token)
+        {
+            if (pause(evidence))
+            {
+                CommitStarted.TrySetResult();
+                await AllowCommit.Task.WaitAsync(token);
+            }
+
+            await using (var file = new FileStream(FilePath(evidence.Ordinal), FileMode.CreateNew, FileAccess.Write, FileShare.Read,
+                bufferSize: 4096, FileOptions.Asynchronous | FileOptions.WriteThrough))
+            {
+                await file.WriteAsync(evidence.WireBytes, token);
+                file.Flush(flushToDisk: true);
+            }
+
+            Committed.Add(evidence);
+            return EvidenceCommitStatus.Committed;
+        }
+
+        internal bool HasFile(int ordinal) => File.Exists(FilePath(ordinal));
+        internal byte[] ReadFile(int ordinal) => File.ReadAllBytes(FilePath(ordinal));
+        private string FilePath(int ordinal) => Path.Combine(directory.FullName, $"frame-{ordinal}.bin");
+        public void Dispose() => directory.Delete(recursive: true);
+    }
+
     private static ReferenceFramingProfile Profile(ReferenceProtocol protocol) => new(protocol, 4096, FrameTimeout);
 
     private static byte[] Hl7(string control, string version = "2.5.1") =>
