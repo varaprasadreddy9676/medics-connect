@@ -32,6 +32,74 @@ if ($RequireDelegatedRole) {
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+if (-not ('DeviceConnect.DesktopTest.MaintenanceDialog' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace DeviceConnect.DesktopTest
+{
+    public static class MaintenanceDialog
+    {
+        private delegate bool WindowCallback(IntPtr window, IntPtr state);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(WindowCallback callback, IntPtr state);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr window, StringBuilder value, int length);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowText(IntPtr window, StringBuilder value, int length);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowEnabled(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDlgItem(IntPtr window, int id);
+
+        public static IntPtr FindVisibleDialog(uint expectedPid, string expectedTitle)
+        {
+            IntPtr dialog = IntPtr.Zero;
+            EnumWindows((window, state) =>
+            {
+                uint pid;
+                GetWindowThreadProcessId(window, out pid);
+                if (pid != expectedPid || !IsWindowVisible(window))
+                    return true;
+
+                var value = new StringBuilder(128);
+                if (GetClassName(window, value, value.Capacity) == 0 || value.ToString() != "#32770")
+                    return true;
+                value.Clear();
+                if (GetWindowText(window, value, value.Capacity) == 0 ||
+                    !String.Equals(value.ToString(), expectedTitle, StringComparison.Ordinal))
+                    return true;
+
+                dialog = window;
+                return false;
+            }, IntPtr.Zero);
+            return dialog;
+        }
+
+        public static IntPtr FindYesButton(IntPtr dialog)
+        {
+            const int idYes = 6;
+            var button = GetDlgItem(dialog, idYes);
+            return button != IntPtr.Zero && IsWindowVisible(button) && IsWindowEnabled(button)
+                ? button : IntPtr.Zero;
+        }
+    }
+}
+'@
+}
 $automation = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 $root = $automation::RootElement
@@ -66,22 +134,43 @@ function Invoke-DesktopButton {
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
-function Confirm-MaintenanceDialog {
-    $ownsWindow = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $process.Id)
-    $yes = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Yes')
+function Invoke-ConfirmedMaintenance {
+    param([Parameter(Mandatory)][ValidateSet('Stop', 'Restart')][string]$Action)
+
+    Write-Host "WPF maintenance checkpoint: requesting $Action."
+    Invoke-DesktopButton -Id "${Action}Service"
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    $lastObservation = 'owned native dialog not visible'
     do {
-        foreach ($window in $root.FindAll($scope::Children, $ownsWindow)) {
-            $button = $window.FindFirst($scope::Descendants, $yes)
-            if ($button -and $button.Current.IsEnabled -and
-                $button.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
-                $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                return
+        if ($process.HasExited) { throw "Desktop exited while waiting for the $Action confirmation." }
+        $dialog = [DeviceConnect.DesktopTest.MaintenanceDialog]::FindVisibleDialog(
+            [uint32]$process.Id, "$Action Device Connect Edge")
+        if ($dialog -ne [IntPtr]::Zero) {
+            $lastObservation = 'owned native dialog visible without an enabled Yes control'
+            $buttonHandle = [DeviceConnect.DesktopTest.MaintenanceDialog]::FindYesButton($dialog)
+            if ($buttonHandle -ne [IntPtr]::Zero) {
+                $lastObservation = 'native Yes control visible without an accessible Invoke pattern'
+                try {
+                    $button = $automation::FromHandle($buttonHandle)
+                    $pattern = $null
+                    if ($button -and $button.Current.ProcessId -eq $process.Id -and
+                        $button.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+                        $button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                        $pattern.Invoke()
+                        Write-Host "WPF maintenance checkpoint: invoked the real native Yes button for $Action."
+                        return
+                    }
+                }
+                catch [System.Windows.Automation.ElementNotAvailableException] {
+                    $lastObservation = 'native Yes control changed during UI Automation discovery'
+                }
             }
         }
         Start-Sleep -Milliseconds 200
-    } while ($watch.Elapsed.TotalSeconds -lt 10)
-    throw 'The native maintenance confirmation was not available.'
+    } while ($watch.Elapsed.TotalSeconds -lt 15)
+    $service = Get-Service -Name DeviceConnectEdge -ErrorAction SilentlyContinue
+    $serviceState = if ($service) { $service.Status } else { 'Missing' }
+    throw "Native ${Action} confirmation failed. Last observation: ${lastObservation}. Windows service: ${serviceState}."
 }
 
 function Read-ReceiptText {
@@ -126,6 +215,7 @@ function Select-ProvisioningZip {
 try {
     Find-DesktopElement -Id ScmStatus -Text 'Local service reachable' | Out-Null
     Invoke-DesktopButton -Id RefreshStatus
+    Write-Host 'WPF checkpoint: desktop presented authenticated local service status.'
 
     if ($ExpectedCaptureCommand -ne [Guid]::Empty) {
         Find-DesktopElement -Id CaptureState -Text $ExpectedCaptureCommand.ToString('D') -TimeoutSeconds 90 | Out-Null
@@ -141,8 +231,7 @@ try {
 
     if ($Lifecycle) {
         Find-DesktopElement -Id AssignmentStatus -Text 'Assignment needed' | Out-Null
-        Invoke-DesktopButton -Id StopService
-        Confirm-MaintenanceDialog
+        Invoke-ConfirmedMaintenance -Action Stop
         Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
         if ((Get-Service -Name DeviceConnectEdge).Status -ne 'Stopped') {
             throw 'The graphical stop was reported without a distinct observed SCM stop.'
@@ -156,8 +245,7 @@ try {
         $operations = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'DeviceConnect\operations'
         $latest = Join-Path $operations 'latest'
         $previous = Read-ReceiptText $latest
-        Invoke-DesktopButton -Id RestartService
-        Confirm-MaintenanceDialog
+        Invoke-ConfirmedMaintenance -Action Restart
         $watch = [Diagnostics.Stopwatch]::StartNew()
         do {
             $pointer = Read-ReceiptText $latest
@@ -194,11 +282,11 @@ try {
 
     if ($SyntheticProvisioningPackage) {
         Find-DesktopElement -Id AssignmentStatus -Text 'Assignment needed' | Out-Null
-        Invoke-DesktopButton -Id StopService
-        Confirm-MaintenanceDialog
+        Invoke-ConfirmedMaintenance -Action Stop
         Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
 
         if ($UnusableClientPackage) {
+            Write-Host 'WPF first-run checkpoint: opening the signed fixture that has no usable client key.'
             Invoke-DesktopButton -Id OpenProvisioning
             Select-ProvisioningZip -Package $UnusableClientPackage
             Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified' | Out-Null
@@ -210,17 +298,18 @@ try {
             if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DeviceConnectEdge\data\effective-assignment.zip')) {
                 throw 'A signed assignment with no usable client key became durable.'
             }
-            Invoke-DesktopButton -Id StopService
-            Confirm-MaintenanceDialog
+            Invoke-ConfirmedMaintenance -Action Stop
             Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
             Write-Host 'The service refused a validly signed package with no usable client key.'
         }
 
         Invoke-DesktopButton -Id OpenProvisioning
+        Write-Host 'WPF first-run checkpoint: choosing and previewing the valid signed package.'
         Select-ProvisioningZip -Package $SyntheticProvisioningPackage
         Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified' | Out-Null
         Invoke-DesktopButton -Id StageProvisioningPackage
         Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
+        Write-Host 'WPF first-run checkpoint: valid package staged; exercising discard and restage.'
         Invoke-DesktopButton -Id DiscardProvisioningPackage
         Find-DesktopElement -Id ProvisioningFeedback -Text 'was discarded' | Out-Null
         Invoke-DesktopButton -Id StageProvisioningPackage
@@ -231,11 +320,11 @@ try {
         Find-DesktopElement -Id MaintenanceStatus -Text 'local status responded.' -TimeoutSeconds 40 | Out-Null
         $sha = (Get-FileHash -LiteralPath $SyntheticProvisioningPackage -Algorithm SHA256).Hash.ToLowerInvariant()
         Find-DesktopElement -Id EffectiveBinding -Text $sha | Out-Null
+        Write-Host 'WPF first-run checkpoint: the service reported the exact effective package fingerprint.'
         if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DeviceConnectEdge\provisioning\pending.zip')) {
             throw 'The pending package survived its verified durable activation.'
         }
-        Invoke-DesktopButton -Id StopService
-        Confirm-MaintenanceDialog
+        Invoke-ConfirmedMaintenance -Action Stop
         Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
         $process.CloseMainWindow() | Out-Null
         if (-not $process.WaitForExit(10000)) { throw 'The native desktop did not close before the stopped-state test.' }
