@@ -11,6 +11,11 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
             [("tenant", Tenant), ("facility", Facility), ("destination", Destination), .. parameters];
     }
 
+    internal Task<IResult> ReadBindingAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId,
+        CancellationToken ct) => ScopedAsync(fingerprint, expected, routeId, (tx, scope) =>
+        Task.FromResult<IResult>(Results.Json(new RelayRouteBindingStatusV2("2.0", scope.Tenant, scope.Facility,
+            scope.RelayId, scope.RouteId, scope.Destination, Decimal(scope.Epoch)), WireJson.Options)), ct);
+
     internal async Task<IResult> FeedAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId, long after, int limit, CancellationToken ct) =>
         await ScopedAsync(fingerprint, expected, routeId, async (tx, scope) =>
         {

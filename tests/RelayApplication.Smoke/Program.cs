@@ -37,6 +37,14 @@ using var client = Certificate(clientPurpose: true);
 using var otherClient = Certificate(clientPurpose: true);
 var site = await Seed(client, target);
 var foreign = await Seed(otherClient, target);
+var routeBinding = await store.ReadBindingAsync(site.Certificate, Grant(site), site.Route, ct);
+Expect(routeBinding, 200);
+Check(((IValueHttpResult)routeBinding).Value is RelayRouteBindingStatusV2 appliedBinding &&
+    appliedBinding == new RelayRouteBindingStatusV2("2.0", site.Tenant, site.Facility, site.Relay, site.Route,
+        site.Destination, Grant(site).EpochText), "readiness returns only the exact current binding");
+Expect(await store.ReadBindingAsync(foreign.Certificate, Grant(site), site.Route, ct), 404);
+Expect(await store.ReadBindingAsync(site.Certificate, new(site.Relay, 8), site.Route, ct), 404);
+
 await Execute("""
     INSERT INTO dc.control_principal (issuer,subject,tenant_id,facility_id,actor_id,actor_kind,allowed_scopes)
     VALUES (@issuer,@subject,@tenant,@facility,@actor,'HUMAN',ARRAY['relay:read','ops:read'])

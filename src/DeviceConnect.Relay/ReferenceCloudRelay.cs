@@ -10,6 +10,20 @@ internal sealed class ReferenceCloudRelay(HttpClient cloud, ReferenceRelayOption
     private const int FeedLimit = 16;
     private const int MaxFeedBytes = 65_536;
 
+    internal async Task CheckBindingAsync(CancellationToken ct)
+    {
+        using var request = BoundRequest(HttpMethod.Get, UriFor("binding"));
+        using var budget = Deadline(ct);
+        using var response = await cloud.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
+        Require(response, HttpStatusCode.OK);
+        var bytes = await RelayHttps.ReadJsonAsync(response, 4096, budget.Token);
+        var binding = options.Binding;
+        var expected = new RelayRouteBindingStatusV2("2.0", binding.TenantId, binding.FacilityId,
+            binding.RelayId, binding.RouteId, binding.DestinationId, Grant.EpochText);
+        if (RelayHttps.Read<RelayRouteBindingStatusV2>(bytes) != expected)
+            throw new InvalidDataException("The cloud relay binding did not match the configured scope.");
+    }
+
     internal async Task<CloudRelayPage> ReadPageAsync(string cursor, CancellationToken ct)
     {
         if (cursor != "0" && !WireJson.IsLaneInteger(cursor))

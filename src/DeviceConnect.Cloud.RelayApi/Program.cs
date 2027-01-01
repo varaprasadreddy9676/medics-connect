@@ -111,6 +111,10 @@ routes.MapGet("/feed", (HttpContext http, RelayStore store, string routeId, int?
     return store.FeedAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), after.Count == 0 ? 0 : RelayStore.ParseCursor(after[0]!),
         limit ?? 25, ct);
 });
+routes.MapGet("/binding", (HttpContext http, RelayStore store, string routeId, CancellationToken ct) =>
+    WireJson.IsId(routeId)
+        ? store.ReadBindingAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), ct)
+        : Task.FromResult(RelayStore.Problem(404, "RELAY_ROUTE_UNAVAILABLE")));
 routes.MapGet("/events/{eventId}/representation", (HttpContext http, RelayStore store, string routeId, string eventId,
     CancellationToken ct) => WireJson.IsId(routeId) && WireJson.IsId(eventId)
         ? store.RepresentationAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), Guid.Parse(eventId), ct)

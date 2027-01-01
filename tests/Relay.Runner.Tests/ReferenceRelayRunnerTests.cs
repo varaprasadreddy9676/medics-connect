@@ -307,6 +307,26 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
             new ReferenceCloudRelay(client, Options()).ReadPageAsync("0", CancellationToken.None));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloudReadinessRequiresExactRouteAndDestinationEvenWithoutEvents(bool wrongDestination)
+    {
+        using var client = new HttpClient(new TestHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal($"/api/v2/relay/routes/{binding.RouteId:D}/binding", request.RequestUri!.AbsolutePath);
+            return Task.FromResult(Json(new RelayRouteBindingStatusV2("2.0", binding.TenantId, binding.FacilityId,
+                binding.RelayId, binding.RouteId, wrongDestination ? Guid.NewGuid() : binding.DestinationId,
+                new RelayGrantExpectation(binding.RelayId, binding.Version).EpochText)));
+        }, binding));
+        var cloud = new ReferenceCloudRelay(client, Options());
+        if (wrongDestination)
+            await Assert.ThrowsAsync<InvalidDataException>(() => cloud.CheckBindingAsync(CancellationToken.None));
+        else
+            await cloud.CheckBindingAsync(CancellationToken.None);
+    }
+
     private static byte[] Sign(RelayTargetReceiptV2 receipt, X509Certificate2 signer)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, WireJson.Options);

@@ -41,6 +41,93 @@
         }
       }
     },
+    "/api/v2/relay/routes/{routeId}/binding": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        }
+      ],
+      "get": {
+        "operationId": "readPrivateRelayBinding",
+        "description": "Read the tenant, facility, route, destination and grant identities associated with the current mTLS grant. The endpoint does not read result representations or alter relay state.",
+        "responses": {
+          "200": {
+            "description": "Exact active route binding derived from the authenticated grant. An empty feed does not change the binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayRouteBindingStatus"
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An exact relay ID and canonical grant epoch are required."
+          },
+          "404": {
+            "description": "The route and exact current grant are unavailable (RELAY_ROUTE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/relay/routes/{routeId}/feed": {
       "parameters": [
         {
@@ -733,6 +820,42 @@
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$"
           }
         }
+      },
+      "RelayRouteBindingStatus": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "tenantId",
+          "facilityId",
+          "relayId",
+          "routeId",
+          "destinationId",
+          "grantEpoch"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "facilityId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "relayId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "routeId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "destinationId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "grantEpoch": {
+            "$ref": "#/components/schemas/PositiveDecimal"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }

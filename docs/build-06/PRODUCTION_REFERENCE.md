@@ -280,13 +280,17 @@ site=/etc/device-connect/site-relay-reference.env
 relay=(docker compose --env-file "$site" -f ops/production/compose.relay-site-reference.yaml)
 "${relay[@]}" config --format json | python3 ops/production/verify-plan.py --site-relay-reference
 "${relay[@]}" run --rm --no-deps relay_site_reference --check-config /configuration
+"${relay[@]}" run --rm --no-deps relay_site_reference --check-route /configuration
 ```
 
 The offline preflight reads the protected files, checks the configured
 scope, pins and certificate validity, and returns before opening the SQLite
-journal or connecting to either endpoint. The cloud grant, remote
-certificate chains and a signed receiving outcome require the separate
-[private reference journey](../build-04/RELAY_PRIVATE_REFERENCE.md).
+journal or connecting to either endpoint. The route check then makes two
+read-only calls to the cloud Relay API over mTLS. It confirms the exact
+tenant, facility, destination, relay ID and grant epoch even when the feed
+is empty. It prints only the readiness outcome and leaves the journal
+untouched. The remote HIS chain and signed receiving outcome require the
+separate [private reference journey](../build-04/RELAY_PRIVATE_REFERENCE.md).
 The reference relay accepts only synthetic configuration and the reference
 HTTPS target contract. Qualify a site adapter against the approved HIS
 contract before routing actual pilot results.

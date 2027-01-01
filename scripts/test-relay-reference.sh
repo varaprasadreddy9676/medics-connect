@@ -122,12 +122,25 @@ timeout 600 "${compose[@]}" up --build --no-start --no-deps relay-fixture-runner
 runner=$("${compose[@]}" ps -a -q relay-fixture-runner)
 [[ -n "$runner" ]]
 runner_image=$(docker inspect -f '{{.Image}}' "$runner")
-timeout 20 docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
-    --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
-    --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly" \
-    --mount "type=bind,src=$scratch/relay-state,dst=/data,readonly" --entrypoint dotnet "$runner_image" \
-    /app/DeviceConnect.Relay.dll --check-config /configuration | grep -Fqx RELAY_REFERENCE_CONFIGURATION_VALID
+check_relay() {
+    local network=$1 check=$2
+    timeout 20 docker run --rm --network "$network" --read-only --tmpfs /tmp --cap-drop ALL \
+        --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
+        --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly" \
+        --mount "type=bind,src=$scratch/relay-state,dst=/data,readonly" --entrypoint dotnet "$runner_image" \
+        /app/DeviceConnect.Relay.dll "$check" /configuration
+}
+check_relay none --check-config | grep -Fqx RELAY_REFERENCE_CONFIGURATION_VALID
+step=relay-cloud-route-readiness
+route_deadline=$((SECONDS + 45))
+until check_relay "${project}_fixture_uplink" --check-route 2>"$scratch/route-readiness.log" |
+    grep -Fqx RELAY_REFERENCE_CLOUD_ROUTE_READY; do
+    (( SECONDS < route_deadline )) || exit 1
+    sleep 1
+done
 [[ -z "$(find "$scratch/relay-state" -mindepth 1 -print -quit)" ]]
+[[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_handoff')" == "0" ]]
+[[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_application_receipt')" == "0" ]]
 timeout 25 "${compose[@]}" start relay-fixture-runner
 
 

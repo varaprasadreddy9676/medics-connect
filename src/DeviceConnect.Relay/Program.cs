@@ -11,10 +11,11 @@ using Microsoft.Data.Sqlite;
 
 var reconcileOnly = args is ["--reference", _, "--reconcile-only"];
 var checkConfig = args is ["--check-config", _];
-if ((!reconcileOnly && !checkConfig && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
+var checkRoute = args is ["--check-route", _];
+if ((!reconcileOnly && !checkConfig && !checkRoute && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
 {
     Console.Error.WriteLine("Usage on Linux: DeviceConnect.Relay --reference <protected-config-directory> [--reconcile-only]");
-    Console.Error.WriteLine("                 DeviceConnect.Relay --check-config <protected-config-directory>");
+    Console.Error.WriteLine("                 DeviceConnect.Relay --check-config|--check-route <protected-config-directory>");
     return 2;
 }
 var folder = args[1];
@@ -45,7 +46,7 @@ try
     if (RelayTargetProof.PublicKeySha256(cloudIdentity) == RelayTargetProof.PublicKeySha256(targetIdentity))
         throw new CryptographicException("The reference relay requires independent cloud and target client keys.");
 
-    if (checkConfig)
+    if (checkConfig || checkRoute)
     {
         if (options.TargetReceiptSignerSha256 is null)
             throw new InvalidDataException("The receiving application requires a pinned receipt signer.");
@@ -55,8 +56,26 @@ try
                 throw new CryptographicException("A configured relay certificate is outside its validity window.");
         var candidateKey = ProtectedRelayFiles.ReadInboxKey(folder);
         CryptographicOperations.ZeroMemory(candidateKey);
-        Console.WriteLine("RELAY_REFERENCE_CONFIGURATION_VALID");
-        return 0;
+        if (checkConfig)
+        {
+            Console.WriteLine("RELAY_REFERENCE_CONFIGURATION_VALID");
+            return 0;
+        }
+
+        try
+        {
+            using var readinessHttp = RelayHttps.Create(options.CloudOrigin, cloudIssuer, cloudIdentity);
+            var readiness = new ReferenceCloudRelay(readinessHttp, options);
+            await readiness.CheckBindingAsync(stop.Token);
+            await readiness.ReadPageAsync("0", stop.Token);
+            Console.WriteLine("RELAY_REFERENCE_CLOUD_ROUTE_READY");
+            return 0;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or InvalidDataException or OperationCanceledException or JsonException)
+        {
+            Console.Error.WriteLine("RELAY_REFERENCE_CLOUD_ROUTE_UNAVAILABLE_OR_REFUSED");
+            return 1;
+        }
     }
 
     var format = new FileStreamOptions
