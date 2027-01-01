@@ -15,6 +15,7 @@ using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace DeviceConnect.Relay.Tests;
@@ -325,6 +326,72 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
             await Assert.ThrowsAsync<InvalidDataException>(() => cloud.CheckBindingAsync(CancellationToken.None));
         else
             await cloud.CheckBindingAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public void RestoredJournalIsStagedWithDurableHoldAndInvalidOrExistingStateIsNeverInstalled()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var configuration = PrivateDirectory("restore-config");
+        var sourceDirectory = PrivateDirectory("restore-source");
+        var snapshotDirectory = PrivateDirectory("restore-snapshot");
+        var sourcePath = Path.Combine(sourceDirectory, "relay.sqlite");
+        var snapshotPath = Path.Combine(snapshotDirectory, "backup.sqlite");
+        var (eventItem, representation) = Example();
+        var page = JsonSerializer.SerializeToUtf8Bytes(
+            new CanonicalCaptureFeedV2("2.0", [eventItem], "1", false), WireJson.Options);
+        var verifier = new ReferenceApplicationVerifier(null, new string('a', 64), TimeProvider.System, _ => null);
+        using (var source = new RelayInbox(sourcePath, binding, key, TimeProvider.System, verifier, minimumFreeBytes: 0))
+        {
+            Assert.Equal(RelayFeedDisposition.Committed,
+                source.CommitFeed(binding, "0", page, [new RelayFetchedRevision(eventItem.EventId, representation)]).Disposition);
+        }
+        RelayInbox.BackupSnapshot(sourcePath, snapshotPath, binding, key);
+
+        var stateDirectory = PrivateDirectory("restore-fresh-state");
+        var options = Options() with { StateDirectory = stateDirectory };
+        ProtectedRelayFiles.StageRestoredJournal(configuration, options, key, snapshotPath);
+        Assert.True(ProtectedRelayFiles.HasRestoreHold(stateDirectory));
+        using (var restored = new RelayInbox(Path.Combine(stateDirectory, "relay.sqlite"), binding, key,
+                   TimeProvider.System, verifier, minimumFreeBytes: 0))
+        {
+            Assert.Equal("1", restored.ReadCursor());
+            Assert.Single(restored.ReadPendingHandoffs());
+        }
+
+        var wrongKeyState = PrivateDirectory("restore-wrong-key-state");
+        Assert.Throws<CryptographicException>(() => ProtectedRelayFiles.StageRestoredJournal(configuration,
+            Options() with { StateDirectory = wrongKeyState }, RandomNumberGenerator.GetBytes(32), snapshotPath));
+        Assert.False(File.Exists(Path.Combine(wrongKeyState, "relay.sqlite")));
+        Assert.False(ProtectedRelayFiles.HasRestoreHold(wrongKeyState));
+
+        var corruptDirectory = PrivateDirectory("restore-corrupt-snapshot");
+        var corruptPath = Path.Combine(corruptDirectory, "corrupt.sqlite");
+        File.WriteAllBytes(corruptPath, "This is not a SQLite journal."u8.ToArray());
+        File.SetUnixFileMode(corruptPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        var corruptState = PrivateDirectory("restore-corrupt-state");
+        Assert.Throws<SqliteException>(() => ProtectedRelayFiles.StageRestoredJournal(configuration,
+            Options() with { StateDirectory = corruptState }, key, corruptPath));
+        Assert.False(File.Exists(Path.Combine(corruptState, "relay.sqlite")));
+
+        var occupiedState = PrivateDirectory("restore-occupied-state");
+        var occupiedPath = Path.Combine(occupiedState, "relay.sqlite");
+        using (var existing = new RelayInbox(occupiedPath, binding, key, TimeProvider.System, verifier, minimumFreeBytes: 0))
+            Assert.Equal("0", existing.ReadCursor());
+        var originalDatabase = File.ReadAllBytes(occupiedPath);
+        Assert.Throws<IOException>(() => ProtectedRelayFiles.StageRestoredJournal(configuration,
+            Options() with { StateDirectory = occupiedState }, key, snapshotPath));
+        Assert.Equal(originalDatabase, File.ReadAllBytes(occupiedPath));
+    }
+
+    private string PrivateDirectory(string name)
+    {
+        var path = Path.Combine(directory, name);
+        Directory.CreateDirectory(path);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return path;
     }
 
     private static byte[] Sign(RelayTargetReceiptV2 receipt, X509Certificate2 signer)

@@ -15,12 +15,14 @@ var checkConfig = args is ["--check-config", _];
 var checkRoute = args is ["--check-route", _];
 var inspectPending = args is ["--inspect-pending", _] or ["--inspect-pending", _, _];
 var backupJournal = args is ["--backup-journal", _, _];
-if ((!reconcileOnly && !checkConfig && !checkRoute && !inspectPending && !backupJournal && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
+var stageRestoredJournal = args is ["--stage-restored-journal", _, _];
+if ((!reconcileOnly && !checkConfig && !checkRoute && !inspectPending && !backupJournal && !stageRestoredJournal && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
 {
     Console.Error.WriteLine("Usage on Linux: DeviceConnect.Relay --reference <protected-config-directory> [--reconcile-only]");
     Console.Error.WriteLine("                 DeviceConnect.Relay --check-config|--check-route <protected-config-directory>");
     Console.Error.WriteLine("                 DeviceConnect.Relay --inspect-pending <protected-config-directory> [after-cursor]");
     Console.Error.WriteLine("                 DeviceConnect.Relay --backup-journal <protected-config-directory> <new-absolute-sqlite-path>");
+    Console.Error.WriteLine("                 DeviceConnect.Relay --stage-restored-journal <protected-config-directory> <backup-absolute-sqlite-path>");
     return 2;
 }
 var folder = args[1];
@@ -39,7 +41,7 @@ using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, signal
 try
 {
     var clock = TimeProvider.System;
-    var localJournalOperation = inspectPending || backupJournal;
+    var localJournalOperation = inspectPending || backupJournal || stageRestoredJournal;
     var options = ProtectedRelayFiles.Load(folder, clock.GetUtcNow(), requireActiveGrant: !localJournalOperation);
     ProtectedRelayFiles.CheckStateFiles(options.StateDirectory);
     if (localJournalOperation)
@@ -51,6 +53,12 @@ try
             {
                 ProtectedRelayFiles.BackupJournal(folder, options, offlineKey, args[2]);
                 Console.WriteLine("RELAY_REFERENCE_JOURNAL_BACKUP_COMPLETE");
+                return 0;
+            }
+            if (stageRestoredJournal)
+            {
+                ProtectedRelayFiles.StageRestoredJournal(folder, options, offlineKey, args[2]);
+                Console.WriteLine("RELAY_REFERENCE_RESTORED_JOURNAL_STAGED");
                 return 0;
             }
             var report = RelayInbox.InspectPending(Path.Combine(options.StateDirectory, "relay.sqlite"),
@@ -114,7 +122,12 @@ try
         Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None,
         UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
     };
-    using var instance = new FileStream(Path.Combine(options.StateDirectory, "relay.lock"), format);
+    using var instance = ProtectedRelayFiles.OpenJournalLock(options.StateDirectory, FileMode.OpenOrCreate);
+    if (!reconcileOnly && ProtectedRelayFiles.HasRestoreHold(options.StateDirectory))
+    {
+        Console.Error.WriteLine("RELAY_REFERENCE_RESTORED_JOURNAL_REVIEW_REQUIRED");
+        return 1;
+    }
     var dbPath = Path.Combine(options.StateDirectory, "relay.sqlite");
     if (reconcileOnly && (!File.Exists(dbPath) || new FileInfo(dbPath).Length == 0))
     {

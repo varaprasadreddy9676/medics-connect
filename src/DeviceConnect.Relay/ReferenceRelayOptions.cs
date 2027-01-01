@@ -1,10 +1,12 @@
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using DeviceConnect.Contracts;
 using DeviceConnect.Relay.Core;
+using Microsoft.Win32.SafeHandles;
 
 namespace DeviceConnect.Relay;
 
@@ -54,6 +56,7 @@ internal static class ProtectedRelayFiles
 {
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const UnixFileMode PrivateDirectory = PrivateFile | UnixFileMode.UserExecute;
+    private const string RestoreHold = "restore.pending";
 
     internal static ReferenceRelayOptions Load(string folder, DateTimeOffset now, bool requireActiveGrant = true)
     {
@@ -85,7 +88,7 @@ internal static class ProtectedRelayFiles
 
     internal static void CheckStateFiles(string folder)
     {
-        foreach (var name in new[] { "relay.sqlite", "relay.sqlite-wal", "relay.sqlite-shm", "relay.lock" })
+        foreach (var name in new[] { "relay.sqlite", "relay.sqlite-wal", "relay.sqlite-shm", "relay.lock", RestoreHold })
         {
             var path = Path.Combine(folder, name);
             var info = new FileInfo(path);
@@ -110,23 +113,90 @@ internal static class ProtectedRelayFiles
 
     internal static void BackupJournal(string configuration, ReferenceRelayOptions options, byte[] key, string destination)
     {
-        if (!Path.IsPathFullyQualified(destination) || destination != Path.GetFullPath(destination) ||
-            Path.GetExtension(destination) != ".sqlite")
-            throw new ArgumentException("Choose a new absolute relay backup SQLite path.");
+        RequireSeparateBackupPath(configuration, options.StateDirectory, destination);
+        using var instance = OpenJournalLock(options.StateDirectory, FileMode.Open);
+        RelayInbox.BackupSnapshot(Path.Combine(options.StateDirectory, "relay.sqlite"), destination, options.Binding, key);
+    }
 
-        var backupDirectory = Path.GetDirectoryName(destination)!;
+    internal static void StageRestoredJournal(string configuration, ReferenceRelayOptions options, byte[] key, string source)
+    {
+        RequireSeparateBackupPath(configuration, options.StateDirectory, source);
+        RequirePrivateDirectory(options.StateDirectory);
+        CheckStateFiles(options.StateDirectory);
+        var sourceFile = new FileInfo(source);
+        if (!sourceFile.Exists || !ProtectedFile(sourceFile) ||
+            new[] { "-wal", "-shm", "-journal" }.Any(suffix => PathExists(source + suffix)))
+            throw new InvalidDataException("The restore source must be a private standalone snapshot.");
+
+        using var instance = OpenJournalLock(options.StateDirectory, FileMode.OpenOrCreate);
+        var lockPath = Path.Combine(options.StateDirectory, "relay.lock");
+        if (Directory.EnumerateFileSystemEntries(options.StateDirectory).Any(path => path != lockPath))
+            throw new IOException("The restored relay journal requires a fresh state directory.");
+
+        RelayInbox.InspectPending(source, options.Binding, key);
+        using (var hold = OpenPrivateFile(Path.Combine(options.StateDirectory, RestoreHold), FileMode.CreateNew))
+        {
+            hold.Write("Reconcile the restored relay with cloud and receiving evidence before allowing delivery.\n"u8);
+            hold.Flush(flushToDisk: true);
+        }
+
+        FlushRestoreDirectory(options.StateDirectory);
+        RelayInbox.BackupSnapshot(source, Path.Combine(options.StateDirectory, "relay.sqlite"), options.Binding, key);
+        FlushRestoreDirectory(options.StateDirectory);
+    }
+
+    internal static bool HasRestoreHold(string stateDirectory) => PathExists(Path.Combine(stateDirectory, RestoreHold));
+
+    internal static FileStream OpenJournalLock(string stateDirectory, FileMode mode) =>
+        OpenPrivateFile(Path.Combine(stateDirectory, "relay.lock"), mode);
+
+    private static FileStream OpenPrivateFile(string path, FileMode mode)
+    {
+        if (OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("The reference relay requires private Unix files.");
+        if (mode == FileMode.Open)
+            return new FileStream(path, mode, FileAccess.ReadWrite, FileShare.None);
+        return new FileStream(path, new FileStreamOptions
+        {
+            Mode = mode, Access = FileAccess.ReadWrite, Share = FileShare.None, UnixCreateMode = PrivateFile
+        });
+    }
+
+    private static void FlushRestoreDirectory(string directory)
+    {
+        // Persist the hold's directory entry before publishing the restored journal.
+        var descriptor = OpenDirectoryDescriptor(directory, 0);
+        if (descriptor < 0)
+            throw new IOException("The restore hold directory could not be opened.");
+        using var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        if (FlushDirectoryDescriptor(handle) != 0)
+            throw new IOException("The restore hold directory could not be made durable.");
+    }
+
+    [DllImport("libc", EntryPoint = "open", ExactSpelling = true)]
+    private static extern int OpenDirectoryDescriptor([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", EntryPoint = "fsync", ExactSpelling = true)]
+    private static extern int FlushDirectoryDescriptor(SafeFileHandle descriptor);
+
+    private static bool PathExists(string path) =>
+        File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null;
+
+    private static void RequireSeparateBackupPath(string configuration, string stateDirectory, string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || path != Path.GetFullPath(path) ||
+            Path.GetExtension(path) != ".sqlite")
+            throw new ArgumentException("Choose an absolute relay backup SQLite path.");
+
+        var backupDirectory = Path.GetDirectoryName(path)!;
         RequirePrivateDirectory(backupDirectory);
-        foreach (var protectedDirectory in new[] { configuration, options.StateDirectory })
+        foreach (var protectedDirectory in new[] { configuration, stateDirectory })
         {
             if (backupDirectory == protectedDirectory ||
                 backupDirectory.StartsWith(protectedDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
                 protectedDirectory.StartsWith(backupDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 throw new ArgumentException("The relay backup requires a separate protected directory.");
         }
-
-        using var instance = new FileStream(Path.Combine(options.StateDirectory, "relay.lock"),
-            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        RelayInbox.BackupSnapshot(Path.Combine(options.StateDirectory, "relay.sqlite"), destination, options.Binding, key);
     }
 
     internal static byte[] ReadInboxKey(string folder)

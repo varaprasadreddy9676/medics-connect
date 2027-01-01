@@ -90,8 +90,20 @@ The restore fixture takes its older snapshot through this command. It
 verifies the private file independently before restoring it. The snapshot
 uses the [SQLite backup API](https://www.sqlite.org/backup.html).
 
-For a real reference recovery, keep the normal relay process stopped and
-inspect the restored relay with the same protected binding and keys:
+For a real reference recovery, retain the previous state directory and
+prepare a fresh private state directory with the same protected
+configuration and key. Use the configuration for this isolated instance
+and point its `stateDirectory` at the fresh location. Stage the
+standalone backup there:
+
+```sh
+dotnet /app/DeviceConnect.Relay.dll --stage-restored-journal /configuration /backup/relay-2027-01-01.sqlite
+```
+
+Staging verifies the original scope and key before publishing the
+snapshot and persists a `restore.pending` hold. Normal delivery exits
+while that hold exists. With the normal relay stopped, reconcile through
+the existing one-shot mode:
 
 ```sh
 dotnet /app/DeviceConnect.Relay.dll --reference /configuration --reconcile-only
@@ -102,7 +114,11 @@ for those attempts. It makes no target delivery POST and advances no feed
 cursor. Exit zero means the events observable in that local inbox are settled.
 It cannot establish that an older backup contains every event known to the
 cloud. Keep normal sending stopped until the site's cloud handoff and receiver
-records have been reconciled with the restored inbox.
+records have been reconciled with the restored inbox. After the authorized
+site operator records and approves that reconciliation, archive the
+`restore.pending` file with the case evidence while the relay is stopped.
+Then restart normal delivery. A successful one-shot reconciliation
+leaves the hold in place.
 
 ## Save the same live on-demand capture
 

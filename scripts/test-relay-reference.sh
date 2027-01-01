@@ -269,13 +269,27 @@ if "$restore"; then
     original_cloud_evidence=$(cloud_evidence)
     timeout 20 "${compose[@]}" kill -s SIGKILL relay-fixture-runner
     [[ "$(docker inspect -f '{{.State.Running}}' "$runner")" == "false" ]]
-    timeout 15 python3 ops/relay-reference/check.py restore "$scratch"
+    timeout 15 python3 ops/relay-reference/check.py prepare-restore "$scratch"
+    restore_runner=(docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL
+        --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID"
+        --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly"
+        --mount "type=bind,src=$scratch/relay-state,dst=/data"
+        --mount "type=bind,src=$scratch/relay-backup,dst=/backup,readonly" --entrypoint dotnet "$runner_image"
+        /app/DeviceConnect.Relay.dll)
+    timeout 25 "${restore_runner[@]}" --stage-restored-journal /configuration /backup/older-inbox.sqlite |
+        grep -Fqx RELAY_REFERENCE_RESTORED_JOURNAL_STAGED
+    if timeout 10 "${restore_runner[@]}" --reference /configuration >"$scratch/restore-guard.log" 2>&1; then
+        printf '%s\n' 'A staged relay must refuse normal delivery before reconciliation.' >&2
+        exit 1
+    fi
+    grep -Fqx RELAY_REFERENCE_RESTORED_JOURNAL_REVIEW_REQUIRED "$scratch/restore-guard.log"
     python3 ops/relay-reference/check.py restored "$scratch"
     [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
 
     step=recover-existing-application-evidence
     timeout 75 "${compose[@]}" run --rm --no-deps -T relay-fixture-runner --reconcile-only > "$scratch/recovery.log"
     grep -Fqx 'RELAY_REFERENCE_LOCAL_RECONCILIATION_COMPLETE' "$scratch/recovery.log"
+    [[ -f "$scratch/relay-state/restore.pending" ]]
     wait_for_sqlite recovered
     [[ "$cloud_receipt" == "$(cat "$scratch/assertion")" ]]
     [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]

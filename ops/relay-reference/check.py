@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import json
-import shutil
 import sqlite3
 import sys
 from contextlib import closing
@@ -33,18 +32,10 @@ try:
             if rows != [(expected["eventId"], 4, 1, 1, 1, 1)]:
                 raise ValueError("The stopped relay backup lacks the pre-application transport checkpoint.")
         sys.exit(0)
-    if stage == "restore":
+    if stage == "prepare-restore":
         relay_dir = base / "relay-state"
-        prior = base / "completed-inbox"
-        prior.mkdir()
-        backup = base / "relay-backup/older-inbox.sqlite"
-        replacement = relay_dir / "restored-inbox.sqlite"
-        shutil.copyfile(backup, replacement)
-        for name in ("relay.sqlite", "relay.sqlite-wal", "relay.sqlite-shm"):
-            candidate = relay_dir / name
-            if candidate.exists():
-                candidate.rename(prior / name)
-        replacement.rename(relay_dir / "relay.sqlite")
+        relay_dir.rename(base / "completed-inbox")
+        relay_dir.mkdir(mode=0o700)
         sys.exit(0)
 
     with closing(database("target-state/receiver.sqlite")) as target:
