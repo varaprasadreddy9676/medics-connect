@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { mkdtemp, mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { get } from 'node:https';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -41,11 +42,12 @@ try {
   execFileSync('certutil', ['-N', '--empty-password', '-d', `sql:${trust}`], { stdio: 'ignore' });
   execFileSync('certutil', ['-A', '-n', 'Device Connect synthetic TLS CA', '-t', 'C,,', '-d', `sql:${trust}`,
     '-i', ca], { stdio: 'ignore' });
+  const operatorPfx = await readFile(path.join(operatorFolder, 'operator.pfx'));
+  const passphrase = (await readFile(path.join(operatorFolder, 'operator.password'), 'utf8')).trimEnd();
   context = await chromium.launchPersistentContext(path.join(home, 'profile'), {
     headless: true, viewport: { width: 1120, height: 760 },
     env: { ...process.env, HOME: home },
-    clientCertificates: [{ origin, pfxPath: path.join(operatorFolder, 'operator.pfx'),
-      passphrase: (await readFile(path.join(operatorFolder, 'operator.password'), 'utf8')).trimEnd() }],
+    clientCertificates: [{ origin, pfx: operatorPfx, passphrase }],
     args: ['--disable-background-networking', '--disable-component-update'],
   });
   await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
@@ -67,6 +69,17 @@ try {
       if (mode === 'probe' || await approved.count() > 0) break;
     }
     await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  if (mode === 'probe' && response?.status() !== 200) {
+    const directStatus = await new Promise(resolve => {
+      const request = get(workspaceUrl, { pfx: operatorPfx, passphrase, family: 4 }, reply => {
+        reply.resume();
+        resolve(reply.statusCode);
+      });
+      request.on('error', error => resolve(error.code ?? 'TLS_REQUEST_FAILED'));
+      request.setTimeout(4000, () => request.destroy());
+    });
+    console.error('Direct capture HTTPS probe without the browser proxy:', directStatus);
   }
   assert.equal(response?.status(), 200, 'The direct workspace did not become available.');
   await page.getByRole('heading', { name: 'Direct capture workspace', exact: true }).waitFor();

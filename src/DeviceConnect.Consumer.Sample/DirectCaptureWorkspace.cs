@@ -44,11 +44,16 @@ internal static class DirectCaptureWorkspace
                 var snapshot = journal.ReadWorkspace();
                 var item = snapshot is null ? null : Validate(snapshot);
                 if (snapshot is not null && item is null)
+                {
+                    app.Logger.LogWarning("DirectCaptureWorkspaceList: stored capture failed workspace validation.");
                     return Results.StatusCode(503);
+                }
                 return Results.Content(RenderList(options, item), "text/html; charset=utf-8");
             }
             catch (Exception error) when (error is IOException or InvalidDataException or JsonException or InvalidOperationException or SqliteException)
             {
+                app.Logger.LogWarning("DirectCaptureWorkspaceList: {ErrorType}, SQLite extended code {SqliteCode}.",
+                    error.GetType().Name, (error as SqliteException)?.SqliteExtendedErrorCode);
                 return Results.StatusCode(503);
             }
         });

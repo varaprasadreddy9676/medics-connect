@@ -52,7 +52,10 @@ browser() {
         "$browser_image" node /workspace/direct-capture-workspace.mjs "${args[@]}"
 }
 
-browser probe
+if ! browser probe; then
+    "${caller[@]}" logs --no-color --tail 80 consumer | awk '/DirectCaptureWorkspaceList:/ { print }' >&2
+    exit 1
+fi
 export DC_TEST_HIS_CAPTURE_BROWSER=1
 export DC_TEST_HIS_CAPTURE_PUBLICATION_FILE="$scratch/publication.json"
 ./scripts/test-capture-reference.sh

@@ -34,6 +34,18 @@ public sealed class DirectDeliveryTests : IDisposable
     private readonly MutableClock clock = new(DateTimeOffset.FromUnixTimeSeconds(1_798_773_930));
 
     [Fact]
+    public void EmptyDirectCaptureWorkspaceOpensWithNoApprovedResult()
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=Synthetic capture application signer", key, HashAlgorithmName.SHA256);
+        using var signer = request.CreateSelfSigned(clock.GetUtcNow().AddHours(-1), clock.GetUtcNow().AddHours(1));
+        var scope = new AudienceWebhookScopeV2(Scope.TenantId, Scope.FacilityId, Guid.NewGuid(), Scope.DestinationId);
+        var journal = new DirectCaptureJournal(Path.Combine(scratch, "direct-capture.sqlite"), scope, signer, clock);
+
+        Assert.Null(journal.ReadWorkspace());
+    }
+
+    [Fact]
     public void GoldenSignatureMatchesExactBytesAndRejectsBoundFieldChanges()
     {
         var headers = Sign(VectorBody);
