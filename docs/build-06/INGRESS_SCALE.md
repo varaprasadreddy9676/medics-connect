@@ -41,3 +41,12 @@ server-only duration or parser readiness. Report uploads, candidate
 processing, backlog drain, end-to-end destination throughput, seeded
 historical API reads and application recovery need their separate
 verification. The harness has no measured capacity claim until executed.
+
+## Executed subset
+
+GitHub Ubuntu 24.04 x64 at `080a0b5` used four independent mTLS gateways,
+eight devices and two tenants. The client obtained 300 durable receipts in
+the 30-second 10/s schedule and 200 in the 10-second 20/s burst. It recorded
+no schedule misses in either phase. Client round-trip p95 was 10 ms for
+both write intervals and 12 ms across eight indexed receipt samples.
+[Hosted scale job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53123122852/job/164502661208)

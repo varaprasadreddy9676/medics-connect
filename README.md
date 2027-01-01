@@ -43,3 +43,21 @@ checks the application receipt from the separate sample HIS receiver.
 Run it against a fresh disposable reference stack. For the batched local
 tests, install PostgreSQL 18 utilities and run `./scripts/test-build-01.sh`.
 The hosted phase workflow adds Linux Compose and native Windows service checks.
+
+## Verify a phase
+
+Run the targeted phase after finishing its changes. Each local batch accepts
+a step selection for a focused rerun. The hosted workflow keeps operating
+system and network proofs on their corresponding runners.
+
+| Scope | Verification |
+|---|---|
+| Acquisition, enrollment and artifact storage | [Build 02 evidence](docs/BUILD_02_EVIDENCE.md), [local batch](scripts/test-build-02.sh), and the `build-02-reference` and `build-02-artifacts` workflow selections |
+| Operations console, catalog and rollout | [Build 03 evidence](docs/BUILD_03_EVIDENCE.md), [local batch](scripts/test-build-03.sh), and the `build-03-web` and `windows-enrollment` workflow selections |
+| Canonical exports and private relay | [Build 04 evidence](docs/BUILD_04_EVIDENCE.md), [local batch](scripts/test-build-04.sh), and the [private receiver runbook](docs/build-04/RELAY_RECEIVING_WORKSPACE.md) |
+| Studio, fixture replay and signed profiles | [Build 05 evidence](docs/BUILD_05_EVIDENCE.md), [local batch](scripts/test-build-05.sh), and the [manual Studio runbook](docs/build-05/MANUAL_STUDIO.md) |
+| Deployment and capacity | [Private Linux deployment](docs/build-06/PRODUCTION_REFERENCE.md) and [synthetic ingress benchmark](docs/build-06/INGRESS_SCALE.md) |
+
+Use an authorized disposable environment for verification. Live patient
+data, site keys and production configuration belong outside the reference
+workspace and GitHub.
