@@ -36,9 +36,6 @@ internal sealed record LocalExecutionDecision(CaptureRunResult? Existing, Guid E
 
 public sealed class SyntheticCaptureJournal : IDisposable
 {
-    public const long DefaultMaximumStoredBytes = 104_857_600;
-    public const long DefaultMinimumFreeBytes = 67_108_864;
-
     private const int NonceSize = 12;
     private const int TagSize = 16;
     private const int RecordOverhead = 768;
@@ -52,7 +49,8 @@ public sealed class SyntheticCaptureJournal : IDisposable
     private bool disposed;
 
     public SyntheticCaptureJournal(string path, LaneIdentity lane, byte[] key,
-        long maxStoredBytes = DefaultMaximumStoredBytes, long minimumFreeBytes = DefaultMinimumFreeBytes)
+        long maxStoredBytes = CaptureSpoolLimits.DefaultMaximumStoredBytes,
+        long minimumFreeBytes = CaptureSpoolLimits.DefaultMinimumFreeBytes)
     {
         if (key is not { Length: 32 } || maxStoredBytes <= 0 || minimumFreeBytes < 0 || lane.Generation <= 0 ||
             lane.TenantId == Guid.Empty || lane.GatewayId == Guid.Empty || lane.AssignmentId == Guid.Empty ||

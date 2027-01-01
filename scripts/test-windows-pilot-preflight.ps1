@@ -12,7 +12,9 @@ param(
     [ValidateRange(1, 168)]
     [int]$OfflineHours,
     [ValidateRange(0, 300)]
-    [int]$HeadroomPercent = 35
+    [int]$HeadroomPercent = 35,
+    [long]$V2JournalLimitBytes,
+    [long]$V2FreeSpaceReserveBytes
 )
 
 if (-not $IsWindows) { throw 'Run the preflight on an elevated disposable Windows x64 host.' }
@@ -28,6 +30,15 @@ if (-not $DisposableWindowsHost -or (Get-Service -Name $ServiceName -ErrorAction
 
 $rate = [decimal]::Parse($CaptureRate, [Globalization.CultureInfo]::InvariantCulture)
 if ($rate -lt 0.001 -or $rate -gt 1000) { throw 'Use a capture rate from 0.001 through 1000 records per second.' }
+
+$configuredSpoolArgs = @()
+if ($PSBoundParameters.ContainsKey('V2JournalLimitBytes') -or $PSBoundParameters.ContainsKey('V2FreeSpaceReserveBytes')) {
+    if ($V2JournalLimitBytes -le 0 -or $V2FreeSpaceReserveBytes -le 0) {
+        throw 'Supply both V2 journal limits from the approved assignment.'
+    }
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $configuredSpoolArgs = @($V2JournalLimitBytes.ToString($invariant), $V2FreeSpaceReserveBytes.ToString($invariant))
+}
 
 function Invoke-PilotDotNet {
     param([string[]]$Arguments)
@@ -74,14 +85,14 @@ try {
     Invoke-PilotStage -Name 'captureV2Spool' -Action {
         $probe = 'ops/scale/Edge.Spool.Probe'
         Invoke-PilotDotNet -Arguments @('build', $probe, '-c', 'Release', '-p:RestoreLockedMode=true')
-        & dotnet "$probe/bin/Release/net10.0/Edge.Spool.Probe.dll" --capture-v2 500 4 $CaptureRate $OfflineHours $HeadroomPercent 0 > $spoolEvidence
+        & dotnet "$probe/bin/Release/net10.0/Edge.Spool.Probe.dll" --capture-v2 500 4 $CaptureRate $OfflineHours $HeadroomPercent 0 @configuredSpoolArgs > $spoolEvidence
         $probeExit = $LASTEXITCODE
         $report = Get-Content -LiteralPath $spoolEvidence -Raw | ConvertFrom-Json -AsHashtable
         if ($report.measurement -cne 'SYNTHETIC_V2_ON_DEMAND_EDGE_SQLITE') { throw 'The V2 spool probe did not return its expected report.' }
-        if ($probeExit -eq 1 -and $report.projection.fitsDefaultLogicalJournal -eq $false) {
-            throw 'The requested capture rate and outage window exceed the projected default V2 journal limit. See capture-v2-spool.json.'
+        if ($probeExit -eq 1 -and $report.projection.fitsConfiguredLogicalJournal -eq $false) {
+            throw 'The requested capture rate and outage window exceed the projected V2 journal limit. See capture-v2-spool.json.'
         }
-        if ($probeExit -ne 0 -or $report.projection.fitsDefaultLogicalJournal -ne $true) {
+        if ($probeExit -ne 0 -or $report.projection.fitsConfiguredLogicalJournal -ne $true) {
             throw 'The V2 spool probe did not confirm the requested outage window.'
         }
     }

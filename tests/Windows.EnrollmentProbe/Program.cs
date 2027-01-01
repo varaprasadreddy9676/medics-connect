@@ -159,6 +159,27 @@ try
     }
 
     var approved = ReadAssignment(signedAssignment);
+    var approvedSpool = new CaptureSpoolLimits(536_870_912, 134_217_728);
+    Require(approved.EffectiveCaptureSpool == CaptureSpoolLimits.Default &&
+        ReadAssignment(signedAssignment with { CaptureSpool = approvedSpool }).EffectiveCaptureSpool == approvedSpool,
+        "signed assignment binds the exact site V2 journal limits and keeps old defaults");
+    foreach (var invalid in new[]
+    {
+        signedAssignment with { CaptureSpool = approvedSpool with { MinimumFreeBytes = 0 } },
+        signedAssignment with { CaptureSpool = approvedSpool with { MaximumStoredBytes = long.MaxValue } },
+        signedAssignment with { CaptureSpool = approvedSpool, FacilityId = null },
+        signedAssignment with { CaptureSpool = approvedSpool, TcpPort = null, ReadyFile = new(Guid.NewGuid(), null) }
+    })
+    {
+        try
+        {
+            _ = ReadAssignment(invalid);
+            throw new InvalidOperationException("An invalid signed V2 journal limit was accepted.");
+        }
+        catch (InvalidDataException)
+        {
+        }
+    }
     var privateOrigin = new Uri("https://ingress.pilot.example.invalid/");
     var privateBinding = ReadAssignment(signedAssignment with { CloudOrigin = privateOrigin,
         CloudTlsServerSha256 = WireJson.Sha256(assignmentSigner.RawData) });
@@ -211,6 +232,7 @@ try
     Require(WindowsEnrollmentCutover.Matches(approved, replacement, approvedRotation) &&
         !WindowsEnrollmentCutover.Matches(approved, replacement with { Generation = approved.Generation }, approvedRotation) &&
         !WindowsEnrollmentCutover.Matches(approved, replacement with { DeviceId = Guid.NewGuid() }, approvedRotation) &&
+        !WindowsEnrollmentCutover.Matches(approved, replacement with { CaptureSpool = approvedSpool }, approvedRotation) &&
         !WindowsEnrollmentCutover.Matches(approved, replacement with { FacilityId = Guid.NewGuid() }, approvedRotation),
         "the cutover changes the approved credential and advances the same assignment generation");
     Require(WindowsEnrollmentService.SelectCredential(renewalTrust, approved, afterRenewal, now) == reply &&

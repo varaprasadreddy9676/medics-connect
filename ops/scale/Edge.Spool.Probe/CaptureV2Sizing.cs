@@ -11,11 +11,22 @@ using DeviceConnect.Simulator;
 
 internal static class CaptureV2Sizing
 {
-    private const long JournalLimit = SyntheticCaptureJournal.DefaultMaximumStoredBytes;
-    private const long FreeSpaceReserve = SyntheticCaptureJournal.DefaultMinimumFreeBytes;
     private const int SimulatorLimit = 4_096;
 
-    internal static async Task<int> RunAsync(Options options)
+    internal static CaptureSpoolLimits? ParseLimits(string[] args)
+    {
+        if (args.Length == 0)
+            return CaptureSpoolLimits.Default;
+        if (args is not [var cap, var reserve] ||
+            !long.TryParse(cap, NumberStyles.None, CultureInfo.InvariantCulture, out var max) ||
+            !long.TryParse(reserve, NumberStyles.None, CultureInfo.InvariantCulture, out var minimum))
+            return null;
+
+        var limits = new CaptureSpoolLimits(max, minimum);
+        return limits.IsValid() ? limits : null;
+    }
+
+    internal static async Task<int> RunAsync(Options options, CaptureSpoolLimits limits)
     {
         var total = options.BatchSize * options.Batches;
         if (total > SimulatorLimit)
@@ -55,10 +66,10 @@ internal static class CaptureV2Sizing
             long observedFiles = 0;
             SignedCaptureV2? firstCommand = null;
             PendingCaptureEvidence? firstEvidence = null;
-            using (var journal = new SyntheticCaptureJournal(path, lane, key))
+            using (var journal = new SyntheticCaptureJournal(path, lane, key, limits.MaximumStoredBytes, limits.MinimumFreeBytes))
             {
-                if (journal.GetStatus().AvailableSpoolBytes != JournalLimit)
-                    throw new InvalidDataException("The test disk cannot measure the default V2 journal limit.");
+                if (journal.GetStatus().AvailableSpoolBytes != limits.MaximumStoredBytes)
+                    throw new InvalidDataException("The test disk cannot measure the selected V2 journal limit.");
 
                 for (var index = 1; index <= total; index++)
                 {
@@ -80,9 +91,9 @@ internal static class CaptureV2Sizing
                     pendingBytes += pending.Evidence.ByteLength;
                     var status = journal.GetStatus();
                     ValidatePending(status, index, pendingBytes);
-                    if (volume.AvailableFreeSpace < JournalLimit + FreeSpaceReserve)
+                    if (volume.AvailableFreeSpace < limits.MaximumStoredBytes + limits.MinimumFreeBytes)
                         throw new InvalidDataException("Free disk space fell below the reserve required to measure the logical limit.");
-                    var used = JournalLimit - status.AvailableSpoolBytes;
+                    var used = limits.MaximumStoredBytes - status.AvailableSpoolBytes;
                     if (used <= priorStorage)
                         throw new InvalidDataException("The V2 charged storage did not increase after a new command and capture.");
                     maxCharge = Math.Max(maxCharge, used - priorStorage);
@@ -93,7 +104,7 @@ internal static class CaptureV2Sizing
                 }
             }
 
-            using (var reopened = new SyntheticCaptureJournal(path, lane, key, maxStoredBytes: priorStorage))
+            using (var reopened = new SyntheticCaptureJournal(path, lane, key, maxStoredBytes: priorStorage, minimumFreeBytes: limits.MinimumFreeBytes))
             {
                 ValidatePending(reopened.GetStatus(), total, pendingBytes);
                 if (reopened.ReadPending() != firstEvidence || firstCommand is null)
@@ -112,7 +123,7 @@ internal static class CaptureV2Sizing
             var projectedRecords = checked((long)decimal.Ceiling(options.RecordsPerSecond * options.Hours * 3600));
             var projectedCharge = checked((long)decimal.Ceiling(projectedRecords * (decimal)maxCharge *
                 (1 + options.HeadroomPercent / 100m)));
-            var fits = projectedCharge <= JournalLimit;
+            var fits = projectedCharge <= limits.MaximumStoredBytes;
             Console.WriteLine(JsonSerializer.Serialize(new
             {
                 schemaVersion = "1.0",
@@ -123,8 +134,11 @@ internal static class CaptureV2Sizing
                 checks = new { acknowledgedAllFrames = true, reopenedExactEvidence = true,
                     blockedNewExecutionAtCap = true, replayDidNotReexecute = true },
                 projection = new { projectedRecords, maxObservedChargedBytesPerCapture = maxCharge,
-                    projectedChargedJournalBytes = projectedCharge, defaultJournalLimitBytes = JournalLimit,
-                    minimumFreeSpaceReserveBytes = FreeSpaceReserve, fitsDefaultLogicalJournal = fits },
+                    projectedChargedJournalBytes = projectedCharge,
+                    defaultJournalLimitBytes = CaptureSpoolLimits.DefaultMaximumStoredBytes,
+                    fitsDefaultLogicalJournal = projectedCharge <= CaptureSpoolLimits.DefaultMaximumStoredBytes,
+                    configuredJournalLimitBytes = limits.MaximumStoredBytes,
+                    minimumFreeSpaceReserveBytes = limits.MinimumFreeBytes, fitsConfiguredLogicalJournal = fits },
             }, new JsonSerializerOptions(WireJson.Options) { WriteIndented = true }));
             return fits ? 0 : 1;
 

@@ -32,6 +32,7 @@ internal static class WindowsEnrollmentCutover
         replacement.Generation > current.Generation && replacement.ProfileLockSha256 == current.ProfileLockSha256 &&
         replacement.CloudOrigin == current.CloudOrigin && replacement.CloudTlsServerSha256 == current.CloudTlsServerSha256 &&
         replacement.TcpPort == current.TcpPort && replacement.Serial == current.Serial && replacement.ReadyFile == current.ReadyFile &&
+        replacement.CaptureSpool == current.CaptureSpool &&
         current.GatewayCertificateSha256 == rotation.PriorSha256 &&
         replacement.GatewayCertificateSha256 == rotation.CurrentSha256;
 

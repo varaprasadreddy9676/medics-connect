@@ -23,7 +23,7 @@ internal static class WindowsCaptureWorkflow
             FormattableString.Invariant($"capture-v2-{assignment.AssignmentId:N}-{assignment.Generation}.sqlite"));
 
     internal static bool IsConfigured(Assignment assignment) =>
-        File.Exists(Path.Combine(InstallerStorage.ConfigDirectory, AuthorityFile)) ||
+        assignment.CaptureSpool is not null || File.Exists(Path.Combine(InstallerStorage.ConfigDirectory, AuthorityFile)) ||
         File.Exists(JournalPath(assignment)) || File.Exists(JournalPath(assignment) + ".dpapi");
 
     internal static SyntheticCaptureJournal OpenJournal(Assignment assignment)
@@ -35,7 +35,8 @@ internal static class WindowsCaptureWorkflow
         var key = JournalKey.LoadOrCreate(path + ".dpapi", path);
         try
         {
-            return new SyntheticCaptureJournal(path, assignment.Lane, key);
+            var limits = assignment.EffectiveCaptureSpool;
+            return new SyntheticCaptureJournal(path, assignment.Lane, key, limits.MaximumStoredBytes, limits.MinimumFreeBytes);
         }
         finally
         {

@@ -13,14 +13,23 @@ if (args is ["--self-check"])
     Console.WriteLine("PASS spool sizing input bounds, measurement integrity and projection.");
     return 0;
 }
-if (Options.Parse(args) is not { } options)
+var v2 = args.Length > 0 && args[0] == "--capture-v2";
+var sizingArgs = v2 && args.Length == 9 ? args[..7] : args;
+if (Options.Parse(sizingArgs) is not { } options)
 {
-    Console.Error.WriteLine("Usage: --synthetic|--capture-v2 <records-per-batch> <batches> <records-per-second> <hours> <headroom-percent> <artifact-reserve-bytes>");
+    Console.Error.WriteLine("Usage: --synthetic|--capture-v2 <records-per-batch> <batches> <records-per-second> <hours> <headroom-percent> <artifact-reserve-bytes> [<v2-journal-limit-bytes> <v2-free-space-reserve-bytes>]");
     return 2;
 }
 
-if (args[0] == "--capture-v2")
-    return await CaptureV2Sizing.RunAsync(options);
+if (v2)
+{
+    if (CaptureV2Sizing.ParseLimits(args.Length == 9 ? args[7..] : []) is not { } limits)
+    {
+        Console.Error.WriteLine("V2 journal capacity and reserve must meet the signed assignment bounds.");
+        return 2;
+    }
+    return await CaptureV2Sizing.RunAsync(options, limits);
+}
 
 var scratch = Directory.CreateTempSubdirectory("dc-edge-spool-probe-");
 var key = RandomNumberGenerator.GetBytes(32);

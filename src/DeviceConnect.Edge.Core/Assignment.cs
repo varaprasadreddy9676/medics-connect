@@ -14,11 +14,15 @@ public sealed record Assignment(
     Uri CloudOrigin, string GatewayCertificateSha256, int? TcpPort = null, SerialSettings? Serial = null,
     ReadyFileSettings? ReadyFile = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FacilityId = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CloudTlsServerSha256 = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CloudTlsServerSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaptureSpoolLimits? CaptureSpool = null)
 {
     [JsonIgnore]
     public bool HasPinnedSiteCloud => !CloudOrigin.IsLoopback && CloudOrigin.HostNameType == UriHostNameType.Dns &&
         FacilityId is { } facility && facility != Guid.Empty && WireJson.IsDigest(CloudTlsServerSha256);
+
+    [JsonIgnore]
+    public CaptureSpoolLimits EffectiveCaptureSpool => CaptureSpool ?? CaptureSpoolLimits.Default;
 
     public LaneIdentity Lane => new(TenantId, GatewayId, AssignmentId, Generation, DeviceId, ProfileLockSha256);
 
@@ -79,7 +83,8 @@ public sealed record Assignment(
             (FacilityId is not null && !CloudOrigin.IsLoopback && !HasPinnedSiteCloud) ||
             (TcpPort is { } port && port is < 1 or > 65_535) ||
             (Serial is { } serial && !serial.IsValid()) ||
-            (ReadyFile is { } file && !file.IsValid()))
+            (ReadyFile is { } file && !file.IsValid()) ||
+            (CaptureSpool is { } spool && (!spool.IsValid() || FacilityId is null || ReadyFile is not null)))
             throw new InvalidDataException("Assignment fields exceed the signed reference service policy.");
     }
 
@@ -105,4 +110,16 @@ public sealed record SerialSettings(string PortName, int BaudRate, int DataBits,
 public sealed record ReadyFileSettings(Guid InboxId, Guid? ArtifactId)
 {
     public bool IsValid() => InboxId != Guid.Empty && ArtifactId != Guid.Empty;
+}
+
+public sealed record CaptureSpoolLimits(long MaximumStoredBytes, long MinimumFreeBytes)
+{
+    public const long DefaultMaximumStoredBytes = 104_857_600;
+    public const long DefaultMinimumFreeBytes = 67_108_864;
+    private const long MaximumSupportedBytes = 1L << 40;
+
+    public static CaptureSpoolLimits Default { get; } = new(DefaultMaximumStoredBytes, DefaultMinimumFreeBytes);
+
+    public bool IsValid() => MaximumStoredBytes is >= DefaultMaximumStoredBytes and <= MaximumSupportedBytes &&
+        MinimumFreeBytes is >= DefaultMinimumFreeBytes and <= MaximumSupportedBytes;
 }
