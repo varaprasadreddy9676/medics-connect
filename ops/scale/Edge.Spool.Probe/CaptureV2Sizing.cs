@@ -1,0 +1,202 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using DeviceConnect.Contracts;
+using DeviceConnect.Edge.Capture;
+using DeviceConnect.Edge.Core;
+using DeviceConnect.Simulator;
+
+internal static class CaptureV2Sizing
+{
+    private const long JournalLimit = SyntheticCaptureJournal.DefaultMaximumStoredBytes;
+    private const long FreeSpaceReserve = SyntheticCaptureJournal.DefaultMinimumFreeBytes;
+    private const int SimulatorLimit = 4_096;
+
+    internal static async Task<int> RunAsync(Options options)
+    {
+        var total = options.BatchSize * options.Batches;
+        if (total > SimulatorLimit)
+        {
+            Console.Error.WriteLine($"V2 spool sizing accepts at most {SimulatorLimit} synthetic commands per run.");
+            return 2;
+        }
+
+        if (options.ArtifactAllowanceBytes != 0)
+        {
+            Console.Error.WriteLine("The V2 capture journal probe requires zero artifact reserve. Size artifact storage separately.");
+            return 2;
+        }
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(8));
+        var cancellation = deadline.Token;
+        var scratch = Directory.CreateTempSubdirectory("dc-v2-spool-probe-");
+        var key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            var path = Path.Combine(scratch.FullName, "capture-v2.sqlite");
+            var volume = new DriveInfo(Path.GetPathRoot(path)!);
+            var lane = new LaneIdentity(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1, Guid.NewGuid(),
+                WireJson.Sha256("synthetic-capture-v2-sizing-profile"u8));
+            var sessionId = Guid.NewGuid();
+            var facilityId = Guid.NewGuid();
+            var clock = new FixtureClock(DateTimeOffset.UtcNow);
+            var simulator = new SyntheticCaptureDevice(lane.DeviceId, clock);
+            await using var link = await Loopback.ConnectAsync(simulator, cancellation);
+            var session = new SyntheticCaptureSession(link.Stream, lane.DeviceId, sessionId, clock);
+            await session.VerifyPeerAsync(() => true, cancellation);
+
+            var samples = new List<Sample>(options.Batches);
+            long pendingBytes = 0;
+            long priorStorage = 0;
+            long maxCharge = 0;
+            long observedFiles = 0;
+            SignedCaptureV2? firstCommand = null;
+            PendingCaptureEvidence? firstEvidence = null;
+            using (var journal = new SyntheticCaptureJournal(path, lane, key))
+            {
+                if (journal.GetStatus().AvailableSpoolBytes != JournalLimit)
+                    throw new InvalidDataException("The test disk cannot measure the default V2 journal limit.");
+
+                for (var index = 1; index <= total; index++)
+                {
+                    var command = NewCommand();
+                    Guid ack = default;
+                    var capture = await session.AcquireAsync(command, journal, () => true, () => true,
+                        rawId => (ack = rawId) != Guid.Empty, (_, _) => Task.FromResult<int?>(1), cancellation);
+                    if (capture is not { State: CaptureExecutionDisposition.Durable, Code: "CAPTURE_FRAME_DURABLE", Pending: { } pending } ||
+                        pending.CommandId != command.CommandId || pending.Evidence.RawId != ack.ToString("D") ||
+                        pending.Evidence.Sequence != index.ToString(CultureInfo.InvariantCulture))
+                        throw new InvalidDataException("The V2 journal did not durably acknowledge the expected synthetic capture.");
+
+                    if (index == 1)
+                    {
+                        firstCommand = command;
+                        firstEvidence = pending;
+                    }
+
+                    pendingBytes += pending.Evidence.ByteLength;
+                    var status = journal.GetStatus();
+                    ValidatePending(status, index, pendingBytes);
+                    if (volume.AvailableFreeSpace < JournalLimit + FreeSpaceReserve)
+                        throw new InvalidDataException("Free disk space fell below the reserve required to measure the logical limit.");
+                    var used = JournalLimit - status.AvailableSpoolBytes;
+                    if (used <= priorStorage)
+                        throw new InvalidDataException("The V2 charged storage did not increase after a new command and capture.");
+                    maxCharge = Math.Max(maxCharge, used - priorStorage);
+                    priorStorage = used;
+                    observedFiles = Math.Max(observedFiles, Length(path) + Length(path + "-wal") + Length(path + "-shm"));
+                    if (index % options.BatchSize == 0)
+                        samples.Add(new Sample(index, pendingBytes, used, observedFiles));
+                }
+            }
+
+            using (var reopened = new SyntheticCaptureJournal(path, lane, key, maxStoredBytes: priorStorage))
+            {
+                ValidatePending(reopened.GetStatus(), total, pendingBytes);
+                if (reopened.ReadPending() != firstEvidence || firstCommand is null)
+                    throw new InvalidDataException("The original V2 capture identity or evidence changed after reopen.");
+                var duplicate = await session.AcquireAsync(firstCommand, reopened, () => true, () => true, _ => true,
+                    (_, _) => throw new InvalidDataException("Replaying durable evidence contacted the execution authority."), cancellation);
+                var refused = await session.AcquireAsync(NewCommand(), reopened, () => true, () => true, _ => true,
+                    (_, _) => throw new InvalidDataException("A full journal started another execution."), cancellation);
+                if (duplicate is not { State: CaptureExecutionDisposition.AlreadyDurable } || duplicate.Pending != firstEvidence ||
+                    refused is not { State: CaptureExecutionDisposition.Held, Code: "CAPTURE_JOURNAL_STORAGE_UNAVAILABLE" } ||
+                    simulator.Executions != total)
+                    throw new InvalidDataException("The V2 journal failed the exact replay or full journal check.");
+                ValidatePending(reopened.GetStatus(), total, pendingBytes);
+            }
+
+            var projectedRecords = checked((long)decimal.Ceiling(options.RecordsPerSecond * options.Hours * 3600));
+            var projectedCharge = checked((long)decimal.Ceiling(projectedRecords * (decimal)maxCharge *
+                (1 + options.HeadroomPercent / 100m)));
+            var fits = projectedCharge <= JournalLimit;
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                schemaVersion = "1.0",
+                measurement = "SYNTHETIC_V2_ON_DEMAND_EDGE_SQLITE",
+                assumptions = options,
+                system = new { os = RuntimeInformation.OSDescription, architecture = RuntimeInformation.OSArchitecture.ToString() },
+                samples,
+                checks = new { acknowledgedAllFrames = true, reopenedExactEvidence = true,
+                    blockedNewExecutionAtCap = true, replayDidNotReexecute = true },
+                projection = new { projectedRecords, maxObservedChargedBytesPerCapture = maxCharge,
+                    projectedChargedJournalBytes = projectedCharge, defaultJournalLimitBytes = JournalLimit,
+                    minimumFreeSpaceReserveBytes = FreeSpaceReserve, fitsDefaultLogicalJournal = fits },
+            }, new JsonSerializerOptions(WireJson.Options) { WriteIndented = true }));
+            return fits ? 0 : 1;
+
+            SignedCaptureV2 NewCommand()
+            {
+                var now = clock.GetUtcNow();
+                return new SignedCaptureV2("2.0", Guid.NewGuid(), lane.TenantId, facilityId, lane.GatewayId, lane.DeviceId,
+                    lane.AssignmentId, lane.GenerationText, sessionId, Guid.NewGuid(), Guid.NewGuid(), 1,
+                    WireJson.Utc(now.AddSeconds(-1)), WireJson.Utc(now.AddMinutes(1)), lane.ProfileLockSha256,
+                    WireJson.Sha256("synthetic-capture-v2-sizing-context"u8), CaptureV2.ReferenceAcquire);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    private static long Length(string path)
+    {
+        var file = new FileInfo(path);
+        return file.Exists ? file.Length : 0;
+    }
+
+    private static void ValidatePending(JournalStatus status, int count, long bytes)
+    {
+        if (status.PendingCount != count || status.PendingBytes != bytes || status.LastReceiptAtUtc is not null)
+            throw new InvalidDataException("The V2 journal changed pending evidence without a receipt.");
+    }
+
+    private sealed class FixtureClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private sealed record Sample(int PendingCaptures, long PendingPayloadBytes, long ChargedJournalBytes,
+        long ObservedLogicalFileHighWaterBytes);
+
+    private sealed class Loopback(TcpClient client, Task simulator) : IAsyncDisposable
+    {
+        internal NetworkStream Stream => client.GetStream();
+
+        internal static async Task<Loopback> ConnectAsync(SyntheticCaptureDevice device, CancellationToken cancellation)
+        {
+            using var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start(1);
+            var client = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
+            try
+            {
+                await client.ConnectAsync((IPEndPoint)listener.LocalEndpoint, cancellation);
+                var peer = await listener.AcceptTcpClientAsync(cancellation);
+                peer.NoDelay = true;
+                return new Loopback(client, ServeAsync(peer, device, cancellation));
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
+        }
+
+        private static async Task ServeAsync(TcpClient peer, SyntheticCaptureDevice device, CancellationToken cancellation)
+        {
+            using (peer)
+                await device.RunSessionAsync(peer.GetStream(), null, cancellation);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            client.Dispose();
+            await simulator;
+        }
+    }
+}

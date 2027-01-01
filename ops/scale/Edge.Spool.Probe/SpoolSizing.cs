@@ -5,7 +5,7 @@ internal sealed record Options(int BatchSize, int Batches, decimal RecordsPerSec
 {
     internal static Options? Parse(string[] args)
     {
-        if (args.Length != 7 || args[0] != "--synthetic" ||
+        if (args.Length != 7 || args[0] is not ("--synthetic" or "--capture-v2") ||
             !TryInt32(args[1], 100, 5000, out var batch) ||
             !TryInt32(args[2], 3, 10, out var batches) ||
             !TryInt32(args[4], 1, 168, out var hours) ||

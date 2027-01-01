@@ -494,10 +494,16 @@ jobs:
           dotnet ops/scale/Edge.Spool.Probe/bin/Release/net10.0/Edge.Spool.Probe.dll --synthetic 500 4 1 72 35 0 `
             > (Join-Path $env:RUNNER_TEMP 'device-connect-edge-spool.json')
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet ops/scale/Edge.Spool.Probe/bin/Release/net10.0/Edge.Spool.Probe.dll --capture-v2 500 4 0.05 72 35 0 `
+            > (Join-Path $env:RUNNER_TEMP 'device-connect-edge-spool-v2.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
         with:
           name: device-connect-windows-edge-spool
-          path: ${{ runner.temp }}/device-connect-edge-spool.json
+          path: |
+            ${{ runner.temp }}/device-connect-edge-spool.json
+            ${{ runner.temp }}/device-connect-edge-spool-v2.json
           if-no-files-found: error
           retention-days: 14
   windows-desktop-first-run:

@@ -53,6 +53,12 @@
       "deviceconnect.contracts": {
         "type": "Project"
       },
+      "deviceconnect.edge.capture": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Edge.Core": "[1.0.0, )"
+        }
+      },
       "deviceconnect.edge.core": {
         "type": "Project",
         "dependencies": {
@@ -60,6 +66,14 @@
           "Microsoft.Data.Sqlite.Core": "[10.0.16, )",
           "SQLitePCLRaw.bundle_e_sqlite3": "[3.0.5, )",
           "System.Security.Cryptography.Pkcs": "[10.0.16, )"
+        }
+      },
+      "deviceconnect.simulator": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )",
+          "Microsoft.Data.Sqlite.Core": "[10.0.16, )",
+          "SQLitePCLRaw.bundle_e_sqlite3": "[3.0.5, )"
         }
       }
     }

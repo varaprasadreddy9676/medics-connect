@@ -86,6 +86,10 @@ For a pilot that uses a USB serial adapter on Windows, the
 records Windows enumeration, driver version and COM port before and after
 reattachment. Add this report to the actual instrument and HIS qualification.
 
+On the intended Windows gateway, run the
+[V2 spool sizing probe](docs/build-06/EDGE_SPOOL_SIZING.md#measure-the-v2-pilot-journal)
+with the site's observed capture rate and approved backlog window.
+
 On the disposable Linux reference stack, the
 [direct receiver runbook](docs/build-04/DIRECT_RECEIVING_WORKSPACE.md) describes
 `./scripts/test-capture-direct-reference.sh`. It uses real browser Save and

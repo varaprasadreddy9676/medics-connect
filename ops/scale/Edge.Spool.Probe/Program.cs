@@ -15,9 +15,12 @@ if (args is ["--self-check"])
 }
 if (Options.Parse(args) is not { } options)
 {
-    Console.Error.WriteLine("Usage: --synthetic <records-per-batch> <batches> <records-per-second> <hours> <headroom-percent> <artifact-reserve-bytes>");
+    Console.Error.WriteLine("Usage: --synthetic|--capture-v2 <records-per-batch> <batches> <records-per-second> <hours> <headroom-percent> <artifact-reserve-bytes>");
     return 2;
 }
+
+if (args[0] == "--capture-v2")
+    return await CaptureV2Sizing.RunAsync(options);
 
 var scratch = Directory.CreateTempSubdirectory("dc-edge-spool-probe-");
 var key = RandomNumberGenerator.GetBytes(32);

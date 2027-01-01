@@ -54,3 +54,29 @@ growth was 1,220.608 bytes per record. Peak WAL and shared memory were
 4,152,992 and 32,768 bytes. The same 72-hour, one-record-per-second example
 projects 432,821,224 bytes including 35% headroom and zero artifact reserve.
 [Native measurement and JSON artifact](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53125785790)
+
+## Measure the V2 pilot journal
+
+Run on the intended Windows gateway using the approved capture rate and
+outage window. This uses the encrypted V2 journal used by the Windows service.
+A loopback-only simulator returns on-demand frames and a local callback stands
+in for cloud execution confirmation. Each capture stays pending. The probe
+verifies the original evidence after reopen and checks that a full journal
+refuses a new command while exact replay remains available.
+
+```powershell
+dotnet restore --locked-mode ops/scale/Edge.Spool.Probe
+dotnet run -c Release --no-restore --project ops/scale/Edge.Spool.Probe -- `
+  --capture-v2 500 4 0.05 72 35 0 > ./device-connect-edge-spool-v2.json
+```
+
+Use no more than 4,096 synthetic captures across all batches. The command
+requires artifact reserve zero. Size artifacts separately if the site uses
+them. The report uses the largest observed charged storage increment for an
+on-demand command and its frame, including headroom, and returns exit code 1
+after writing the report if the requested horizon exceeds the default logical
+journal limit. It also reports the observed combined lengths of the SQLite
+files and the journal's minimum free-space reserve. File samples are taken
+between captures. The projection covers one lane using synthetic frames and
+does not measure sustained operation on the actual gateway, other retained
+incident records, physical allocation or the site's approved offline policy.

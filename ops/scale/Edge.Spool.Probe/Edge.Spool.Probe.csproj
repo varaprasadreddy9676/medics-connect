@@ -4,6 +4,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../../src/DeviceConnect.Edge.Core/DeviceConnect.Edge.Core.csproj" />
+    <ProjectReference Include="../../../src/DeviceConnect.Edge.Capture/DeviceConnect.Edge.Capture.csproj" />
+    <ProjectReference Include="../../../src/DeviceConnect.Simulator/DeviceConnect.Simulator.csproj" />
   </ItemGroup>
 </Project>
