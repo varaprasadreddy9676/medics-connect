@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, remaining]
+        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, build-04-relay, remaining]
 permissions:
   contents: read
 jobs:
@@ -224,3 +224,14 @@ jobs:
             sudo apt-get install -y -qq postgresql
           fi
           ./scripts/test-artifact-reference.sh
+  relay-reference:
+    name: Build 04 private relay and receiving application
+    if: inputs.selection == 'build-04-relay'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the actual isolated private target and durable application receipt
+        run: ./scripts/test-relay-reference.sh
