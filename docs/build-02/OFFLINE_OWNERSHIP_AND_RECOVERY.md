@@ -107,8 +107,14 @@ sharing during Setup and leaves it in place for the site's approval to resume.
 ```powershell
 ./scripts/install-windows-pilot-upgrade.ps1 -AuthorizedMaintenance `
   -Setup $SignedSetup -Version $CandidateVersion -ExpectedSourceRevision $PilotRevision `
-  -ExpectedSignerThumbprint $SignerThumbprint -ExpectedAssignmentSha256 $ExpectedAssignmentSha256
+  -ExpectedSignerThumbprint $SignerThumbprint -ExpectedAssignmentSha256 $ExpectedAssignmentSha256 `
+  -EvidenceFile ./pilot-upgrade-evidence.json
 ```
+
+Keep the optional evidence file in an approved site directory. It records the
+verified installer inventory, assignment digest, observed stages and outcome.
+After the file is opened, a failed check records the stage reached. The report
+excludes journal contents, file paths and the checkpoint digest.
 
 Add `-VerifyJournalContinuity` when both the installed and candidate service
 versions support `--maintenance-journal-checkpoint`. The script requires the
