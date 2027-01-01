@@ -13,6 +13,15 @@ RUN dotnet restore src/DeviceConnect.Plugin.SampleParser/DeviceConnect.Plugin.Sa
 FROM scratch AS parser-export
 COPY --from=parser-build /out/ /
 
+FROM build-base AS capture-parser-build
+ARG CAPTURE_PARSER_PACKAGE_VERSION=2.0.0
+RUN dotnet restore src/DeviceConnect.Plugin.CaptureParser/DeviceConnect.Plugin.CaptureParser.csproj --locked-mode && \
+    dotnet publish src/DeviceConnect.Plugin.CaptureParser/DeviceConnect.Plugin.CaptureParser.csproj \
+      --no-restore -c Release -p:CaptureParserPackageVersion="${CAPTURE_PARSER_PACKAGE_VERSION}" -o /capture-out
+
+FROM scratch AS capture-parser-export
+COPY --from=capture-parser-build /capture-out/ /
+
 FROM build-base AS app-build
 ARG APP
 RUN test -n "${APP}" && dotnet restore "src/${APP}/${APP}.csproj" --locked-mode && \

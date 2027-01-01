@@ -18,8 +18,8 @@ def digest(path):
         return hashlib.file_digest(contents, "sha256").hexdigest()
 
 
-def evidence(publish, test_results, output, rid):
-    source = json.loads((publish / "DeviceConnect.Plugin.SampleParser.deps.json").read_text())
+def evidence(publish, test_results, output, rid, parser="DeviceConnect.Plugin.SampleParser", version="1.0.0"):
+    source = json.loads((publish / (parser + ".deps.json")).read_text())
     scan = json.loads((output / "scan.json").read_text())
     if any(dependency.get("vulnerabilities") for project in scan.get("projects", [])
            for framework in project.get("frameworks", [])
@@ -33,7 +33,7 @@ def evidence(publish, test_results, output, rid):
             components.append(dict(type="library", name=name, version=version, purl=f"pkg:nuget/{name}@{version}"))
     write_json(output / "sbom.json", dict(bomFormat="CycloneDX", specVersion="1.6", version=1,
                serialNumber="urn:uuid:" + str(uuid.uuid4()), metadata=dict(component=dict(
-                   type="application", name="DeviceConnect.Plugin.SampleParser", version="1.0.0")),
+                   type="application", name=parser, version=version)),
                components=components))
     root = ET.parse(test_results).getroot()
     counters = root.find(".//{*}Counters")
@@ -96,6 +96,8 @@ if __name__ == "__main__":
     command, *args = sys.argv[1:]
     if command == "evidence":
         evidence(*map(Path, args[:3]), args[3])
+    elif command == "capture-evidence":
+        evidence(*map(Path, args[:3]), args[3], parser="DeviceConnect.Plugin.CaptureParser", version="2.0.0")
     elif command == "stage":
         stage(Path(args[0]), args[1])
     else:

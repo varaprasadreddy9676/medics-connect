@@ -96,7 +96,7 @@ internal static class IngressRoutes
         return Results.Json(details, WireJson.Options, "application/problem+json", status);
     }
 
-    private static IResult? CheckBody(HttpContext http)
+    internal static IResult? CheckBody(HttpContext http)
     {
         if (http.Request.ContentLength > WireJson.MaxEnvelopeBytes)
             return Problem(http, 413, "PAYLOAD_TOO_LARGE");

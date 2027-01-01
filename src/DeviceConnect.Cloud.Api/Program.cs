@@ -3,6 +3,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.RateLimiting;
+using DeviceConnect.Artifacts;
 using DeviceConnect.Contracts;
 using DeviceConnect.Infrastructure.Postgres;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
@@ -15,6 +16,9 @@ string Required(string key) =>
     config[key] is { Length: > 0 } value ? value : throw new InvalidOperationException($"Missing configuration: {key}");
 
 var database = Required("DC_INGRESS_DATABASE");
+var enableArtifacts = config.GetValue<bool>("DC_ENABLE_ARTIFACT_V2");
+var enableOwnership = config.GetValue<bool>("DC_ENABLE_OWNERSHIP_V2");
+var enableCapture = config.GetValue<bool>("DC_ENABLE_CAPTURE_V2");
 var issuer = X509CertificateLoader.LoadCertificateFromFile(Required("DC_CLIENT_CA"));
 var keyStorage = OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet;
 var server = X509CertificateLoader.LoadPkcs12FromFile(
@@ -57,10 +61,15 @@ builder.WebHost.ConfigureKestrel(options =>
 
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 builder.Services.AddSingleton<IngressStore>();
+if (enableArtifacts)
+    builder.Services.AddReferenceArtifactIngress(config);
 builder.Services.AddRequestTimeouts(options => options.DefaultPolicy = new()
 {
     Timeout = TimeSpan.FromSeconds(30)
 });
+if (enableOwnership)
+    builder.Services.AddSingleton(_ => new FreshnessSigner(
+        Required("DC_OWNERSHIP_SIGNER_CERTIFICATE"), Required("DC_OWNERSHIP_SIGNER_KEY")));
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -90,6 +99,15 @@ app.UseRequestTimeouts();
 app.UseRateLimiter();
 app.MapGet("/health/live", () => Results.NoContent());
 app.MapIngress();
+if (enableArtifacts)
+    app.MapArtifactIngressV2(IngressRoutes.Fingerprint);
+if (enableOwnership)
+{
+    _ = app.Services.GetRequiredService<FreshnessSigner>();
+    app.MapOwnershipFreshness();
+}
+if (enableCapture)
+    app.MapCaptureEdge();
 try
 {
     await app.RunAsync();

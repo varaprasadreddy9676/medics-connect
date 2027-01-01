@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:enrollment-revoke:v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "tenantId", "facilityId", "gatewayId", "certificateSha256"],
+  "properties": {
+    "schemaVersion": { "const": "2.0" },
+    "tenantId": { "type": "string", "format": "uuid" },
+    "facilityId": { "type": "string", "format": "uuid" },
+    "gatewayId": { "type": "string", "format": "uuid" },
+    "certificateSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

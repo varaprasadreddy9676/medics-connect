@@ -3,6 +3,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 
+if (args.Length > 0 && args[0] == "--capture-v2")
+{
+    return await DeviceConnect.Simulator.CaptureSimulatorV2.RunAsync(args[1..]);
+}
+
 var port = 5077;
 var scenario = args.Length > 1 ? args[1] : "happy";
 var timeoutMilliseconds = 2000;

@@ -1,5 +1,6 @@
 using System.Threading.RateLimiting;
 using System.Security.Cryptography.X509Certificates;
+using DeviceConnect.Artifacts;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
@@ -13,6 +14,8 @@ if (oidc.Scheme != "https" || oidc.UserInfo.Length != 0 || oidc.Query.Length != 
     throw new InvalidOperationException("The OIDC authority requires a fixed HTTPS issuer.");
 var audience = Required("DC_OIDC_AUDIENCE");
 var database = Required("DC_CONTROL_DATABASE");
+var enableArtifacts = builder.Configuration.GetValue<bool>("DC_ENABLE_ARTIFACT_V2");
+var enableCapture = builder.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_V2");
 var keyFlags = OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet;
 using var certificate = X509CertificateLoader.LoadPkcs12FromFile(
     Required("DC_CONTROL_PFX"), Required("DC_CONTROL_PFX_PASSWORD"), keyFlags);
@@ -29,6 +32,11 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 builder.Services.AddSingleton<ReviewStore>();
+if (enableArtifacts)
+    builder.Services.AddReferenceArtifactAttachments(builder.Configuration);
+if (enableCapture)
+    builder.Services.AddSingleton(_ => new CaptureSigner(
+        Required("DC_CAPTURE_SIGNER_CERTIFICATE"), Required("DC_CAPTURE_SIGNER_KEY")));
 builder.Services.AddRequestTimeouts(options => options.DefaultPolicy = new() { Timeout = TimeSpan.FromSeconds(30) });
 builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
 {
@@ -79,5 +87,7 @@ app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
 app.MapGet("/health/live", () => Results.NoContent());
-app.MapControl(builder.Configuration.GetValue<bool>("DC_ENABLE_ISSUANCE_V2"));
+if (enableCapture)
+    _ = app.Services.GetRequiredService<CaptureSigner>();
+app.MapControl(builder.Configuration.GetValue<bool>("DC_ENABLE_ISSUANCE_V2"), enableArtifacts, enableCapture);
 await app.RunAsync();

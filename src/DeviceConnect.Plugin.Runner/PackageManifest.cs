@@ -37,20 +37,14 @@ public sealed record PackageManifest(
             ?? throw new InvalidDataException("PACKAGE_MANIFEST_INVALID");
     }
 
-    internal void Validate(string publisherId, string platform)
+    internal void Validate(string publisherId, string platform, ParserPackageProfile profile)
     {
         if (ManifestVersion != 1 || !ParserWire.IsPluginId(Id) || !ParserWire.IsVersion(Version) ||
             PublisherId != publisherId || Platform != platform ||
-            Role != "parser" || Certification != "SIMULATOR_ONLY" ||
-            Contract is not { Id: ParserWire.ContractId, Major: 1, Minor: 0 } ||
-            !ParserWire.IsVersion(Contract.MinHost) || !ParserWire.IsVersion(Contract.MaxHostExclusive) ||
-            System.Version.Parse(Contract.MinHost) > System.Version.Parse("1.0.0") ||
-            System.Version.Parse(Contract.MaxHostExclusive) <= System.Version.Parse("1.0.0") ||
-            Capabilities is not ["parse"] ||
+            Role != "parser" || Certification != "SIMULATOR_ONLY" || !profile.Supports(this) ||
             Permissions is not { Network: "none", Filesystem: "private-scratch",
                 Access: "assigned-raw-read-only", Secrets: [] } ||
-            Limits is not { MaxInputBytes: ParserWire.MaxPayloadBytes,
-                DeadlineMs: 2000, MaxConcurrency: ParserWire.MaxConcurrency, MemoryMiB: 256 } ||
+            Limits != profile.Limits ||
             License.Length is < 1 or > 128 ||
             !ParserWire.IsDigest(TestManifestSha256) || Files.Length is 0 or > PackageArchive.MaxFiles ||
             !EntryPoint.StartsWith("bin/", StringComparison.Ordinal) ||

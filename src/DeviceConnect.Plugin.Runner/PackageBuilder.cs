@@ -10,7 +10,17 @@ namespace DeviceConnect.Plugin.Runner;
 public static class PackageBuilder
 {
     public static string Build(string publishDirectory, string evidenceDirectory, string version, string platform,
-        string publisherId, string license, X509Certificate2 signer, string destination)
+        string publisherId, string license, X509Certificate2 signer, string destination) =>
+        Build(publishDirectory, evidenceDirectory, version, platform, publisherId, license, signer, destination,
+            ParserPackageProfile.ReferenceLine);
+
+    public static string BuildCapture(string publishDirectory, string evidenceDirectory, string version, string platform,
+        string publisherId, string license, X509Certificate2 signer, string destination) =>
+        Build(publishDirectory, evidenceDirectory, version, platform, publisherId, license, signer, destination,
+            ParserPackageProfile.ReferenceCapture);
+
+    private static string Build(string publishDirectory, string evidenceDirectory, string version, string platform,
+        string publisherId, string license, X509Certificate2 signer, string destination, ParserPackageProfile profile)
     {
         var sources = ReadFiles(publishDirectory, "bin").Concat(ReadFiles(evidenceDirectory, "evidence"))
             .OrderBy(file => file.PackagePath, StringComparer.Ordinal).Take(PackageArchive.MaxFiles + 1).ToArray();
@@ -27,13 +37,11 @@ public static class PackageBuilder
             using var data = File.OpenRead(file.SourcePath);
             return new PackageFile(file.PackagePath, Convert.ToHexStringLower(SHA256.HashData(data)));
         }).ToArray();
-        var manifest = new PackageManifest(1, "dc.parser.sim-line", version, publisherId,
-            new PackageContract(ParserWire.ContractId, 1, 0, "1.0.0", "2.0.0"),
-            platform, "parser", "bin/DeviceConnect.Plugin.SampleParser", ["parse"],
-            new PackagePermissions("none", "private-scratch", [], "assigned-raw-read-only"),
-            new PackageLimits(ParserWire.MaxPayloadBytes, 2000, ParserWire.MaxConcurrency, 256), files,
+        var manifest = new PackageManifest(1, profile.PluginId, version, publisherId, profile.Contract,
+            platform, "parser", profile.EntryPoint, [profile.Capability],
+            new PackagePermissions("none", "private-scratch", [], "assigned-raw-read-only"), profile.Limits, files,
             license, files.Single(x => x.Path == "evidence/tests.json").Sha256, "SIMULATOR_ONLY");
-        manifest.Validate(publisherId, platform);
+        manifest.Validate(publisherId, platform, profile);
 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, PackageManifest.JsonOptions);
         var cms = new SignedCms(new ContentInfo(bytes), detached: true);

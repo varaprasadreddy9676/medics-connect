@@ -1,11 +1,12 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
 using DeviceConnect.Contracts;
+using DeviceConnect.Artifacts;
 using Npgsql;
 
 internal static class ControlRoutes
 {
-    internal static void MapControl(this WebApplication app, bool enableIssuanceV2)
+    internal static void MapControl(this WebApplication app, bool enableIssuanceV2, bool enableArtifacts, bool enableCapture)
     {
         var scoped = app.MapGroup("/api").RequireAuthorization();
         scoped.AddEndpointFilter(async (context, next) =>
@@ -73,6 +74,20 @@ internal static class ControlRoutes
             Write<ConsumerReceiptRequest>(http, store, "receipts:write", "DESTINATION_CLIENT", false, r => r.IsValid(),
                 (tx, p, body, _) => ReviewStore.RecordReceiptAsync(tx, p, body, ct), ct));
 
+        if (enableCapture)
+        {
+            scoped.MapPost("/v2/capture-commands", (HttpContext http, ReviewStore store, CaptureSigner signer, CancellationToken ct) =>
+                Write<RequestCaptureV2>(http, store, "capture:request", "HUMAN", true, request => request.IsValid(),
+                    (tx, p, request, key) => ReviewStore.RequestCaptureAsync(tx, p, request, key, signer, ct), ct));
+        }
+
+        if (enableArtifacts)
+        {
+            scoped.MapGet("/v2/artifacts/{rawId}", (HttpContext http, ReviewStore store,
+                ArtifactAttachmentService attachments, string rawId, CancellationToken ct) =>
+                WithId(http, rawId, id => OpenArtifactAsync(http, store, attachments, id, ct)));
+        }
+
         if (enableIssuanceV2)
         {
             var issuance = scoped.MapGroup("/v2/contexts");
@@ -114,23 +129,55 @@ internal static class ControlRoutes
     private static async Task<IResult> Run(HttpContext http, ReviewStore store, string scope, string kind,
         Func<NpgsqlTransaction, Principal, Task<Reply>> operation, CancellationToken ct)
     {
+        var actor = ReadActor(http, out var refusal);
+        return actor is null ? Format(http, refusal)
+            : Format(http, await store.ScopedAsync(actor, scope, kind, operation, ct));
+    }
+
+    private static async Task<IResult> OpenArtifactAsync(HttpContext http, ReviewStore store,
+        ArtifactAttachmentService attachments, Guid rawId, CancellationToken ct)
+    {
+        var actor = ReadActor(http, out var refusal);
+        if (actor is null)
+            return Format(http, refusal);
+
+        Principal? granted = null;
+        var status = await store.ScopedAsync(actor, "artifact:read", "HUMAN", (_, principal) =>
+        {
+            granted = principal;
+            return Task.FromResult(Reply.Body(200, true));
+        }, ct);
+        return granted is { } permit
+            ? await attachments.OpenAuthorizedActorAsync(new(permit.Tenant, permit.Facility), permit.Actor, rawId, ct)
+            : Format(http, status);
+    }
+
+    private static TokenActor? ReadActor(HttpContext http, out Reply refusal)
+    {
         var issuer = http.User.FindFirst("iss")?.Value;
         var subject = http.User.FindFirst("sub")?.Value;
         if (issuer is not { Length: > 0 and <= 512 } || subject is not { Length: > 0 and <= 256 })
-            return Format(http, Reply.Error(403, "SCOPE_FORBIDDEN"));
+        {
+            refusal = Reply.Error(403, "SCOPE_FORBIDDEN");
+            return null;
+        }
 
         Guid? facility = null;
         var selected = http.Request.Query["facilityId"];
         if (selected.Count > 0)
         {
             if (selected.Count != 1 || !WireJson.IsId(selected[0]))
-                return Format(http, Reply.Error(400, "INVALID_FACILITY"));
+            {
+                refusal = Reply.Error(400, "INVALID_FACILITY");
+                return null;
+            }
             facility = Guid.Parse(selected[0]!);
         }
 
         var scopes = http.User.FindAll("scope").SelectMany(claim =>
             claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToArray();
-        return Format(http, await store.ScopedAsync(new(issuer, subject, scopes, facility), scope, kind, operation, ct));
+        refusal = default;
+        return new(issuer, subject, scopes, facility);
     }
 
     private static IResult Format(HttpContext http, Reply reply)

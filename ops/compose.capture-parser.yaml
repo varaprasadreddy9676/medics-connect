@@ -1,0 +1,71 @@
+# Optional V2 capture parser and scoped worker. The default V1 parser services remain unchanged.
+x-v2-isolated: &v2-isolated
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  read_only: true
+  tmpfs: [/tmp]
+
+services:
+  capture-parser-init:
+    <<: *v2-isolated
+    user: "0:0"
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Plugin.Runner
+    entrypoint: [/bin/sh, /operations/init.sh]
+    env_file: [./.dev/capture-parser/manifest.env]
+    network_mode: none
+    volumes:
+      - ./ops/capture-parser/init.sh:/operations/init.sh:ro
+      - ./.dev/capture-parser/input:/input:ro
+      - capture-parser-files:/packages
+      - capture-parser-ipc:/ipc
+    restart: "no"
+
+  capture-parser:
+    <<: *v2-isolated
+    user: "16522:16531"
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      target: runtime
+    entrypoint: [/bin/sh, /operations/run.sh]
+    env_file: [./.dev/capture-parser/manifest.env]
+    depends_on:
+      capture-parser-init:
+        condition: service_completed_successfully
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    network_mode: none
+    volumes:
+      - ./ops/capture-parser/run.sh:/operations/run.sh:ro
+      - capture-parser-files:/packages:ro
+      - capture-parser-ipc:/ipc
+
+  capture-worker:
+    <<: *v2-isolated
+    user: "16523:16531"
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.CaptureWorker
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.CaptureWorker.dll]
+    env_file: [./.dev/capture-parser/worker.env]
+    volumes:
+      - capture-parser-ipc:/ipc:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      capture-parser:
+        condition: service_started
+    networks: [storage]
+
+volumes:
+  capture-parser-files:
+  capture-parser-ipc:

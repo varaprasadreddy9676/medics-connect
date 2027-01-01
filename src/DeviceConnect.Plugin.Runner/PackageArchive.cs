@@ -22,7 +22,15 @@ public static partial class PackageArchive
         value.Split('/').All(component => !component.EndsWith('.') && PathComponent().IsMatch(component));
 
     public static StagedPackage VerifyAndStage(string archivePath, string stagingRoot, string expectedManifestSha256,
-        string platform, PublisherTrust trust, DateTimeOffset time)
+        string platform, PublisherTrust trust, DateTimeOffset time) =>
+        VerifyAndStage(archivePath, stagingRoot, expectedManifestSha256, platform, trust, time, ParserPackageProfile.ReferenceLine);
+
+    public static StagedPackage VerifyCaptureAndStage(string archivePath, string stagingRoot, string expectedManifestSha256,
+        string platform, PublisherTrust trust, DateTimeOffset time) =>
+        VerifyAndStage(archivePath, stagingRoot, expectedManifestSha256, platform, trust, time, ParserPackageProfile.ReferenceCapture);
+
+    private static StagedPackage VerifyAndStage(string archivePath, string stagingRoot, string expectedManifestSha256,
+        string platform, PublisherTrust trust, DateTimeOffset time, ParserPackageProfile profile)
     {
         if (OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("The Build 01 package stager uses Unix file permissions.");
@@ -49,7 +57,7 @@ public static partial class PackageArchive
             throw new InvalidDataException("PACKAGE_APPROVAL_MISMATCH");
         trust.Verify(manifestBytes, signature, time);
         var manifest = PackageManifest.Read(manifestBytes);
-        manifest.Validate(trust.PublisherId, platform);
+        manifest.Validate(trust.PublisherId, platform, profile);
 
         var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (entries.Count != manifest.Files.Length || !entries.ContainsKey("evidence/sbom.json") ||

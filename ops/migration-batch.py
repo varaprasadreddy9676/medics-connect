@@ -1,4 +1,4 @@
-"""Apply the Build 01 migration set and checksum ledger in one PostgreSQL transaction."""
+"""Apply the selected migration set and checksum ledger in one PostgreSQL transaction."""
 import hashlib
 import sys
 from pathlib import Path
@@ -6,7 +6,8 @@ from pathlib import Path
 MIGRATIONS = Path(__file__).resolve().parent.parent / "src/DeviceConnect.Infrastructure.Postgres/Migrations"
 FILES = ("001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql")
 if sys.argv[1:] == ["--build-02"]:
-    FILES = (*FILES, "005_issuance.sql")
+    FILES = (*FILES, "005_issuance.sql", "006_artifacts.sql", "007_ownership.sql",
+             "009_capture_commands.sql", "010_v2_parsing.sql", "011_enrollment.sql")
 elif sys.argv[1:]:
     raise SystemExit("Usage: ./scripts/migrate.sh [--build-02]")
 print("""BEGIN;
@@ -22,7 +23,7 @@ for name in FILES:
     digest = hashlib.sha256(raw).hexdigest()
     sql = raw.decode().strip()
     if not sql.startswith("BEGIN;") or not sql.endswith("COMMIT;"):
-        raise SystemExit("Every Build 01 migration must retain its transaction wrapper.")
+        raise SystemExit("Every migration must retain its transaction wrapper.")
     print(fr"""DO $check$
 BEGIN
     IF EXISTS (SELECT 1 FROM public.dc_schema_migration WHERE name = '{name}' AND sha256 <> '{digest}') THEN
