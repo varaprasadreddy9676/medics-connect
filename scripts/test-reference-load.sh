@@ -14,6 +14,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 from sys import path
@@ -26,19 +27,34 @@ context = ssl.create_default_context(cafile=".dev/pki/tls-ca.pem")
 context.load_cert_chain(".dev/pki/gateway-b.pem", ".dev/pki/gateway-b.key")
 opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=context))
 started = time.monotonic()
+rate_limited = 0
 
 def call(endpoint, expected_status, value=None):
-    if time.monotonic() - started > 90:
-        raise RuntimeError("The reference load exceeded its 90-second deadline.")
+    global rate_limited
     request = Request(base + endpoint, json.dumps(value).encode() if value is not None else None,
                       {"Content-Type": "application/json", "Accept": "application/json"})
-    with opener.open(request, timeout=4) as response:
-        if response.status != expected_status:
-            raise RuntimeError("Unexpected ingress status.")
-        payload = response.read(4097)
-        if len(payload) > 4096:
-            raise RuntimeError("Reference response exceeds its bound.")
-        return json.loads(payload)
+    for attempt in range(4):
+        if time.monotonic() - started > 90:
+            raise RuntimeError("The reference load exceeded its 90-second deadline.")
+        try:
+            with opener.open(request, timeout=4) as response:
+                if response.status != expected_status:
+                    raise RuntimeError(f"Unexpected ingress status {response.status}.")
+                payload = response.read(4097)
+                if len(payload) > 4096:
+                    raise RuntimeError("Reference response exceeds its bound.")
+                return json.loads(payload)
+        except HTTPError as error:
+            with error:
+                wait = error.headers.get("Retry-After", "")
+                if error.code != 429 or attempt >= 3 or not wait.isascii() or not wait.isdecimal():
+                    raise RuntimeError(f"Unexpected or unbounded HTTP refusal {error.code}.") from None
+                delay = int(wait)
+                if not 1 <= delay <= 3:
+                    raise RuntimeError("Ingress rate-limit delay exceeds the reference bounds.") from None
+            rate_limited += 1
+            time.sleep(delay)
+    raise RuntimeError("The reference load exhausted its bounded attempts.")
 
 assignments = call("/assignments", 200)
 expected_gateway = next(site["gatewayId"] for site in fixture["sites"] if site["label"] == "b")
@@ -75,5 +91,5 @@ if call("/assignments", 200)[0]["expectedSequence"] != "33":
     raise RuntimeError("The ingress lane did not advance by exactly the new records.")
 print(f"PASS 32 sequential new mTLS receipts, 32 exact retries, and 32 receipt lookups "
       f"over {time.monotonic() - started:.2f}s. POST median {statistics.median(timings):.0f} ms; "
-      f"maximum {max(timings):.0f} ms.")
+      f"maximum {max(timings):.0f} ms; rate-limit responses honored: {rate_limited}.")
 PY
