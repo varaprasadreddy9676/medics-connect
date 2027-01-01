@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)]
     [switch]$DisposableWindowsHost,
-    [switch]$VerifyEnrollmentChannel
+    [switch]$VerifyEnrollmentChannel,
+    [switch]$VerifyMaintenanceBoundary
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
@@ -15,6 +16,7 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $fixture = Join-Path ([System.IO.Path]::GetTempPath()) ('dc-synthetic-' + [guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($fixture) | Out-Null
 $certificate = $null
+$maintenanceDigest = $null
 $peer = $null
 $receiver = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
 $peerTime = [TimeSpan]::FromSeconds(20)
@@ -25,6 +27,31 @@ function Get-Status {
     $snapshot = & dotnet $script:probe snapshot
     if ($LASTEXITCODE) { throw 'The service could not return an authenticated status snapshot.' }
     return $snapshot | ConvertFrom-Json
+}
+
+function Test-MaintenanceHoldGuard {
+    param([string]$Agent, [string]$HoldPath, [string]$AssignmentDigest)
+
+    $PSNativeCommandUseErrorActionPreference = $false
+    if ((Get-Content -LiteralPath $HoldPath -Raw) -cne $AssignmentDigest -or
+        -not (Get-Acl -LiteralPath $HoldPath).AreAccessRulesProtected) {
+        throw 'The Windows hold marker did not retain the expected binding and protected ACL.'
+    }
+    $differentAssignment = if ($AssignmentDigest -eq ('0' * 64)) { '1' * 64 } else { '0' * 64 }
+    & $Agent --release-capture-maintenance $differentAssignment 2>$null
+    if ($LASTEXITCODE -ne 1 -or -not (Test-Path -LiteralPath $HoldPath -PathType Leaf)) {
+        throw 'A different assignment must not release the hold.'
+    }
+
+    $guard = [IO.File]::Open($HoldPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        & $Agent --release-capture-maintenance $AssignmentDigest 2>$null
+        if ($LASTEXITCODE -ne 1 -or -not (Test-Path -LiteralPath $HoldPath -PathType Leaf)) {
+            throw 'The Windows Setup guard must prevent a concurrent hold release.'
+        }
+    } finally {
+        $guard.Dispose()
+    }
 }
 
 function Send-SyntheticFrame {
@@ -137,6 +164,16 @@ try {
     }
 
 
+    if ($VerifyMaintenanceBoundary) {
+        $maintenanceAgent = Join-Path $BinaryRoot 'DeviceConnect.Edge.WindowsService.exe'
+        $holdPath = Join-Path $RuntimeConfig 'capture-maintenance.hold'
+        $fixtureDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        & $maintenanceAgent --hold-capture-for-maintenance $fixtureDigest
+        if ($LASTEXITCODE -ne 0) { throw 'The native service fixture could not create the maintenance hold.' }
+        $maintenanceDigest = $fixtureDigest
+        Test-MaintenanceHoldGuard -Agent $maintenanceAgent -HoldPath $holdPath -AssignmentDigest $maintenanceDigest
+    }
+
     $peer.Dispose()
     $peer = $null
     Restart-Service -Name $ServiceName
@@ -146,6 +183,22 @@ try {
     $restarted = Get-Status
     if ([int]$restarted.pendingRecords -ne 1 -or $restarted.pendingBytes -ne $first.pendingBytes) {
         throw 'The journal did not retain and deduplicate the exact frame across SCM restart.'
+    }
+
+    if ($maintenanceDigest) {
+        Test-MaintenanceHoldGuard -Agent $maintenanceAgent -HoldPath $holdPath -AssignmentDigest $maintenanceDigest
+        $checkpoint = & $maintenanceAgent --maintenance-journal-checkpoint $maintenanceDigest
+        $exitCode = $LASTEXITCODE
+        $sample = $checkpoint | ConvertFrom-Json -AsHashtable
+        if ($exitCode -ne 1 -or $sample.outcome -cne 'CAPTURE_STATUS_UNVERIFIED' -or $sample['journalCheckpointSha256']) {
+            throw 'The active legacy service must not issue a V2 journal checkpoint.'
+        }
+        & $maintenanceAgent --release-capture-maintenance $maintenanceDigest
+        if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $holdPath)) {
+            throw 'The Windows hold did not release after the guard was closed.'
+        }
+        $maintenanceDigest = $null
+        Write-Host 'Windows hold ACL, assignment binding, protection from concurrent release, SCM restart and legacy checkpoint refusal passed.'
     }
 
     $wrappedKey = Get-ChildItem -LiteralPath $RuntimeData -Filter '*.dpapi' -File
@@ -165,6 +218,9 @@ finally {
     try {
         if ($peer) { $peer.Dispose() }
         $receiver.Stop()
+        if ($maintenanceDigest) {
+            & $maintenanceAgent --release-capture-maintenance $maintenanceDigest 2>$null
+        }
         if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
             & (Join-Path $PSScriptRoot 'uninstall-agent.ps1')
         }

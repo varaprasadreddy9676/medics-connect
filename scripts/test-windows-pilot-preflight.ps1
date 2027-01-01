@@ -108,7 +108,7 @@ try {
             '-p:RestoreLockedMode=true', '--', '--synthetic')
     }
     Invoke-PilotStage -Name 'installedService' -Action {
-        & (Join-Path $PSScriptRoot 'test-windows-agent.ps1') -DisposableWindowsHost -VerifyEnrollmentChannel
+        & (Join-Path $PSScriptRoot 'test-windows-agent.ps1') -DisposableWindowsHost -VerifyEnrollmentChannel -VerifyMaintenanceBoundary
     }
 
     $passed = @($stages | Where-Object { $_.outcome -ne 'PASS' }).Count -eq 0
