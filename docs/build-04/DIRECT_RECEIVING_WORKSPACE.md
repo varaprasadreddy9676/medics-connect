@@ -35,9 +35,10 @@ This direct path demonstrates one synthetic V1 result and an OAuth-authenticated
 application receipt. The [private relay reference](RELAY_PRIVATE_REFERENCE.md)
 uses a different network path and independently signed target receipts.
 The separate Reference HIS capture view exercises request, status and
-cancellation on a live synthetic acquisition session. Viewing an acquired
-result or an artifact and committing it through this workspace still needs
-an integrated receiving proof.
+cancellation on a live synthetic acquisition session. The capture view can now show the original source values of the exact
+technically approved revision. Committing that revision through this
+receiving workspace and previewing its linked artifact still need an
+integrated receiving proof.
 
 ## On-demand Reference HIS capture
 
@@ -72,3 +73,17 @@ Both are off in the default workflow.
 The hosted browser phase at `258ed4f` executed the original request,
 dropped-response replay, early cancellation, second real acquisition and
 visible final completion. [Reference HIS capture job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53130639011/job/164526147404)
+
+For the originating operator, a completed acquisition may still have no
+eligible result. Use **Check eligible result** after technical approval.
+The command result reader requires the same active issuance, the
+original completed command and immutable eligible publication. The
+view preserves the original value strings and shows the exact revision
+and representation digest. The command result read does not create a
+receiving-system application receipt.
+
+The artifact service tracks a versioned object, scan outcome and
+independent actor grant. An artifact preview from a capture still needs
+a verified source link between that object and the exact command and
+issuance. An uploaded artifact's opaque source ID or timestamp does not
+establish that relationship.
