@@ -389,3 +389,16 @@ operator=(docker compose --env-file /etc/device-connect/operator.env -f ops/prod
 After the anonymous smoke check, use the approved pilot account to sign in
 and confirm that only its assigned facility and scoped views are reachable.
 Use the site validation procedure to exercise any approval or delivery write.
+
+Operations shows alerts for held acquisition, stopped or uncertain delivery,
+recorded application rejection, and uncertain capture where the corresponding
+counts are available. These are current facility console observations. Use
+`--max-pending-age-seconds` with the approved pilot threshold if the oldest
+working V1 acquisition should warn. Verify with a synthetic hold and stalled
+delivery, confirm the console updates within its refresh interval, and verify
+that unavailable source counts are shown as unavailable. An uncertain outcome
+requires reconciliation with the receiving application before any retry.
+
+Run the deterministic alert checks with
+`node --disable-warning=ExperimentalWarning --experimental-strip-types --test apps/web/test/operation-alerts.test.mjs`
+on Node.js 22.12 or later.

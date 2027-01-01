@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { operationAlerts } from '../src/pages/operationAlerts.ts'
+
+function snapshot() {
+  return {
+    facilityId: '01234567-89ab-4def-8123-456789abcdef',
+    observedAtUtc: '2027-01-01T13:00:00Z',
+    acquisition: { pending: 1, leased: 0, held: 0, oldestPendingAgeSeconds: 300, lastReceiptAtUtc: null },
+    holdCodes: [],
+    delivery: [{ state: 'TRANSPORT_ACCEPTED', count: 5 }, { state: 'APPLICATION_CONFIRMED', count: 1 }],
+  }
+}
+
+test('alerts on the configured acquisition age, including the exact threshold', () => {
+  const data = snapshot()
+  assert.deepEqual(operationAlerts(data), [])
+  assert.deepEqual(operationAlerts(data, 301), [])
+  assert.deepEqual(operationAlerts(data, 300).map(({ id, count }) => [id, count]), [['acquisition-backlog', 300]])
+  data.acquisition.oldestPendingAgeSeconds = null
+  assert.deepEqual(operationAlerts(data, 300), [])
+})
+
+test('surfaces operational failures and uncertainty only from available counts', () => {
+  const data = snapshot()
+  data.acquisition.held = 2
+  data.delivery.push({ state: 'UNCERTAIN', count: 3 }, { state: 'DEAD_LETTER', count: 4 },
+    { state: 'APPLICATION_REJECTED', count: 5 })
+  data.captureCommands = { availability: 'AVAILABLE', counts: [{ state: 'UNCERTAIN', count: 6 }] }
+  data.relayOutcomes = { availability: 'LIMIT_EXCEEDED', counts: [{ state: 'APPLICATION_REJECTED', count: 7 }] }
+  assert.deepEqual(operationAlerts(data).map(({ id, count }) => [id, count]), [
+    ['acquisition-hold', 2], ['delivery-stopped', 4], ['delivery-uncertain', 3],
+    ['delivery-rejected', 5], ['capture-uncertain', 6],
+  ])
+  data.relayOutcomes.availability = 'AVAILABLE'
+  assert.equal(operationAlerts(data).at(-1).id, 'relay-rejected')
+})

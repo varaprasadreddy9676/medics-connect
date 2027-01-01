@@ -65,6 +65,10 @@ def configurations(args):
         authority=authority, realm=realm, clientId=args.client_id, name="Device Connect",
         facilityId=str(facility), captureReview=args.capture_review, relayStatus=args.relay_status,
     )
+    if args.max_pending_age_seconds is not None:
+        if not 1 <= args.max_pending_age_seconds <= 86400:
+            raise ValueError("The acquisition alert threshold must be between 1 and 86400 seconds.")
+        config["maxPendingAgeSeconds"] = args.max_pending_age_seconds
     routes = [
         location("= /api/v1/operations/health", "GET"),
         location("= /api/v1/review-items", "GET"),
@@ -99,6 +103,7 @@ def main():
     parser.add_argument("--facility-id", required=True)
     parser.add_argument("--capture-review", action="store_true")
     parser.add_argument("--relay-status", action="store_true")
+    parser.add_argument("--max-pending-age-seconds", type=int)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:

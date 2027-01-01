@@ -2,16 +2,18 @@ import { Alert, Button, CircularProgress } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import type { Api, FacilityHealth, OperationsCountGroup } from '../api'
 import { stateLabel, timestamp } from '../api'
+import { operationAlerts } from './operationAlerts'
 
 const numbers = new Intl.NumberFormat()
 
-export default function Overview({ api }: { api: Api }) {
+export default function Overview({ api, maxPendingAgeSeconds }: { api: Api; maxPendingAgeSeconds?: number }) {
   const health = useQuery({
     queryKey: ['facility-health'],
     queryFn: ({ signal }) => api<FacilityHealth>('/api/v1/operations/health', { signal }),
     refetchInterval: 30_000,
   })
   const snapshot = health.data
+  const alerts = snapshot ? operationAlerts(snapshot, maxPendingAgeSeconds) : []
   return <>
     <div className="page-actions">
       <p>{snapshot ? `Updated ${timestamp(snapshot.observedAtUtc)}` : 'Facility acquisition and delivery status'}</p>
@@ -19,6 +21,13 @@ export default function Overview({ api }: { api: Api }) {
     </div>
     {health.isPending && <div className="loading" role="status"><CircularProgress size={20} /> Loading facility status</div>}
     {health.error && <Alert severity="error">{snapshot ? 'The last refresh failed. The previous snapshot is shown.' : health.error.message}</Alert>}
+    {alerts.length > 0 && <section className="panel section" aria-label="Operational alerts">
+      <h2>Operational alerts</h2>
+      <ul className="status-list">{alerts.map(alert => <li key={alert.id}>
+        <span><strong>{alert.severity === 'error' ? 'Action required' : 'Review'}</strong> · {alert.message}</span>
+        <strong>{numbers.format(alert.count)}</strong>
+      </li>)}</ul>
+    </section>}
     {snapshot && <>
       <section className="metrics" aria-label="V1 acquisition summary">
         <div className="panel metric"><span>V1 pending</span><strong>{numbers.format(snapshot.acquisition.pending)}</strong>
