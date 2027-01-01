@@ -94,8 +94,11 @@ It inserts no replacement raw evidence or result rows.
 The relay fetches those exact immutable bytes over mTLS. The cloud relay
 API and target remain on disjoint networks. The independent browser
 operator Saves the staged result. In the response-loss case, the test
-withholds the successful Save response, then checks by reload and exact
-Save replay that the application's receipt is unchanged. After restart,
+withholds the successful Save response, then opens the workspace in the
+same authenticated browser session and replays the exact Save form. Both
+reads show the same application receipt. After restart,
 the relay reports the signed receipt to the cloud. The final assertion
 matches its event, result, revision and representation digest to the live
 published capture.
+
+[Hosted response-loss proof](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53133336400/job/164534555876).
