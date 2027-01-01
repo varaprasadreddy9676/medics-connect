@@ -34,5 +34,37 @@ application preserves the original receipt ID and bytes across exact retries.
 This direct path demonstrates one synthetic V1 result and an OAuth-authenticated
 application receipt. The [private relay reference](RELAY_PRIVATE_REFERENCE.md)
 uses a different network path and independently signed target receipts.
-On-demand capture, artifact preview, and correction or retraction need
-their own end-to-end receiving evidence.
+The separate Reference HIS capture view exercises request, status and
+cancellation on a live synthetic acquisition session. Viewing an acquired
+result or an artifact and committing it through this workspace still needs
+an integrated receiving proof.
+
+## On-demand Reference HIS capture
+
+Use the `build-04-his-capture` selection in the
+[verification workflow](../../.github/workflows/verify.yml). It configures
+the same synthetic capture and parser fixtures as Build 02, provisions the
+reference web client's existing `capture:request` scope and enables the
+optional Control endpoints. The fixture supplies the exact authorized
+issuance and registered session to the browser. The browser uses Keycloak
+authorization code login and the public paths documented in the
+[capture command OpenAPI contract](../../contracts/openapi/device-connect-capture-commands-v2.json).
+
+The initiating operator can check persisted state and cancel a
+`REQUESTED` command before gateway acceptance and before its server
+deadline. Cancellation and gateway acceptance contend on the same
+command version. A cancelled command drops out of the gateway queue and
+rejects acceptance of an already fetched copy. An elapsed deadline is
+reported independently of the stored state. An accepted or executing
+command still needs its authoritative outcome.
+
+The fixture drops an actual committed request response. Browser navigation
+retains the original synthetic request and its idempotency key in the
+same signed-in tab. The retry must match the original command and a fresh
+request remains disabled while that command is unresolved. The browser
+refreshes the second command after the actual simulator, edge and cloud
+have committed the original evidence.
+
+The `--build-04-his-capture` migration and `DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2`
+Control option enable the owner-only status and cancellation endpoints.
+Both are off in the default workflow.
