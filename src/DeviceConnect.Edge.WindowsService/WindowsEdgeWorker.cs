@@ -31,7 +31,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
 
     protected override async Task ExecuteAsync(CancellationToken shutdown)
     {
-        if (PrepareBinding() is not { } prepared)
+        if (await PrepareBindingAsync(shutdown) is not { } prepared)
             return;
         var (assignment, active) = prepared;
         effectiveEnrolledCertificateSha256 = assignment.FacilityId is not null ? assignment.GatewayCertificateSha256 : "";
@@ -92,7 +92,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         }
     }
 
-    private (Assignment Assignment, EdgeJournal Journal)? PrepareBinding()
+    private async Task<(Assignment Assignment, EdgeJournal Journal)?> PrepareBindingAsync(CancellationToken shutdown)
     {
         Assignment assignment;
         SyntheticProvisioningPackage? bootstrap = null;
@@ -125,7 +125,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                         var staged = SyntheticProvisioningPackage.Read(LocalMaintenanceContract.PendingEnrollmentCutover);
                         if (staged.Fingerprint != effective.Fingerprint)
                         {
-                            WindowsEnrollmentCutover.Verify(assignment, staged.Assignment, enrollment);
+                            await WindowsEnrollmentCutover.VerifyAsync(assignment, staged.Assignment, enrollment, shutdown);
                             bootstrap = staged;
                             assignment = staged.Assignment;
                             priorPackage = effective;
@@ -133,9 +133,13 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                     }
                     catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or
                         CryptographicException or ArgumentException or InvalidOperationException or JsonException or SqliteException or
-                        OwnershipRefusedException)
+                        OwnershipRefusedException or HttpRequestException ||
+                        error is OperationCanceledException && !shutdown.IsCancellationRequested)
                     {
-                        logger.LogWarning("ENROLLMENT_CUTOVER_HELD");
+                        var reason = error is OwnershipRefusedException refusal ? refusal.Code :
+                            error is HttpRequestException or OperationCanceledException ? "OWNERSHIP_PREFLIGHT_UNAVAILABLE" :
+                            "ENROLLMENT_CUTOVER_LOCAL_BINDING_REFUSED";
+                        logger.LogWarning("ENROLLMENT_CUTOVER_HELD {Reason}", reason);
                     }
                 }
             }

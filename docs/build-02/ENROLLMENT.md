@@ -210,7 +210,11 @@ Start-Service DeviceConnectEdge
 ```
 
 On restart, the service checks the renewed credential, the signed binding
-and the prior journals. It retains the old effective ZIP and the old journals
+and the prior journals. For an ownership-enabled lane it obtains a fresh
+signed authorization using the renewed credential and checks it against the
+existing ownership checkpoint before replacing the package. Preflight does
+not advance the checkpoint. Acquisition obtains its own fresh authorization.
+The service retains the old effective ZIP and the old journals
 on disk. A held replacement stays staged and the service writes
 `ENROLLMENT_CUTOVER_HELD` to its event log. If ownership is enabled, the new
 certificate is accepted by the ownership ledger only alongside a fresh cloud

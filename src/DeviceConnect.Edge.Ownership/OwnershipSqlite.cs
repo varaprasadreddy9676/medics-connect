@@ -6,6 +6,22 @@ internal static class OwnershipSqlite
 {
     static OwnershipSqlite() => SQLitePCL.Batteries_V2.Init();
 
+    internal static SqliteConnection OpenReadOnly(string connectionString)
+    {
+        var descriptor = new SqliteConnectionStringBuilder(connectionString) { Mode = SqliteOpenMode.ReadOnly };
+        var connection = new SqliteConnection(descriptor.ToString());
+        try
+        {
+            connection.Open();
+            return connection;
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+
     internal static SqliteConnection Open(string connectionString)
     {
         var connection = new SqliteConnection(connectionString);

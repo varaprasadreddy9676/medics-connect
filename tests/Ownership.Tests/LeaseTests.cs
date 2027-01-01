@@ -151,6 +151,35 @@ public sealed class LeaseTests
         Assert.Equal(2, anchor.Read().Committed.Revision);
     }
 
+    [Fact]
+    public void RenewalPreflightChecksFreshnessAndLeavesTheCheckpointUntouched()
+    {
+        using var fixture = new SyntheticFixture();
+        using var anchor = fixture.CreateAnchor();
+        var file = Path.Combine(fixture.Directory.FullName, "renewal-preflight.db");
+        var current = fixture.Grant();
+        using (fixture.Open(fixture.Controller(new OwnershipLedger(file, anchor)), current, fixture.Transport())) { }
+        var committed = anchor.Read();
+        var renewed = current with { Scope = current.Scope with { GatewayCertificateSha256 = new string('d', 64) },
+            Generation = current.Generation + 1, TrustEpoch = current.TrustEpoch + 1, GrantId = Guid.NewGuid() };
+        var permit = new OwnershipCertificateRotation(current.Scope.GatewayCertificateSha256, renewed.Scope.GatewayCertificateSha256);
+        var controller = new OwnershipController(renewed.Scope, fixture.Directory.FullName, new OwnershipLedger(file, anchor, permit),
+            fixture.Authority(OwnershipAuthorityRole.Assignment), fixture.Authority(OwnershipAuthorityRole.Freshness), fixture.Clock);
+
+        var stale = fixture.Authorize(controller, renewed with { TrustEpoch = current.TrustEpoch });
+        Assert.Equal("OWNERSHIP_GENERATION_ROLLBACK", Assert.Throws<OwnershipRefusedException>(() =>
+            controller.VerifyReplacement(stale.Assignment, stale.Freshness)).Code);
+        Assert.Equal(committed, anchor.Read());
+
+        var preflight = fixture.Authorize(controller, renewed);
+        controller.VerifyReplacement(preflight.Assignment, preflight.Freshness);
+        Assert.Equal(committed, anchor.Read());
+        Assert.Equal("OWNERSHIP_FRESH_CHALLENGE_REQUIRED", Assert.Throws<OwnershipRefusedException>(() =>
+            controller.Open(preflight.Assignment, preflight.Freshness, fixture.Transport)).Code);
+        using (fixture.Open(controller, renewed, fixture.Transport())) { }
+        Assert.Equal(committed.Committed.Revision + 1, anchor.Read().Committed.Revision);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

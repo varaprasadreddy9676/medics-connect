@@ -51,32 +51,12 @@ public sealed class OwnershipLedger
 
         var (checkpoint, prior) = Read(transaction);
         var authority = Reconcile(checkpoint);
-        if (!incoming.Scope.IsValid() || incoming.AssignmentId == Guid.Empty || incoming.Generation < 1 ||
-            !WireJson.IsDigest(incoming.GrantSha256) || incoming.TrustEpoch < 1 ||
-            incoming.WallHighWaterUtc.Offset != TimeSpan.Zero || incoming.TrustedHighWaterUtc.Offset != TimeSpan.Zero)
-            throw new OwnershipRefusedException("OWNERSHIP_STATE_INVALID");
-
-        if (prior is not null)
+        ValidateTransition(checkpoint, prior, incoming);
+        if (prior == incoming)
         {
-            if ((incoming.Scope != prior.Scope && !AllowsCertificateRotation(prior, incoming)) || incoming.Generation < prior.Generation ||
-                incoming.TrustEpoch < prior.TrustEpoch ||
-                (incoming.Generation == prior.Generation &&
-                    (incoming.GrantSha256 != prior.GrantSha256 || incoming.AssignmentId != prior.AssignmentId)))
-                throw new OwnershipRefusedException("OWNERSHIP_GENERATION_ROLLBACK");
-
-            if (incoming.WallHighWaterUtc < prior.WallHighWaterUtc ||
-                incoming.TrustedHighWaterUtc < prior.TrustedHighWaterUtc)
-                throw new OwnershipRefusedException("OWNERSHIP_CLOCK_ROLLBACK");
-
-            if (incoming == prior)
-            {
-                transaction.Commit();
-                return;
-            }
+            transaction.Commit();
+            return;
         }
-
-        if (checkpoint.Revision == long.MaxValue)
-            throw new OwnershipRefusedException("OWNERSHIP_CHECKPOINT_EXHAUSTED");
 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(incoming, WireJson.Options);
         var next = new OwnershipCheckpoint(checkpoint.Revision + 1, WireJson.Sha256(bytes));
@@ -96,6 +76,43 @@ public sealed class OwnershipLedger
         anchor.CompareExchange(authority, prepared);
         transaction.Commit();
         anchor.CompareExchange(prepared, new OwnershipAnchorState(next, null));
+    }
+
+    internal void VerifyReplacement(OwnershipLedgerEntry incoming)
+    {
+        using var connection = OwnershipSqlite.OpenReadOnly(connectionString);
+        using var transaction = connection.BeginTransaction(deferred: true);
+        var (checkpoint, prior) = Read(transaction);
+        var authority = anchor.Read();
+        if (!authority.IsValid() || (authority.Committed != checkpoint && authority.Pending != checkpoint))
+            throw new OwnershipRefusedException("OWNERSHIP_CHECKPOINT_ROLLBACK");
+        if (prior is null || !AllowsCertificateRotation(prior, incoming))
+            throw new OwnershipRefusedException("OWNERSHIP_GENERATION_ROLLBACK");
+        ValidateTransition(checkpoint, prior, incoming);
+    }
+
+    private void ValidateTransition(OwnershipCheckpoint checkpoint, OwnershipLedgerEntry? prior, OwnershipLedgerEntry incoming)
+    {
+        if (!incoming.Scope.IsValid() || incoming.AssignmentId == Guid.Empty || incoming.Generation < 1 ||
+            !WireJson.IsDigest(incoming.GrantSha256) || incoming.TrustEpoch < 1 ||
+            incoming.WallHighWaterUtc.Offset != TimeSpan.Zero || incoming.TrustedHighWaterUtc.Offset != TimeSpan.Zero)
+            throw new OwnershipRefusedException("OWNERSHIP_STATE_INVALID");
+
+        if (prior is not null)
+        {
+            if ((incoming.Scope != prior.Scope && !AllowsCertificateRotation(prior, incoming)) || incoming.Generation < prior.Generation ||
+                incoming.TrustEpoch < prior.TrustEpoch ||
+                (incoming.Generation == prior.Generation &&
+                    (incoming.GrantSha256 != prior.GrantSha256 || incoming.AssignmentId != prior.AssignmentId)))
+                throw new OwnershipRefusedException("OWNERSHIP_GENERATION_ROLLBACK");
+
+            if (incoming.WallHighWaterUtc < prior.WallHighWaterUtc ||
+                incoming.TrustedHighWaterUtc < prior.TrustedHighWaterUtc)
+                throw new OwnershipRefusedException("OWNERSHIP_CLOCK_ROLLBACK");
+        }
+
+        if (checkpoint.Revision == long.MaxValue && prior != incoming)
+            throw new OwnershipRefusedException("OWNERSHIP_CHECKPOINT_EXHAUSTED");
     }
 
     private bool AllowsCertificateRotation(OwnershipLedgerEntry prior, OwnershipLedgerEntry incoming) =>

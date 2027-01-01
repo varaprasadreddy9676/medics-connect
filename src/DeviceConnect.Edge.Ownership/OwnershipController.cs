@@ -31,41 +31,12 @@ public sealed class OwnershipController(
         ArgumentNullException.ThrowIfNull(openTransport);
         lock (gate)
         {
-            var issued = challenge;
-            challenge = null;
-            var wall = clock.GetUtcNow().ToUniversalTime();
-            var timestamp = clock.GetTimestamp();
-            if (issued is null)
-                throw new OwnershipRefusedException("OWNERSHIP_FRESH_CHALLENGE_REQUIRED");
-            var age = clock.GetElapsedTime(issued.IssuedTimestamp, timestamp);
-            if (age < TimeSpan.Zero || age >= ChallengeLifetime)
-                throw new OwnershipRefusedException("OWNERSHIP_FRESH_CHALLENGE_REQUIRED");
-
-            var grantBytes = Snapshot(grantDocument);
-            string digest = WireJson.Sha256(grantBytes.Content);
-            var grant = assignmentAuthority.Verify<OwnershipGrant>(grantBytes, OwnershipAuthorityRole.Assignment, wall);
-            var proof = freshnessAuthority.Verify<OwnershipFreshnessProof>(Snapshot(proofDocument),
-                OwnershipAuthorityRole.Freshness, wall);
-            if (!grant.IsValid() || !expectedScope.IsValid() || grant.Scope != expectedScope ||
-                proof is not { SchemaVersion: "2.0", Active: true } || proof.ChallengeId != issued.Id ||
-                proof.GatewayId != expectedScope.GatewayId || proof.GrantSha256 != digest ||
-                proof.TrustEpoch != grant.TrustEpoch || proof.TrustedUtc.Offset != TimeSpan.Zero ||
-                proof.TrustExpiresAtUtc.Offset != TimeSpan.Zero ||
-                (proof.TrustedUtc - wall).Duration() >= ClockTolerance)
-                throw new OwnershipRefusedException("OWNERSHIP_GRANT_OR_FRESHNESS_INVALID");
-
-            var trusted = Later(wall, proof.TrustedUtc);
-            var deadline = Earlier(Earlier(proof.TrustExpiresAtUtc, grant.ExpiresAtUtc),
-                Earlier(assignmentAuthority.TrustExpiresAtUtc, freshnessAuthority.TrustExpiresAtUtc));
-            if (trusted < grant.ActivatesAtUtc || trusted >= deadline)
-                throw new OwnershipRefusedException("OWNERSHIP_EXPIRED_OR_INACTIVE");
+            var (grant, checkpoint, timestamp, deadline) = VerifyFreshGrant(grantDocument, proofDocument);
 
             var ownershipLock = ProcessHeldDeviceLock.Acquire(lockDirectory, expectedScope.PhysicalFingerprint);
             IPhysicalOwnershipSession? transport = null;
             try
             {
-                var checkpoint = new OwnershipLedgerEntry(grant.Scope, grant.AssignmentId, grant.Generation, digest,
-                    grant.TrustEpoch, wall, trusted);
                 ledger.Record(checkpoint);
                 transport = openTransport();
                 var observation = transport.Observe();
@@ -87,6 +58,51 @@ public sealed class OwnershipController(
                 throw;
             }
         }
+    }
+
+    public void VerifyReplacement(SignedOwnershipDocument grantDocument, SignedOwnershipDocument proofDocument)
+    {
+        lock (gate)
+        {
+            var (_, checkpoint, _, _) = VerifyFreshGrant(grantDocument, proofDocument);
+            ledger.VerifyReplacement(checkpoint);
+        }
+    }
+
+    private (OwnershipGrant Grant, OwnershipLedgerEntry Checkpoint, long Timestamp, DateTimeOffset Deadline)
+        VerifyFreshGrant(SignedOwnershipDocument grantDocument, SignedOwnershipDocument proofDocument)
+    {
+        var issued = challenge;
+        challenge = null;
+        var wall = clock.GetUtcNow().ToUniversalTime();
+        var timestamp = clock.GetTimestamp();
+        if (issued is null)
+            throw new OwnershipRefusedException("OWNERSHIP_FRESH_CHALLENGE_REQUIRED");
+        var age = clock.GetElapsedTime(issued.IssuedTimestamp, timestamp);
+        if (age < TimeSpan.Zero || age >= ChallengeLifetime)
+            throw new OwnershipRefusedException("OWNERSHIP_FRESH_CHALLENGE_REQUIRED");
+
+        var grantBytes = Snapshot(grantDocument);
+        string digest = WireJson.Sha256(grantBytes.Content);
+        var grant = assignmentAuthority.Verify<OwnershipGrant>(grantBytes, OwnershipAuthorityRole.Assignment, wall);
+        var proof = freshnessAuthority.Verify<OwnershipFreshnessProof>(Snapshot(proofDocument),
+            OwnershipAuthorityRole.Freshness, wall);
+        if (!grant.IsValid() || !expectedScope.IsValid() || grant.Scope != expectedScope ||
+            proof is not { SchemaVersion: "2.0", Active: true } || proof.ChallengeId != issued.Id ||
+            proof.GatewayId != expectedScope.GatewayId || proof.GrantSha256 != digest ||
+            proof.TrustEpoch != grant.TrustEpoch || proof.TrustedUtc.Offset != TimeSpan.Zero ||
+            proof.TrustExpiresAtUtc.Offset != TimeSpan.Zero ||
+            (proof.TrustedUtc - wall).Duration() >= ClockTolerance)
+            throw new OwnershipRefusedException("OWNERSHIP_GRANT_OR_FRESHNESS_INVALID");
+
+        var trusted = Later(wall, proof.TrustedUtc);
+        var deadline = Earlier(Earlier(proof.TrustExpiresAtUtc, grant.ExpiresAtUtc),
+            Earlier(assignmentAuthority.TrustExpiresAtUtc, freshnessAuthority.TrustExpiresAtUtc));
+        if (trusted < grant.ActivatesAtUtc || trusted >= deadline)
+            throw new OwnershipRefusedException("OWNERSHIP_EXPIRED_OR_INACTIVE");
+
+        return (grant, new OwnershipLedgerEntry(grant.Scope, grant.AssignmentId, grant.Generation, digest,
+            grant.TrustEpoch, wall, trusted), timestamp, deadline);
     }
 
     internal static bool ValidPhysicalObservation(PhysicalObservation evidence, OwnershipGrant grant) =>

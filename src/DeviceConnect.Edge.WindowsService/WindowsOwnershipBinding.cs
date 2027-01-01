@@ -52,7 +52,8 @@ internal sealed class WindowsOwnershipBinding : IDisposable
         return WireJson.Sha256(Encoding.ASCII.GetBytes(transport));
     }
 
-    internal static WindowsOwnershipBinding Load(Assignment assignment, OwnershipCertificateRotation? rotation = null)
+    internal static WindowsOwnershipBinding Load(Assignment assignment, OwnershipCertificateRotation? rotation = null,
+        bool requireExistingCheckpoint = false)
     {
         if ((!assignment.CloudOrigin.IsLoopback && !assignment.HasPinnedSiteCloud) ||
             (assignment.TcpPort is null && assignment.ReadyFile is null))
@@ -82,6 +83,8 @@ internal sealed class WindowsOwnershipBinding : IDisposable
         foreach (var path in new[] { LedgerPath, LedgerPath + "-wal", LedgerPath + "-shm", AnchorPath, KeyPath })
             InstallerStorage.VerifyEvidence(path);
         var hasAnchor = File.Exists(AnchorPath);
+        if (requireExistingCheckpoint && (!hasAnchor || !File.Exists(LedgerPath)))
+            throw new OwnershipRefusedException("OWNERSHIP_CHECKPOINT_MISSING");
         if ((!hasAnchor && (File.Exists(LedgerPath) || File.Exists(LedgerPath + "-wal") || File.Exists(KeyPath))) ||
             (!File.Exists(KeyPath) && hasAnchor))
             throw new OwnershipRefusedException("OWNERSHIP_CHECKPOINT_MISSING");
@@ -114,31 +117,20 @@ internal sealed class WindowsOwnershipBinding : IDisposable
         }
     }
 
+    internal async Task VerifyReplacementAsync(Assignment assignment, HttpClient http, CancellationToken cancellationToken)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(TimeSpan.FromSeconds(7));
+        var signed = await ReadFreshnessAsync(assignment, http, budget.Token);
+        controller.VerifyReplacement(grantDocument, signed);
+    }
+
     internal async Task<(AuthorizedOwnership Ownership, Stream? Transport, string? Inbox)> OpenAsync(
         Assignment assignment, HttpClient http, CancellationToken cancellationToken)
     {
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         budget.CancelAfter(TimeSpan.FromSeconds(7));
-        var challenge = controller.IssueOnlineChallenge();
-        var uri = new Uri(assignment.CloudOrigin, "/api/v2/edge/ownership/freshness");
-        using var post = new HttpRequestMessage(HttpMethod.Post, uri)
-        {
-            Content = JsonContent.Create(new FreshnessRequest("2.0", challenge,
-                WireJson.Sha256(grantDocument.Content)), options: WireJson.Options)
-        };
-        using var response = await http.SendAsync(post, HttpCompletionOption.ResponseHeadersRead, budget.Token);
-        if (response.StatusCode != HttpStatusCode.OK)
-            throw new OwnershipRefusedException("OWNERSHIP_ONLINE_FRESHNESS_REFUSED");
-
-        await using var stream = await response.Content.ReadAsStreamAsync(budget.Token);
-        var bytes = new byte[65_537];
-        var length = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, budget.Token);
-        if (length > 65_536)
-            throw new OwnershipRefusedException("OWNERSHIP_FRESHNESS_DOCUMENT_TOO_LARGE");
-
-        var signed = JsonSerializer.Deserialize<SignedOwnershipDocument>(bytes.AsSpan(0, length), WireJson.Options);
-        if (signed is not { Content.Length: > 0, DetachedCms.Length: > 0 })
-            throw new OwnershipRefusedException("OWNERSHIP_FRESHNESS_DOCUMENT_INVALID");
+        var signed = await ReadFreshnessAsync(assignment, http, budget.Token);
         LocalSyntheticSession? local = null;
         WindowsReadyInboxOwnership? inbox = null;
         var access = controller.Open(grantDocument, signed, () =>
@@ -148,6 +140,31 @@ internal sealed class WindowsOwnershipBinding : IDisposable
             return local = LocalSyntheticSession.Connect(assignment.TcpPort!.Value, grant.Scope.PhysicalFingerprint, budget.Token);
         });
         return (access, local?.Stream, inbox?.DirectoryPath);
+    }
+
+    private async Task<SignedOwnershipDocument> ReadFreshnessAsync(Assignment assignment, HttpClient http, CancellationToken ct)
+    {
+        var challenge = controller.IssueOnlineChallenge();
+        var uri = new Uri(assignment.CloudOrigin, "/api/v2/edge/ownership/freshness");
+        using var post = new HttpRequestMessage(HttpMethod.Post, uri)
+        {
+            Content = JsonContent.Create(new FreshnessRequest("2.0", challenge,
+                WireJson.Sha256(grantDocument.Content)), options: WireJson.Options)
+        };
+        using var response = await http.SendAsync(post, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (response.StatusCode != HttpStatusCode.OK)
+            throw new OwnershipRefusedException("OWNERSHIP_ONLINE_FRESHNESS_REFUSED");
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        var bytes = new byte[65_537];
+        var length = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, ct);
+        if (length > 65_536)
+            throw new OwnershipRefusedException("OWNERSHIP_FRESHNESS_DOCUMENT_TOO_LARGE");
+
+        var signed = JsonSerializer.Deserialize<SignedOwnershipDocument>(bytes.AsSpan(0, length), WireJson.Options);
+        if (signed is not { Content.Length: > 0, DetachedCms.Length: > 0 })
+            throw new OwnershipRefusedException("OWNERSHIP_FRESHNESS_DOCUMENT_INVALID");
+        return signed;
     }
 
     internal static OwnershipAuthority LoadAuthority(string file, OwnershipAuthorityRole role)

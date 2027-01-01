@@ -7,16 +7,21 @@ namespace DeviceConnect.Edge.WindowsService.Enrollment;
 
 internal static class WindowsEnrollmentCutover
 {
-    internal static void Verify(Assignment current, Assignment replacement, WindowsEnrollmentService enrollment)
+    internal static async Task VerifyAsync(Assignment current, Assignment replacement, WindowsEnrollmentService enrollment,
+        CancellationToken cancellationToken)
     {
         if (enrollment.ApprovedRotation(replacement) is not { } rotation || !Matches(current, replacement, rotation))
             throw new InvalidDataException("The replacement assignment does not match the approved renewal.");
         if (HasJournalWork(current))
             throw new InvalidDataException("The previous assignment still has unresolved acquisition evidence.");
-        // Opening the binding validates the new signed ownership grant. Cloud freshness remains required before acquisition.
         if (WindowsOwnershipBinding.IsRequired)
         {
-            using var binding = WindowsOwnershipBinding.Load(replacement, rotation);
+            using var certificate = enrollment.OpenForApprovedAssignment(replacement)
+                ?? throw new InvalidDataException("The replacement credential is unavailable.");
+            using var binding = WindowsOwnershipBinding.Load(replacement, rotation, requireExistingCheckpoint: true);
+            using var handler = WindowsGatewayTls.CreateHandler(replacement, certificate, useProxy: false);
+            using var http = new HttpClient(handler, disposeHandler: false);
+            await binding.VerifyReplacementAsync(replacement, http, cancellationToken);
         }
     }
 
