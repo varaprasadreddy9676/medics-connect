@@ -158,7 +158,7 @@ def provision(work):
         openssl("x509", "-in", cloud[1], "-outform", "DER", "-out", edge / "cloud-root.cer")
 
     for group, names in {"ingress": ["localhost", "ingress"], "control": ["localhost", "control"],
-                         "consumer": ["consumer"], "auth": ["localhost", "keycloak"]}.items():
+                         "consumer": ["localhost", "consumer"], "auth": ["localhost", "keycloak"]}.items():
         server = leaf(pki / (group + "-server"), group, cloud, "serverAuth", names)
         if group == "auth":
             # Files individually bound read-only into the UID-1000 Keycloak image; the host parent is private.
