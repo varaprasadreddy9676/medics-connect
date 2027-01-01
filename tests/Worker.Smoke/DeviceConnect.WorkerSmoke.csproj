@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DeviceConnect.Infrastructure.Postgres/DeviceConnect.Infrastructure.Postgres.csproj" />
+    <ProjectReference Include="../../src/DeviceConnect.Cloud.Worker/DeviceConnect.Cloud.Worker.csproj" />
+    <ProjectReference Include="../../src/DeviceConnect.Plugin.SampleParser/DeviceConnect.Plugin.SampleParser.csproj" />
+    <None Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/001_ingress.sql" Link="001_ingress.sql" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/002_parse.sql" Link="002_parse.sql" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
