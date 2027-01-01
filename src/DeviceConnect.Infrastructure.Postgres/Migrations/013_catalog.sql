@@ -33,6 +33,8 @@ CREATE TABLE dc.catalog_package (
     publisher_id text NOT NULL,
     signer_digest text NOT NULL,
     signer_valid_until timestamptz NOT NULL,
+    trust_anchor_digest text NOT NULL CHECK (trust_anchor_digest ~ '^[0-9a-f]{64}$'),
+    chain_digests text[] NOT NULL CHECK (cardinality(chain_digests) BETWEEN 1 AND 8),
     submitter_id uuid NOT NULL,
     metadata jsonb NOT NULL,
     descriptor bytea NOT NULL CHECK (octet_length(descriptor) BETWEEN 1 AND 8192),
@@ -71,8 +73,21 @@ CREATE TABLE dc.catalog_event (
         REFERENCES dc.catalog_package
 );
 
+CREATE TABLE dc.catalog_gateway_download (
+    tenant_id uuid NOT NULL,
+    facility_id uuid NOT NULL,
+    gateway_id uuid NOT NULL,
+    archive_digest text NOT NULL CHECK (archive_digest ~ '^[0-9a-f]{64}$'),
+    expires_at timestamptz NOT NULL,
+    revoked_at timestamptz,
+    PRIMARY KEY (tenant_id, facility_id, gateway_id, archive_digest),
+    FOREIGN KEY (tenant_id, facility_id, gateway_id) REFERENCES dc.gateway_identity,
+    FOREIGN KEY (tenant_id, facility_id, archive_digest)
+        REFERENCES dc.catalog_package (tenant_id, facility_id, archive_digest)
+);
+
 DO $$ DECLARE table_name text; BEGIN
-    FOREACH table_name IN ARRAY ARRAY['catalog_publisher','catalog_package','catalog_event'] LOOP
+    FOREACH table_name IN ARRAY ARRAY['catalog_publisher','catalog_package','catalog_event','catalog_gateway_download'] LOOP
         EXECUTE format('ALTER TABLE dc.%I ENABLE ROW LEVEL SECURITY',table_name);
         EXECUTE format('ALTER TABLE dc.%I FORCE ROW LEVEL SECURITY',table_name);
         EXECUTE format($policy$
@@ -85,7 +100,8 @@ END $$;
 
 GRANT USAGE ON SCHEMA dc TO dc_catalog;
 GRANT EXECUTE ON FUNCTION dc.resolve_principal(text,text) TO dc_catalog;
-GRANT SELECT ON dc.catalog_publisher, dc.catalog_package, dc.catalog_event TO dc_catalog;
+GRANT EXECUTE ON FUNCTION dc.resolve_gateway(text) TO dc_catalog;
+GRANT SELECT ON dc.catalog_publisher, dc.catalog_package, dc.catalog_event, dc.catalog_gateway_download TO dc_catalog;
 GRANT INSERT ON dc.catalog_package, dc.catalog_event TO dc_catalog;
 GRANT UPDATE (state,revision,published_at) ON dc.catalog_package TO dc_catalog;
 COMMIT;

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Device Connect catalog preflight V3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "profileLockSha256",
+    "archiveSha256",
+    "hostVersion",
+    "sdkMajor",
+    "sdkMinor",
+    "platform",
+    "ring"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "3.0"
+    },
+    "profileLockSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "archiveSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "hostVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$",
+      "maxLength": 32
+    },
+    "sdkMajor": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "sdkMinor": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "platform": {
+      "enum": [
+        "linux-x64",
+        "linux-arm64"
+      ]
+    },
+    "ring": {
+      "enum": [
+        "CANARY",
+        "STABLE"
+      ]
+    }
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Device Connect signed catalog descriptor V3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "packageId",
+    "version",
+    "platform",
+    "archiveSha256",
+    "publisherId",
+    "manifestSha256",
+    "manufacturer",
+    "model",
+    "protocol",
+    "dependencies"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "3.0"
+    },
+    "packageId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.-]{0,63}$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$",
+      "maxLength": 32
+    },
+    "platform": {
+      "enum": [
+        "linux-x64",
+        "linux-arm64"
+      ]
+    },
+    "archiveSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "publisherId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9.-]{0,63}$"
+    },
+    "manifestSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "manufacturer": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 ._:/+-]+$",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 ._:/+-]+$",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "protocol": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9 ._:/+-]+$",
+      "minLength": 1,
+      "maxLength": 96
+    },
+    "dependencies": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "catalog-descriptor.v3.schema.json#/$defs/dependency"
+      }
+    }
+  },
+  "$defs": {
+    "dependency": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packageId",
+        "version",
+        "platform",
+        "archiveSha256"
+      ],
+      "properties": {
+        "packageId": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9.-]{0,63}$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+[.][0-9]+[.][0-9]+$",
+          "maxLength": 32
+        },
+        "platform": {
+          "enum": [
+            "linux-x64",
+            "linux-arm64"
+          ]
+        },
+        "archiveSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    }
+  }
+}
