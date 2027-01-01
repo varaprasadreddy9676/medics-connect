@@ -13,7 +13,8 @@ import shutil
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bootstrap
-from local_http import CONTROL, CONTEXT_SCOPES, DEV, ISSUER, request, service_token, wait_for_idp
+from bootstrap import CONTEXT_SCOPES, DEV, ISSUER
+from local_http import CONTROL, request, service_token, wait_for_idp
 
 
 ROOT = Path(__file__).resolve().parents[2]
