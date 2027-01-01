@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, build-04-relay, scale-smoke, remaining]
+        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, scale-smoke, remaining]
 permissions:
   contents: read
 jobs:
@@ -265,3 +265,17 @@ jobs:
           if test -f .dev/compose.env; then
             ./ops/compose.sh down --volumes --remove-orphans
           fi
+  windows-enrollment:
+    name: Windows nonexportable key enrollment primitives
+    if: inputs.selection == 'windows-enrollment'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify native CNG and DPAPI on the disposable Windows runner
+        run: dotnet run --project tests/Windows.EnrollmentProbe -c Release -p:RestoreLockedMode=true -- --synthetic
