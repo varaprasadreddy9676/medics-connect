@@ -1,0 +1,54 @@
+# Private receiving application reference
+
+Run the full synthetic private relay proof on a disposable non-root Linux
+workstation with the local Docker daemon, Docker Compose, Python 3, OpenSSL and
+GNU timeout:
+
+```sh
+./scripts/test-relay-reference.sh
+```
+
+The launcher builds the existing cloud relay API, Linux relay, and independent
+`DeviceConnect.Consumer.RelayReference` receiving application. It creates a
+disposable PostgreSQL database and scopes one synthetic event to one enrolled
+relay, destination and exact route epoch. It creates separate cloud and target
+CAs, distinct relay client certificates for each side, one operator certificate
+for the receiving application, and a non-TLS signing key owned by that
+application. The launcher installs no certificate into the host trust store
+and publishes no container port.
+
+The preparation script configures the receiving signer and authorizes the exact
+certificate pin in two places. It seeds the SHA-256 DER certificate fingerprint
+in `dc.relay_target_signer` for the test tenant, facility, route and target after
+applying migration 017. It sets the identical `targetReceiptSignerSha256` pin in
+the protected relay configuration. The cloud verifies approval scope,
+independent signer identity, exact receipt bytes and current authorization.
+The relay can read the signer fingerprint and public proof but has no access to
+the target application signing key.
+
+The receiver's scoped relay mTLS identity can stage only the configured
+synthetic revision and query its exact receipt. The receiver commits original
+bytes and transport identity to SQLite before returning HTTP 202. The separate
+fixture operator identity can perform the explicit Save on the same event.
+That operation commits the original application record and a detached signed
+application receipt in one durable transaction. Repeat Save returns the first
+outcome.
+
+The cloud listener and the receiving application use disjoint internal Docker
+networks. The relay attaches to both. The launcher checks the network
+attachments and verifies a TCP connection to the already observed target fails
+from the cloud service's network namespace. It verifies a stable durable
+handoff and one target transport while the application receipt remains absent.
+It then kills the relay, explicitly Saves the staged result with the separate
+receiver operator identity, restarts the receiver to check its durable
+application record, and restarts the relay. The relay submits the original
+signed receipt and retains the cloud acceptance. The launcher checks one
+transport attempt, one actual receiving application record, one cloud
+handoff, and one exact application receipt with the same event ID, receipt ID
+and signed envelope digest. There are no private partner endpoints or real
+patient data in the fixture.
+
+The receiving app and deployment are a synthetic reference. Real partner
+permissions, credential provisioning and target-specific application commit
+semantics require the authorized site integration and matching deployment
+evidence.

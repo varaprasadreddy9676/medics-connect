@@ -141,6 +141,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Windows.EnrollmentProbe", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Studio.Tests", "tests\Studio.Tests\Studio.Tests.csproj", "{5091DAB3-6D6D-41F7-95B0-6725CFD4776D}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceConnect.Consumer.RelayReference", "src\DeviceConnect.Consumer.RelayReference\DeviceConnect.Consumer.RelayReference.csproj", "{90725F51-B264-4A50-B73F-648227CF3640}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -883,6 +885,18 @@ Global
 		{5091DAB3-6D6D-41F7-95B0-6725CFD4776D}.Release|x64.Build.0 = Release|Any CPU
 		{5091DAB3-6D6D-41F7-95B0-6725CFD4776D}.Release|x86.ActiveCfg = Release|Any CPU
 		{5091DAB3-6D6D-41F7-95B0-6725CFD4776D}.Release|x86.Build.0 = Release|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Debug|x64.Build.0 = Debug|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Debug|x86.Build.0 = Debug|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Release|Any CPU.Build.0 = Release|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Release|x64.ActiveCfg = Release|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Release|x64.Build.0 = Release|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Release|x86.ActiveCfg = Release|Any CPU
+		{90725F51-B264-4A50-B73F-648227CF3640}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -955,5 +969,6 @@ Global
 		{FCE78E23-0B55-42E4-9F5F-C5E9C84B5B4A} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{E201A8D4-23B8-4DEC-B60B-9200D1F19E40} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{5091DAB3-6D6D-41F7-95B0-6725CFD4776D} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{90725F51-B264-4A50-B73F-648227CF3640} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

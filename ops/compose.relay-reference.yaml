@@ -1,0 +1,71 @@
+x-fixture-app: &fixture-app
+  user: "${DC_RELAY_FIXTURE_UID:?}:${DC_RELAY_FIXTURE_GID:?}"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  tmpfs: [/tmp]
+  init: true
+
+services:
+  relay-fixture-postgres:
+    image: postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    env_file: ["${DC_RELAY_FIXTURE_DIR:?}/postgres.env"]
+    volumes: [pg-state:/var/lib/postgresql]
+    networks: [fixture_storage]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -q -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 2s
+      retries: 25
+
+  relay-fixture-cloud:
+    <<: *fixture-app
+    build:
+      context: "${DC_RELAY_FIXTURE_REPO:?}"
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.RelayApi
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.RelayApi.dll]
+    env_file: ["${DC_RELAY_FIXTURE_DIR:?}/cloud.env"]
+    volumes: ["${DC_RELAY_FIXTURE_DIR:?}/cloud:/configuration:ro"]
+    networks: [fixture_storage, fixture_uplink]
+
+  relay-fixture-receiver:
+    <<: *fixture-app
+    build:
+      context: "${DC_RELAY_FIXTURE_REPO:?}"
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Consumer.RelayReference
+    entrypoint: [dotnet, /app/DeviceConnect.Consumer.RelayReference.dll, --serve, /configuration]
+    volumes:
+      - "${DC_RELAY_FIXTURE_DIR:?}/target:/configuration:ro"
+      - "${DC_RELAY_FIXTURE_DIR:?}/target-state:/data:rw"
+    networks:
+      fixture_private_target:
+        ipv4_address: 172.29.246.10
+
+  relay-fixture-runner:
+    <<: *fixture-app
+    build:
+      context: "${DC_RELAY_FIXTURE_REPO:?}"
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Relay
+    entrypoint: [dotnet, /app/DeviceConnect.Relay.dll, --reference, /configuration]
+    volumes:
+      - "${DC_RELAY_FIXTURE_DIR:?}/relay:/configuration:ro"
+      - "${DC_RELAY_FIXTURE_DIR:?}/relay-state:/data:rw"
+    networks: [fixture_uplink, fixture_private_target]
+
+networks:
+  fixture_storage: { internal: true }
+  fixture_uplink: { internal: true }
+  fixture_private_target:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.246.0/28
+
+volumes:
+  pg-state:
