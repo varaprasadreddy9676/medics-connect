@@ -107,13 +107,45 @@ try
     signed.ComputeSignature(new CmsSigner(assignmentSigner), silent: true);
     var approved = Assignment.Read(assignmentSigner.RawData, assignmentBytes, signed.Encode(), profileLock);
     var complete = attempt with { Certificate = reply };
-    Require(WindowsEnrollmentService.MatchesAssignment(trust, approved, complete), "signed assignment selects the issued credential");
-    Require(!WindowsEnrollmentService.MatchesAssignment(trust, approved with { FacilityId = null }, complete) &&
-        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { FacilityId = Guid.NewGuid() }, complete) &&
-        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { GatewayId = Guid.NewGuid() }, complete) &&
-        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { TenantId = Guid.NewGuid() }, complete) &&
-        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { GatewayCertificateSha256 = new string('0', 64) }, complete),
+    Require(WindowsEnrollmentService.SelectCredential(trust, approved, complete, now) == reply,
+        "signed assignment selects the issued credential");
+    Require(WindowsEnrollmentService.SelectCredential(trust, approved with { FacilityId = null }, complete, now) is null &&
+        WindowsEnrollmentService.SelectCredential(trust, approved with { FacilityId = Guid.NewGuid() }, complete, now) is null &&
+        WindowsEnrollmentService.SelectCredential(trust, approved with { GatewayId = Guid.NewGuid() }, complete, now) is null &&
+        WindowsEnrollmentService.SelectCredential(trust, approved with { TenantId = Guid.NewGuid() }, complete, now) is null &&
+        WindowsEnrollmentService.SelectCredential(trust,
+            approved with { GatewayCertificateSha256 = new string('0', 64) }, complete, now) is null,
         "the issued credential is unavailable for a different or incomplete signed binding");
+
+    var renewalPolicy = policy with { PriorCertificateSha256 = reply.CertificateSha256 };
+    using var renewalTrust = WindowsEnrollmentTrust.Create(renewalPolicy, httpsCa.RawData, issuer.RawData);
+    Require(WindowsEnrollmentService.CanStartRenewal(renewalTrust, complete) &&
+        WindowsEnrollmentService.SelectCredential(renewalTrust, approved, complete, now) == reply,
+        "approved prior remains usable before the renewal attempt starts");
+    using var changedTrust = WindowsEnrollmentTrust.Create(renewalPolicy with { Origin = "https://localhost:9447/" },
+        httpsCa.RawData, issuer.RawData);
+    Require(!WindowsEnrollmentService.CanStartRenewal(changedTrust, complete), "renewal cannot change the established trust scope");
+
+    var renewing = attempt with { GrantId = Guid.NewGuid().ToString("D"), PolicySha256 = renewalTrust.Fingerprint,
+        CredentialScopeSha256 = renewalTrust.CredentialScopeSha256, PreviousCertificate = reply };
+    using var newLeaf = Issue(issuer, otherKey, policy.GatewayId);
+    var renewed = Receipt(newLeaf) with { GrantId = renewing.GrantId, PriorOverlapUntilUtc = WireJson.Utc(now.AddMinutes(10)) };
+    Require(WindowsEnrollmentService.ValidateIssued(renewalTrust, renewing, renewed, otherKey, now),
+        "renewal verifies a new key and bounded old-certificate overlap");
+    Require(WindowsEnrollmentService.SelectCredential(renewalTrust, approved, renewing, now) == reply,
+        "pending renewal leaves the prior certificate available to the old assignment");
+    var afterRenewal = renewing with { Certificate = renewed };
+    Require(WindowsEnrollmentService.SelectCredential(renewalTrust, approved, afterRenewal, now) == reply &&
+        WindowsEnrollmentService.SelectCredential(renewalTrust, approved, afterRenewal, now.AddMinutes(10)) is null &&
+        WindowsEnrollmentService.SelectCredential(renewalTrust,
+            approved with { GatewayCertificateSha256 = renewed.CertificateSha256 }, afterRenewal, now) == renewed,
+        "only the matching signed assignment selects each credential before and after overlap");
+    using (state.Lock())
+    {
+        state.Write(afterRenewal);
+        Require(new WindowsEnrollmentState(statePath, _ => { }).Read() == afterRenewal,
+            "the renewal and retained prior credential survive one atomic state write");
+    }
 
     using var attached = leaf.CopyWithPrivateKey(key);
     Require(attached.HasPrivateKey, "certificate attaches to system-owned key reference");

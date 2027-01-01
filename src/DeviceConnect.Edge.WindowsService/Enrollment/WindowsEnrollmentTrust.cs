@@ -38,6 +38,8 @@ internal sealed class WindowsEnrollmentTrust : IDisposable
 
     internal EnrollmentPolicy Policy { get; }
     internal string Fingerprint => WireJson.Sha256(JsonSerializer.SerializeToUtf8Bytes(Policy, WireJson.Options));
+    internal string CredentialScopeSha256 => WireJson.Sha256(
+        JsonSerializer.SerializeToUtf8Bytes(Policy with { PriorCertificateSha256 = null }, WireJson.Options));
     internal Uri RedeemUri => new(new Uri(Policy.Origin), "/api/v2/enrollment/redeem-scoped");
 
     internal static WindowsEnrollmentTrust? ReadInstalled()

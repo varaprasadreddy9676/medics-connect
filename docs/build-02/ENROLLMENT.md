@@ -111,3 +111,29 @@ bound assignment with `-ExpectedActivatedCertificateSha256`. Supply
 acquisition to require fresh journal receipt evidence. Preserve the matching
 cloud capture record in the site test. Graphical grant entry and live Windows
 activation still require field validation.
+
+### Renew an activated Windows credential
+
+Before changing the protected enrollment policy, check the completed
+`--enrollment-status` on the gateway. The site's administrator updates
+`priorCertificateSha256` to that exact certificate fingerprint, retaining the
+approved origin, certificate pins and tenant, facility and gateway. Obtain a
+new approved renewal grant for that same fingerprint and deliver it through the
+existing administrator-only command.
+
+The Windows service uses the prior machine key for HTTPS client
+authentication and persists a new nonexportable key and exact proof before
+sending the request. An interrupted attempt requires the original renewal
+grant. The original signed assignment can continue using the prior
+credential until the cloud-approved overlap ends. The replacement
+credential becomes active for acquisition only after the matching signed
+assignment and, where required, ownership grant are installed. The operator
+should rehearse renewal and assignment cutover inside the overlap on an
+isolated site gateway.
+
+Use `test-windows-enrollment-channel.ps1` with the renewal grant to check an
+exact repeat returns the same renewed certificate. After switching the signed
+assignment, check the new effective fingerprint and a fresh cloud receipt.
+The Windows enrollment probe also checks that persisted prior and renewed
+credentials remain distinct across reload and that the prior credential
+cannot be selected at overlap expiry.

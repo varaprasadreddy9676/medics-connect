@@ -34,7 +34,12 @@ internal sealed class WindowsEnrollmentService
             if (attempt is null)
                 return new(EnrollmentStage.Ready, "OPERATOR_GRANT_REQUIRED");
             if (attempt.PolicySha256 != trust.Fingerprint)
-                return new(EnrollmentStage.Held, "APPROVED_POLICY_CHANGED");
+            {
+                using var prior = CanStartRenewal(trust, attempt) && attempt.Certificate is { } approved
+                    ? OpenBoundCertificate(trust, approved, DateTimeOffset.UtcNow) : null;
+                return prior is not null ? new(EnrollmentStage.Ready, "RENEWAL_GRANT_REQUIRED") :
+                    new(EnrollmentStage.Held, "APPROVED_POLICY_CHANGED");
+            }
             if (attempt.HoldReason is { } reason)
                 return new(EnrollmentStage.Held, reason);
             if (attempt.Certificate is null)
@@ -92,25 +97,36 @@ internal sealed class WindowsEnrollmentService
             return new(EnrollmentStage.NotConfigured, "APPROVED_TRUST_REQUIRED");
         using var locked = state.Lock();
         var attempt = state.Read();
+        var now = DateTimeOffset.UtcNow;
+        var previous = attempt?.PreviousCertificate;
+        if (attempt is not null && attempt.GrantId != grant.GrantId && CanStartRenewal(trust, attempt))
+        {
+            previous = attempt.Certificate;
+            attempt = null;
+        }
         if (attempt is not null && (attempt.PolicySha256 != trust.Fingerprint || attempt.GrantId != grant.GrantId ||
             attempt.CodeSha256 != codeDigest || attempt.NonceSha256 != nonceDigest || attempt.GrantExpiresAtUtc != grant.ExpiresAtUtc))
             return new(EnrollmentStage.Held, "EXACT_PENDING_GRANT_REQUIRED");
+        if (attempt is { HoldReason: { } reason })
+            return new(EnrollmentStage.Held, reason);
         if (attempt is { Certificate: not null })
             return VerifyCompleted(trust, attempt);
-        var now = DateTimeOffset.UtcNow;
         // A pending request can reconcile a response lost around expiry. The server still checks its replay window.
         if (expiry <= now - (attempt is null ? TimeSpan.Zero : TimeSpan.FromMinutes(10)) || expiry > now.AddMinutes(15))
             return new(EnrollmentStage.Held, "GRANT_RECONCILIATION_REQUIRED");
 
         var priorFingerprint = trust.Policy.PriorCertificateSha256;
-        using var prior = priorFingerprint is null ? null : FindPriorCertificate(priorFingerprint);
-        if (priorFingerprint is not null && prior is null)
+        using var prior = previous is not null
+            ? previous.CertificateSha256 == priorFingerprint ? OpenBoundCertificate(trust, previous, now) : null
+            : priorFingerprint is null ? null : FindPriorCertificate(priorFingerprint);
+        if ((priorFingerprint is not null || previous is not null) && prior is null)
             return new(EnrollmentStage.Held, "APPROVED_PRIOR_CERTIFICATE_UNAVAILABLE");
         using var key = WindowsEnrollmentKey.Open(trust.Policy, grant.GrantId, create: attempt is null);
         if (attempt is null)
         {
             var (csr, proof) = WindowsEnrollmentKey.PrepareRequest(key, Guid.Parse(grant.GrantId), grant.Nonce);
-            attempt = new("2.0", trust.Fingerprint, grant.GrantId, codeDigest, nonceDigest, grant.ExpiresAtUtc, csr, proof, null, null);
+            attempt = new("2.0", trust.Fingerprint, grant.GrantId, codeDigest, nonceDigest, grant.ExpiresAtUtc, csr, proof,
+                null, null, trust.CredentialScopeSha256, previous);
             state.Write(attempt); // Persist this exact proof and CSR before any network request.
         }
 
@@ -150,9 +166,11 @@ internal sealed class WindowsEnrollmentService
     private EnrollmentProgress VerifyCompleted(WindowsEnrollmentTrust trust, EnrollmentAttempt attempt)
     {
         using var key = WindowsEnrollmentKey.Open(trust.Policy, attempt.GrantId, create: false);
-        return ValidateIssued(trust, attempt, attempt.Certificate, key, DateTimeOffset.UtcNow)
-            ? Ready(attempt.Certificate!)
-            : new(EnrollmentStage.Held, "ENROLLMENT_CERTIFICATE_REPAIR_REQUIRED");
+        if (!ValidateIssued(trust, attempt, attempt.Certificate, key, DateTimeOffset.UtcNow))
+            return new(EnrollmentStage.Held, "ENROLLMENT_CERTIFICATE_REPAIR_REQUIRED");
+        if (attempt.CredentialScopeSha256 is null && attempt.PolicySha256 == trust.Fingerprint)
+            state.Write(attempt with { CredentialScopeSha256 = trust.CredentialScopeSha256 });
+        return Ready(attempt.Certificate!);
     }
 
     // An already verified signed assignment is still the authority for activating this credential.
@@ -161,23 +179,58 @@ internal sealed class WindowsEnrollmentService
         using var trust = WindowsEnrollmentTrust.ReadInstalled();
         if (trust is null)
             return null;
-        using var locked = state.Lock();
+        // Activation reads one immutable file snapshot while the renewal request holds the writer lock.
         var attempt = state.Read();
-        if (attempt is not { Certificate: { } issued } || !MatchesAssignment(trust, assignment, attempt))
-            return null;
-        using var key = WindowsEnrollmentKey.Open(trust.Policy, attempt.GrantId, create: false);
-        if (!ValidateIssued(trust, attempt, issued, key, DateTimeOffset.UtcNow))
-            return null;
-        using var publicCertificate = X509CertificateLoader.LoadCertificate(Convert.FromBase64String(issued.CertificateDerBase64));
-        return publicCertificate.CopyWithPrivateKey(key);
+        var now = DateTimeOffset.UtcNow;
+        var issued = attempt is null ? null : SelectCredential(trust, assignment, attempt, now);
+        return issued is null ? null : OpenBoundCertificate(trust, issued, now);
     }
 
-    internal static bool MatchesAssignment(WindowsEnrollmentTrust trust, Assignment assignment, EnrollmentAttempt attempt) =>
-        assignment.FacilityId is { } facility && facility != Guid.Empty &&
-        trust.Policy.TenantId == assignment.TenantId.ToString("D") && trust.Policy.FacilityId == facility.ToString("D") &&
-        trust.Policy.GatewayId == assignment.GatewayId.ToString("D") &&
-        attempt is { HoldReason: null, Certificate: { } issued } && attempt.PolicySha256 == trust.Fingerprint &&
-        issued.CertificateSha256 == assignment.GatewayCertificateSha256;
+    internal static bool CanStartRenewal(WindowsEnrollmentTrust trust, EnrollmentAttempt attempt) =>
+        attempt is { HoldReason: null, Certificate: { } issued } &&
+        attempt.PolicySha256 != trust.Fingerprint &&
+        (attempt.CredentialScopeSha256 ?? attempt.PolicySha256) == trust.CredentialScopeSha256 &&
+        trust.Policy.PriorCertificateSha256 == issued.CertificateSha256 &&
+        issued.TenantId == trust.Policy.TenantId && issued.FacilityId == trust.Policy.FacilityId &&
+        issued.GatewayId == trust.Policy.GatewayId;
+
+    internal static EnrollmentCertificateV2? SelectCredential(WindowsEnrollmentTrust trust, Assignment assignment,
+        EnrollmentAttempt attempt, DateTimeOffset now)
+    {
+        if (assignment.FacilityId is not { } facility || facility == Guid.Empty ||
+            trust.Policy.TenantId != assignment.TenantId.ToString("D") ||
+            trust.Policy.FacilityId != facility.ToString("D") || trust.Policy.GatewayId != assignment.GatewayId.ToString("D"))
+            return null;
+
+        if (attempt is { HoldReason: null, Certificate: { } issued } &&
+            (attempt.PolicySha256 == trust.Fingerprint || CanStartRenewal(trust, attempt)) &&
+            issued.CertificateSha256 == assignment.GatewayCertificateSha256)
+            return issued;
+
+        if (attempt.PolicySha256 != trust.Fingerprint || attempt.PreviousCertificate is not { } previous ||
+            previous.CertificateSha256 != trust.Policy.PriorCertificateSha256 ||
+            previous.CertificateSha256 != assignment.GatewayCertificateSha256)
+            return null;
+
+        var overlapIsActive = attempt.Certificate is null ||
+            (TryParseExactUtc(attempt.Certificate.PriorOverlapUntilUtc, out var overlap) && now < overlap);
+        return overlapIsActive ? previous : null;
+    }
+
+    private static X509Certificate2? OpenBoundCertificate(WindowsEnrollmentTrust trust, EnrollmentCertificateV2 issued,
+        DateTimeOffset now)
+    {
+        if (issued.SchemaVersion != "2.0" || !WireJson.IsId(issued.GrantId) || issued.TenantId != trust.Policy.TenantId ||
+            issued.FacilityId != trust.Policy.FacilityId || issued.GatewayId != trust.Policy.GatewayId ||
+            !TryParseExactUtc(issued.ValidUntilUtc, out var expires) || expires <= now ||
+            !EnrollmentV2.TryBase64(issued.CertificateDerBase64, 8192, out var der) ||
+            WireJson.Sha256(der) != issued.CertificateSha256)
+            return null;
+        using var key = WindowsEnrollmentKey.Open(trust.Policy, issued.GrantId, create: false);
+        using var certificate = X509CertificateLoader.LoadCertificate(der);
+        return !certificate.HasPrivateKey && expires.UtcDateTime == certificate.NotAfter.ToUniversalTime() &&
+            trust.VerifyCertificate(certificate, key, now) ? certificate.CopyWithPrivateKey(key) : null;
+    }
 
     private static EnrollmentProgress Ready(EnrollmentCertificateV2 issued) =>
         new(EnrollmentStage.CertificateReady, "SIGNED_ASSIGNMENT_ACTIVATION_REQUIRED", issued.CertificateSha256, issued.ValidUntilUtc);
