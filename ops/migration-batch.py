@@ -6,7 +6,7 @@ from pathlib import Path
 MIGRATIONS = Path(__file__).resolve().parent.parent / "src/DeviceConnect.Infrastructure.Postgres/Migrations"
 FILES = ("001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql")
 selection = sys.argv[1:]
-phases = {"--build-02": 2, "--build-03": 3, "--build-04": 4, "--build-05": 5,
+phases = {"--build-02": 2, "--private-capture": 2, "--build-03": 3, "--build-04": 4, "--build-05": 5,
           "--build-04-correction-intake": 4, "--build-04-his-capture": 4, "--build-04-his-direct": 4,
           "--build-04-his-artifact": 4, "--build-04-correction-publication": 4}
 phase = phases.get(selection[0]) if len(selection) == 1 else None
@@ -24,7 +24,7 @@ if phase is not None:
     if selection == ["--build-04-correction-publication"]:
         FILES = (*FILES, "022_capture_correction_assertion.sql", "024_capture_direct_route.sql",
                  "028_capture_correction_publication.sql", "029_capture_correction_route_lock.sql")
-    if selection[0] in {"--build-04-his-capture", "--build-04-his-direct", "--build-04-his-artifact"}:
+    if selection[0] in {"--private-capture", "--build-04-his-capture", "--build-04-his-direct", "--build-04-his-artifact"}:
         FILES = (*FILES, "023_capture_operator_cancel.sql")
     if selection == ["--build-04-his-direct"]:
         FILES = (*FILES, "024_capture_direct_route.sql", "025_capture_direct_delivery.sql",
@@ -34,7 +34,7 @@ if phase is not None:
     if phase >= 5:
         FILES = (*FILES, "018_studio_registry.sql", "021_studio_handoff_actor.sql")
 elif selection:
-    raise SystemExit("Usage: ./scripts/migrate.sh [--build-02|--build-03|--build-04|--build-05|"
+    raise SystemExit("Usage: ./scripts/migrate.sh [--build-02|--private-capture|--build-03|--build-04|--build-05|"
                      "--build-04-correction-intake|--build-04-correction-publication|--build-04-his-capture|"
                      "--build-04-his-direct|--build-04-his-artifact]")
 print("""BEGIN;

@@ -159,8 +159,10 @@ record result before dependent workflows are enabled.
 ## Opt in to V2 capture
 
 Use `ops/production/compose.capture.yaml` with the base Compose file for
-the private V2 capture plane. It enables ownership freshness, issuance
-and capture and connects a separate facility-scoped capture worker. Its
+the private V2 capture plane. It enables ownership freshness, issuance,
+and capture with a separate facility-scoped capture worker. The originating
+operator can retrieve command status and approved results and cancel a
+request before gateway acceptance and before its deadline. The worker's
 dedicated network needs PostgreSQL and DNS only. Use the capture overlay
 in place of the V1 parser-worker overlay for this deployment.
 
@@ -170,7 +172,7 @@ passfile as for the baseline.
 
 ```bash
 set -o pipefail
-python3 ops/migration-batch.py --build-02 | psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance'
+python3 ops/migration-batch.py --private-capture | psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance'
 psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance' -f ops/production/capture-roles.sql
 ```
 
@@ -179,8 +181,8 @@ grant that login only its approved tenant and facility through
 `dc.worker_scope_grant`. Configure the exact approved worker actor and
 parser deployment in the capture fields of the site environment file.
 The capture worker mounts the existing isolated parser runtime directory
-read-only. The parser process owns the socket and nonce. Give the dedicated group 16531 read and
-connect access, with no write access to parser code or configuration.
+read-only. The parser process owns the socket and nonce. Give group 16531
+read and connect access, with no write access to parser code or configuration.
 The worker reads `/ipc/deployments.json` with the approved plugin ID,
 package version and digests, and the socket and nonce paths under `/ipc`.
 
@@ -197,6 +199,13 @@ approved trust configuration according to the site enrollment process.
 Add `-f ops/production/compose.capture.yaml` to the render and launch
 commands above. The plan guard checks the exact flag combination,
 separate signing files, dedicated worker role and read-only parser mount.
+For an existing V2 capture deployment, apply the same checksum-tracked
+migration batch before restarting Control with the updated overlay.
+Provision `capture:request` for the approved operator and facility.
+The existing disposable operator check can be run with
+`DC_TEST_CAPTURE_OPERATOR_COMMANDS=1 ./scripts/test-build-02.sh capture-worker`.
+It uses the reference parser and a separate test database.
+
 The shipped capture parser covers the synthetic reference profile.
 Qualifying the actual instrument, parser package and site HIS route
 requires separate evidence. This overlay enables the capture plane.

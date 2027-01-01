@@ -78,6 +78,16 @@ def main():
             raise AssertionError(f"Checked-in {label} profile did not pass. {result.stderr}")
         print(f"PASS rendered {label}")
 
+    migration_batch = subprocess.check_output(
+        [sys.executable, str(HERE.parent / "migration-batch.py"), "--private-capture"], text=True, timeout=10)
+    baseline_marker = "VALUES ('014_canonical_capture.sql',"
+    cancel_marker = "VALUES ('023_capture_operator_cancel.sql',"
+    if migration_batch.count(baseline_marker) != 1 or migration_batch.count(cancel_marker) != 1 or (
+        migration_batch.index(baseline_marker) >= migration_batch.index(cancel_marker)
+    ):
+        raise AssertionError("The private capture migration must include cancellation after the canonical capture schema.")
+    print("PASS private capture migration includes operator cancellation.")
+
     ingress = ("services", "ingress")
     control = ("services", "control")
     runner = ("services", "worker")
@@ -126,6 +136,8 @@ def main():
          "environment differs"),
         ("capture missing ingress activation", capture, ingress + ("environment", "DC_ENABLE_CAPTURE_V2"), "false",
          "environment differs"),
+        ("capture missing operator status and cancellation", capture,
+         control + ("environment", "DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2"), "false", "environment differs"),
         ("foreign capture signer file", capture, ("secrets", "control_capture_key", "file"),
          capture["secrets"]["ingress_ownership_key"]["file"], "role-specific paths"),
         ("unapproved capture signer mount", capture, control + ("environment", "DC_CAPTURE_SIGNER_KEY"),

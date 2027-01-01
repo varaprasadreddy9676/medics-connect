@@ -63,6 +63,7 @@ CAPTURE_ENV = {
     },
     "control": {
         "DC_ENABLE_ISSUANCE_V2": "true", "DC_ENABLE_CAPTURE_V2": "true",
+        "DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2": "true",
         "DC_CAPTURE_SIGNER_CERTIFICATE": "/run/secrets/control_capture_certificate",
         "DC_CAPTURE_SIGNER_KEY": "/run/secrets/control_capture_key",
     },
