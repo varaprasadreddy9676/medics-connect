@@ -11,6 +11,7 @@ IMAGES = {
     "control": "DeviceConnect.Cloud.ControlApi",
     "worker": "DeviceConnect.Cloud.Worker",
     "capture_worker": "DeviceConnect.Cloud.CaptureWorker",
+    "relay": "DeviceConnect.Cloud.RelayApi",
 }
 SECRET_FILES = {
     "ingress_settings": "ingress/appsettings.Production.json",
@@ -21,6 +22,10 @@ SECRET_FILES = {
     "control_pgpass": "control/pgpass",
     "worker_pgpass": "worker/pgpass",
     "capture_worker_pgpass": "capture-worker/pgpass",
+    "relay_settings": "relay/appsettings.Production.json",
+    "relay_tls": "relay/server.pfx",
+    "relay_pgpass": "relay/pgpass",
+    "relay_client_ca": "trust/relay-client-ca.pem",
     "ingress_ownership_certificate": "ingress/ownership-signer.pem",
     "ingress_ownership_key": "ingress/ownership-signer.key",
     "control_capture_certificate": "control/capture-signer.pem",
@@ -34,10 +39,12 @@ SECRET_SOURCES = {
     "control": {"control_settings", "control_tls", "control_pgpass", "oidc_ca", "postgres_ca"},
     "worker": {"worker_pgpass", "postgres_ca"},
     "capture_worker": {"capture_worker_pgpass", "postgres_ca"},
+    "relay": {"relay_settings", "relay_tls", "relay_pgpass", "relay_client_ca", "postgres_ca"},
 }
 DATABASE_KEYS = {
     "ingress": "DC_INGRESS_DATABASE", "control": "DC_CONTROL_DATABASE",
     "worker": "DC_WORKER_POSTGRES", "capture_worker": "DC_CAPTURE_WORKER_POSTGRES",
+    "relay": "DC_RELAY_DATABASE",
 }
 WORKER_GROUPS = {"worker": "16530", "capture_worker": "16531"}
 SCOPED_IDS = {
@@ -60,15 +67,22 @@ CAPTURE_ENV = {
         "DC_CAPTURE_SIGNER_KEY": "/run/secrets/control_capture_key",
     },
 }
-HTTPS_ENV = {
+WEB_RUNTIME_ENV = {
     "DOTNET_EnableDiagnostics": "0",
     "ASPNETCORE_ENVIRONMENT": "Production",
     "Logging__LogLevel__Default": "Warning",
     "Logging__LogLevel__Microsoft.AspNetCore": "Warning",
     "Logging__LogLevel__Microsoft.IdentityModel": "Warning",
     "Logging__LogLevel__Npgsql": "Warning",
+}
+HTTPS_ENV = {
+    **WEB_RUNTIME_ENV,
     **{f"DC_ENABLE_{feature}": "false" for feature in (
         "ARTIFACT_V2", "ISSUANCE_V2", "OWNERSHIP_V2", "CAPTURE_V2", "STUDIO_SYNTHETIC")},
+}
+RELAY_CORRECTION_ENV = {
+    "DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2": "true",
+    "DC_ENABLE_CAPTURE_CORRECTION_PUBLICATION_V2": "1",
 }
 SERVICE_ENV = {
     "ingress": {
@@ -81,6 +95,10 @@ SERVICE_ENV = {
     },
     "worker": {"DOTNET_EnableDiagnostics": "0", "DC_WORKER_PARSERS_FILE": "/ipc/deployments.json"},
     "capture_worker": {"DOTNET_EnableDiagnostics": "0", "DC_CAPTURE_WORKER_PARSERS_FILE": "/ipc/deployments.json"},
+    "relay": {
+        **WEB_RUNTIME_ENV, "DC_RELAY_BIND_ADDRESS": "0.0.0.0", "DC_RELAY_PORT": "8445",
+        "DC_RELAY_CLIENT_CA": "/run/secrets/relay_client_ca", "DC_RELAY_SERVER_PFX": "/run/secrets/relay_tls",
+    },
 }
 SERVICE_KEYS = {
     "cap_drop", "cpus", "command", "entrypoint", "environment", "image", "init", "logging", "mem_limit",
@@ -112,7 +130,7 @@ def validate_database(environment, name):
     fields = environment[DATABASE_KEYS[name]].split(";")
     parameters = dict(field.split("=", 1) for field in fields)
     host = parameters.pop("Host", "")
-    pools = {"ingress": "40", "control": "24", "worker": "8", "capture_worker": "8"}
+    pools = {"ingress": "40", "control": "24", "worker": "8", "capture_worker": "8", "relay": "8"}
     require(len(parameters) == len(fields) - 1 and dns_name(host) and parameters == {
         "Database": "device_connect", "Username": f"dc_{name}_login", "Passfile": f"/run/secrets/{name}_pgpass",
         "SSL Mode": "VerifyFull", "Root Certificate": "/run/secrets/postgres_ca",
@@ -121,8 +139,10 @@ def validate_database(environment, name):
     }, f"{name} must use its exact scoped database login, bounds and verified TLS without parameter logging.")
 
 
-def validate_environment(environment, name, capture_enabled):
+def validate_environment(environment, name, capture_enabled, relay_enabled):
     static = SERVICE_ENV[name] | (CAPTURE_ENV.get(name, {}) if capture_enabled else {})
+    if relay_enabled and name == "control":
+        static |= RELAY_CORRECTION_ENV
     specific = {"DC_OIDC_AUTHORITY", "DC_OIDC_AUDIENCE"} if name == "control" else SCOPED_IDS.get(name, set())
     require(set(environment) == set(static) | specific | {DATABASE_KEYS[name]}
             and all(environment[key] == value for key, value in static.items()),
@@ -165,8 +185,10 @@ def validate(plan):
     names = set(services)
     require(all(key in {"name", "services", "networks", "secrets"} or key.startswith("x-") for key in plan)
             and names in ({"ingress", "control"}, {"ingress", "control", "worker"},
-                          {"ingress", "control", "capture_worker"}), "Unexpected deployment resources.")
+                          {"ingress", "control", "capture_worker"},
+                          {"ingress", "control", "capture_worker", "relay"}), "Unexpected deployment resources.")
     capture_enabled = "capture_worker" in names
+    relay_enabled = "relay" in names
     role_secrets = {name: SECRET_SOURCES[name] | (CAPTURE_SECRETS.get(name, set()) if capture_enabled else set())
                     for name in names}
     require(set(networks) == {f"{name}_private" for name in names}, "Unexpected network attachments.")
@@ -187,7 +209,7 @@ def validate(plan):
 
     for name, service in services.items():
         require(re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", service["image"]), f"{name} image requires an immutable digest.")
-        uid = {"ingress": 16541, "control": 16542, "worker": 16543, "capture_worker": 16544}[name]
+        uid = {"ingress": 16541, "control": 16542, "worker": 16543, "capture_worker": 16544, "relay": 16545}[name]
         require(set(service) <= SERVICE_KEYS and service["user"] == f"{uid}:{uid}"
                 and service.get("read_only") is True and service.get("cap_drop") == ["ALL"]
                 and service.get("security_opt") == ["no-new-privileges:true"]
@@ -209,12 +231,12 @@ def validate(plan):
         require(len(mounts) == len(expected) and all(set(mount) == {"source", "target"} for mount in mounts)
                 and {mount["source"]: mount["target"] for mount in mounts} == expected,
                 f"{name} has unexpected secret mounts.")
-        validate_environment(service["environment"], name, capture_enabled)
+        validate_environment(service["environment"], name, capture_enabled, relay_enabled)
         if name in WORKER_GROUPS:
             validate_worker_mount(service, next(iter(roots)), name)
             continue
         require(not service.get("volumes") and not service.get("group_add"), f"{name} must not mount host directories or add groups.")
-        target = 8443 if name == "ingress" else 8444
+        target = {"ingress": 8443, "control": 8444, "relay": 8445}[name]
         ports = service.get("ports", [])
         require(len(ports) == 1 and set(ports[0]) <= {"host_ip", "target", "published", "protocol", "mode"}
                 and ports[0].get("host_ip") == "127.0.0.1" and int(ports[0]["target"]) == target

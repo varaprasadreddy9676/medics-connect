@@ -23,11 +23,13 @@ mapping. This layout provisions no cloud infrastructure.
 | Ingress container network | PostgreSQL TCP 5432 and the approved private DNS resolver only |
 | Control container network | PostgreSQL TCP 5432, OIDC HTTPS at the configured issuer port, and the approved private DNS resolver only |
 | Optional worker container network | PostgreSQL TCP 5432 and the approved private DNS resolver only |
+| Optional relay API container network | PostgreSQL TCP 5432 and the approved private DNS resolver only, with approved relay TCP pass-through to loopback 18445 |
 | Separate local parser runtime | Approved Unix socket to the worker. Run the parser with no network, a read-only package and limits on processes, memory and CPU. |
 | Database/secret management | Private operator management segment and independently scoped maintenance identity |
 
 Run `python3 -B ops/production/test-verify-plan.py` to render the base and
-worker and V2 capture profiles with dummy values and check the static guard. This command
+worker, V2 capture and capture with private relay profiles with dummy values
+and check the static guard. This command
 requires Compose v2, uses an intentionally unavailable Docker socket, and
 starts no services. The `deployment-plan` CI selection runs the same checks.
 The parser runtime directory belongs under `/run` or `/var/run` and must be
@@ -199,6 +201,50 @@ The shipped capture parser covers the synthetic reference profile.
 Qualifying the actual instrument, parser package and site HIS route
 requires separate evidence. This overlay enables the capture plane.
 Enabling a receiving route requires its own deployment and verification.
+
+## Opt in to the private relay API
+
+For a site that selects private relay delivery, add
+`ops/production/compose.relay.yaml` alongside the base and V2 capture
+Compose files. The API uses a dedicated database login and external
+network. Its only host listener is loopback port 18445. The site TCP
+proxy must allow only the approved relay uplink and preserve end-to-end
+mTLS at the API. Keep the cloud API network isolated from the destination
+HIS network. The relay process runs on the authorized site host that has
+both approved network paths.
+
+After the capture setup, apply the relay and correction migrations and
+provision the relay login using the controlled DBA connection.
+
+```bash
+set -o pipefail
+python3 ops/migration-batch.py --build-04-correction-publication \
+  | psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance'
+psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance' -f ops/production/relay-roles.sql
+```
+
+Before enabling the login, provision its independent password and
+allowlist its network connection to PostgreSQL. Set the relay image
+digest and dedicated network in the site environment file.
+
+| Relative path | Container UID | Content |
+| --- | --- | --- |
+| `relay/appsettings.Production.json` | 16545 | JSON object with only `DC_RELAY_SERVER_PASSWORD` |
+| `relay/server.pfx` | 16545 | Relay API HTTPS leaf and chain with private key |
+| `relay/pgpass` | 16545 | PostgreSQL passfile for `dc_relay_login` |
+| `trust/relay-client-ca.pem` | Relay API read access | Approved relay client-authentication CA |
+
+Render the three Compose files with the same site environment and run
+the plan guard before launching. Provision the authorized relay
+certificate fingerprint, exact destination and enabled route, current
+grant epoch, and independent HIS application receipt signer. Give the
+correction source and technical reviewer their separate grants. The
+correction API remains gated by the authenticated predecessor receipt,
+a live private route and manual approval. The
+[private reference receiving runbook](../build-04/RELAY_PRIVATE_REFERENCE.md)
+describes the synthetic Save and recovery evidence. Qualify the site's
+actual receiving adapter, signed application receipt and ambiguity
+workflow independently before sending live results.
 
 ## Backups, recovery and operational data
 
