@@ -150,7 +150,13 @@ on a disposable installed gateway to verify repeat installation and service
 visibility. On an approved disposable gateway with matching trust,
 add `-ApprovedGrantFile $ApprovedOneUseGrantFile` to verify redemption and
 exact replay of the same certificate. The engineering probe separately
-checks the protected state, proof, and signed-assignment binding.
+checks the protected state, proof, and signed-assignment binding. The manual
+`windows-enrollment` workflow also installs the development service on a
+disposable Windows runner. It exercises protected trust installation,
+wrong-pin and changed-facility refusal, elevated readiness, native access
+denial for a restricted token, and malformed grant refusal. Site grant
+redemption and receipt verification use the separately authorized gateway
+and enrollment endpoint.
 
 ### Activate the enrolled credential
 

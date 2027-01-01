@@ -524,7 +524,7 @@ jobs:
           ./scripts/build-agent.ps1
           ./scripts/test-windows-service-operator.ps1 -DisposableWindowsHost
   windows-enrollment:
-    name: Windows nonexportable key enrollment primitives
+    name: Windows enrollment and installed service access
     if: inputs.selection == 'windows-enrollment'
     runs-on: windows-2025
     timeout-minutes: 12
@@ -537,6 +537,9 @@ jobs:
           global-json-file: global.json
       - name: Verify native CNG and DPAPI on the disposable Windows runner
         run: dotnet run --project tests/Windows.EnrollmentProbe -c Release -p:RestoreLockedMode=true -- --synthetic
+      - name: Verify installed service enrollment trust and local operator boundary
+        shell: pwsh
+        run: ./scripts/test-windows-agent.ps1 -DisposableWindowsHost -VerifyEnrollmentChannel
   windows-rollout:
     name: Windows synthetic signed rollout staging
     if: inputs.selection == 'rollout-history'

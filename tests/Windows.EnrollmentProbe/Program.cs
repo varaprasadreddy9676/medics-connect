@@ -13,7 +13,7 @@ using DeviceConnect.Edge.WindowsService;
 
 [assembly: SupportedOSPlatform("windows")]
 
-if (!OperatingSystem.IsWindows() || args is not ["--synthetic"])
+if (!OperatingSystem.IsWindows() || args is not (["--synthetic"] or ["--write-trust-fixtures", _]))
     throw new InvalidOperationException("Use the synthetic enrollment probe on the Windows validation host.");
 
 using var httpsKey = RSA.Create(3072);
@@ -49,6 +49,28 @@ serverRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false,
 serverRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
 using var server = serverRequest.Create(httpsCa, now.AddMinutes(-1), now.AddHours(1), RandomNumberGenerator.GetBytes(16));
 var installPolicy = policy with { HttpsCertificateSha256 = WireJson.Sha256(server.RawData) };
+if (args is ["--write-trust-fixtures", var outputDirectory])
+{
+    var directory = new DirectoryInfo(Path.GetFullPath(outputDirectory));
+    if (directory.Exists || directory.Parent is not { Exists: true })
+        throw new InvalidOperationException("Supply a new scratch directory under the test runner's fixture directory.");
+    directory.Create();
+    WriteTrustBundle("approved", installPolicy);
+    WriteTrustBundle("wrong-pin", installPolicy with { HttpsCertificateSha256 = new string('a', 64) });
+    WriteTrustBundle("changed-facility", installPolicy with { FacilityId = Guid.NewGuid().ToString("D") });
+    return;
+
+    void WriteTrustBundle(string name, EnrollmentPolicy approval)
+    {
+        var bundle = directory.CreateSubdirectory(name);
+        File.WriteAllBytes(Path.Combine(bundle.FullName, WindowsEnrollmentTrust.PolicyFile),
+            JsonSerializer.SerializeToUtf8Bytes(approval, WireJson.Options));
+        File.WriteAllBytes(Path.Combine(bundle.FullName, WindowsEnrollmentTrust.HttpsAuthorityFile), httpsCa.RawData);
+        File.WriteAllBytes(Path.Combine(bundle.FullName, WindowsEnrollmentTrust.ClientAuthorityFile), issuer.RawData);
+        File.WriteAllBytes(Path.Combine(bundle.FullName, WindowsEnrollmentTrust.HttpsLeafFile), server.RawData);
+    }
+}
+
 using var installed = WindowsEnrollmentTrust.Create(installPolicy, httpsCa.RawData, issuer.RawData);
 Require(installed.VerifyServerLeaf(server.RawData, now) && !installed.VerifyServerLeaf(other.RawData, now),
     "install verifies the exact approved HTTPS leaf");

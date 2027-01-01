@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [switch]$DisposableWindowsHost
+    [switch]$DisposableWindowsHost,
+    [switch]$VerifyEnrollmentChannel
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
@@ -109,6 +110,32 @@ try {
         throw 'The native status did not show one encrypted offline record under the signed assignment.'
     }
     & (Join-Path $PSScriptRoot 'test-named-pipe-ipc.ps1') -ProbeDll $script:probe
+    if ($VerifyEnrollmentChannel) {
+        $enrollmentFixtures = Join-Path $fixture 'enrollment-fixtures'
+        & dotnet run --project tests/Windows.EnrollmentProbe -c Release -p:RestoreLockedMode=true -- --write-trust-fixtures $enrollmentFixtures
+        if ($LASTEXITCODE) { throw 'Could not create the disposable enrollment certificate fixture.' }
+
+        $agentPath = Join-Path $BinaryRoot 'DeviceConnect.Edge.WindowsService.exe'
+        $installedPolicy = Join-Path $RuntimeConfig 'enrollment-policy.json'
+        & $agentPath --install-enrollment-trust (Join-Path $enrollmentFixtures 'wrong-pin')
+        if ($LASTEXITCODE -ne 1 -or (Test-Path -LiteralPath $installedPolicy)) {
+            throw 'Wrong-pin enrollment trust was not refused before policy publication.'
+        }
+
+        & (Join-Path $PSScriptRoot 'test-windows-enrollment-channel.ps1') -ProbeDll $script:probe `
+            -ApprovedTrustBundle (Join-Path $enrollmentFixtures 'approved')
+        $approvedHash = (Get-FileHash -LiteralPath $installedPolicy -Algorithm SHA256).Hash
+        & $agentPath --install-enrollment-trust (Join-Path $enrollmentFixtures 'changed-facility')
+        if ($LASTEXITCODE -ne 1 -or (Get-FileHash -LiteralPath $installedPolicy -Algorithm SHA256).Hash -cne $approvedHash) {
+            throw 'A second site was able to change the installed enrollment policy.'
+        }
+        Assert-OrdinaryItem $installedPolicy
+        $trustStatus = & $agentPath --enrollment-status
+        if ($LASTEXITCODE -ne 0 -or ($trustStatus | ConvertFrom-Json).stage -ne 'Ready') {
+            throw 'The installed Windows service did not reach operator-grant readiness with the approved trust.'
+        }
+    }
+
 
     $peer.Dispose()
     $peer = $null
