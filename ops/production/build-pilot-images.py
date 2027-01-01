@@ -32,9 +32,11 @@ def image_targets(route, enrollment, operator):
     return targets
 
 
-def build_command(args, project, revision, archive, metadata):
+def build_command(args, service, project, revision, archive, metadata):
     exporter = io.StringIO()
-    csv.writer(exporter).writerow(("type=oci", f"dest={archive}"))
+    # BuildKit uses the image name when assigning subjects to exported in-toto statements.
+    csv.writer(exporter).writerow(("type=oci", f"dest={archive}",
+                                   f"name=device-connect-pilot/{service}:{revision}"))
     command = ["docker", "buildx", "build"]
     if args.builder:
         command += ["--builder", args.builder]
@@ -131,7 +133,7 @@ def run_build(args):
             archive = output / f"{service}.oci.tar"
             metadata = Path(work) / f"{service}.metadata.json"
             with source.open("rb") as stream:
-                subprocess.run(build_command(args, project, revision, archive, metadata), cwd=ROOT, stdin=stream, check=True)
+                subprocess.run(build_command(args, service, project, revision, archive, metadata), cwd=ROOT, stdin=stream, check=True)
             digest = json.loads(metadata.read_text(encoding="utf-8"))["containerimage.digest"]
             if not SHA256.fullmatch(digest) or archive.stat().st_size <= 0:
                 raise ValueError(f"The export for {service} did not produce a valid OCI artifact.")

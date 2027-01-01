@@ -28,7 +28,7 @@ class PilotImageBuildTests(unittest.TestCase):
         revision = "a" * 40
         archive = Path("release artifacts, v6") / "control.oci.tar"
         for project, dockerfile in [("DeviceConnect.Cloud.ControlApi", "ops/Dockerfile"), (None, "ops/web/Dockerfile")]:
-            command = builder.build_command(args, project, revision, archive, Path("metadata.json"))
+            command = builder.build_command(args, "control", project, revision, archive, Path("metadata.json"))
             self.assertEqual(command[-1], "-")
             self.assertEqual(command[command.index("--file") + 1], dockerfile)
             self.assertNotIn("--push", command)
@@ -37,7 +37,7 @@ class PilotImageBuildTests(unittest.TestCase):
             self.assertIn("--provenance=mode=min", command)
             self.assertIn(f"org.opencontainers.image.revision={revision}", command)
             self.assertEqual(next(csv.reader([command[command.index("--output") + 1]])),
-                             ["type=oci", f"dest={archive}"])
+                             ["type=oci", f"dest={archive}", f"name=device-connect-pilot/control:{revision}"])
 
 
     def test_archive_requires_bound_sbom_provenance_and_revision(self):
