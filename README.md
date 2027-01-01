@@ -72,8 +72,14 @@ signatures before starting either installer.
   -Setup ./artifacts/windows/installer/0.2.0/DeviceConnectSetup.exe `
   -ExpectedVersion 0.2.0 -ExpectedSignerThumbprint $SignerThumbprint `
   -UpgradeSetup ./artifacts/windows/installer/0.2.1/DeviceConnectSetup.exe `
-  -UpgradeVersion 0.2.1
+  -UpgradeVersion 0.2.1 -EvidenceFile ./windows-installer-evidence.json
 ```
+
+The optional JSON evidence file records the checked artifact names, sizes,
+SHA-256 hashes, signer thumbprints, Windows version, completed stages and
+cleanup outcome. It excludes the workstation name, file paths and signing
+credentials. A refusal before an installer launches is reported in the
+console.
 
 On the disposable Linux reference stack, the
 [direct receiver runbook](docs/build-04/DIRECT_RECEIVING_WORKSPACE.md) describes

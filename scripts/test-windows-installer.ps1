@@ -12,7 +12,8 @@ param(
     [string]$ExpectedVersion,
     [string]$UpgradeSetup,
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
-    [string]$UpgradeVersion
+    [string]$UpgradeVersion,
+    [string]$EvidenceFile
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
@@ -35,6 +36,7 @@ function Confirm-ArtifactSignature {
         $signature.SignerCertificate.Thumbprint -ine $ExpectedSignerThumbprint) {
         throw "The signature for $([IO.Path]::GetFileName($Path)) did not match the authorized trusted signer."
     }
+    return $signature.SignerCertificate.Thumbprint
 }
 
 function Confirm-CandidateManifest {
@@ -58,13 +60,15 @@ function Confirm-CandidateManifest {
         $entry = $entries[0]
         $artifactPath = Join-Path $folder $name
         $artifact = Get-Item -LiteralPath $artifactPath
+        $digest = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($artifact -isnot [IO.FileInfo] -or $entry['authenticodeStatus'] -cne 'Valid' -or
             $entry['signerThumbprint'] -ine $ExpectedSignerThumbprint -or
             $entry['byteLength'] -ne $artifact.Length -or
-            $entry['sha256'] -ine (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash) {
+            $entry['sha256'] -ine $digest) {
             throw "The installer manifest does not match $name."
         }
-        Confirm-ArtifactSignature -Path $artifactPath
+        $signer = Confirm-ArtifactSignature -Path $artifactPath
+        [ordered]@{ file = $name; byteLength = $artifact.Length; sha256 = $digest; signerThumbprint = $signer }
     }
 }
 
@@ -75,26 +79,41 @@ function Get-AuthorizedSetup {
         [IO.Path]::GetExtension($fullPath) -ine '.exe') {
         throw 'Select a Device Connect Setup EXE.'
     }
+    $artifacts = @()
     if ($RequireCandidateManifest) {
-        Confirm-CandidateManifest -SetupPath $fullPath -Version $Version
+        $artifacts = @(Confirm-CandidateManifest -SetupPath $fullPath -Version $Version)
     }
     elseif ($ExpectedSignerThumbprint) {
-        Confirm-ArtifactSignature -Path $fullPath
+        Confirm-ArtifactSignature -Path $fullPath | Out-Null
     }
-    return $fullPath
+    return [pscustomobject]@{ Path = $fullPath; Version = $Version; Artifacts = $artifacts }
 }
 
 if ($RequireCandidateManifest -and (-not $ExpectedVersion -or -not $ExpectedSignerThumbprint)) {
     throw 'Candidate manifest verification requires the explicit installer version and trusted signer thumbprint.'
 }
-$setupPath = Get-AuthorizedSetup -Path $Setup -Version $ExpectedVersion
+$reportPath = $null
+if ($EvidenceFile) {
+    if (-not $RequireCandidateManifest) {
+        throw 'Installer evidence requires candidate manifest verification.'
+    }
+    $reportPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceFile)
+    if ([IO.Path]::GetExtension($reportPath) -ine '.json' -or (Test-Path -LiteralPath $reportPath) -or
+        -not (Test-Path -LiteralPath ([IO.Path]::GetDirectoryName($reportPath)) -PathType Container)) {
+        throw 'Choose a new JSON evidence file in an existing directory.'
+    }
+}
+$baseline = Get-AuthorizedSetup -Path $Setup -Version $ExpectedVersion
+$setupPath = $baseline.Path
+$upgrade = $null
 $upgradePath = $null
 if ($UpgradeSetup -or $UpgradeVersion) {
     if (-not $UpgradeSetup -or -not $UpgradeVersion -or -not $ExpectedVersion -or
         [version]$UpgradeVersion -le [version]$ExpectedVersion) {
         throw 'Upgrade validation requires an explicit baseline version and a strictly newer Setup EXE and version.'
     }
-    $upgradePath = Get-AuthorizedSetup -Path $UpgradeSetup -Version $UpgradeVersion
+    $upgrade = Get-AuthorizedSetup -Path $UpgradeSetup -Version $UpgradeVersion
+    $upgradePath = $upgrade.Path
     if ($upgradePath -ieq $setupPath -or
         (Get-FileHash -LiteralPath $upgradePath -Algorithm SHA256).Hash -eq
         (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash) {
@@ -192,53 +211,127 @@ function Confirm-Retention {
     }
 }
 
-$activeSetup = $setupPath
-$activeVersion = $ExpectedVersion
-$marker = Join-Path $RuntimeData 'synthetic-retention-probe.txt'
-$failed = $false
-try {
-    Invoke-Setup -Path $activeSetup
-    Confirm-BootstrapInstalled -Version $activeVersion
-    [IO.File]::WriteAllText($marker, 'Device Connect synthetic installer retention probe')
-    $markerDigest = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
-
-    if ($upgradePath) {
-        Invoke-Setup -Path $upgradePath
-        $activeSetup = $upgradePath
-        $activeVersion = $UpgradeVersion
-        Confirm-BootstrapInstalled -Version $activeVersion
-        Confirm-Retention
-        Write-Host "Windows Burn upgrade $ExpectedVersion to $UpgradeVersion passed with the exact retention marker."
-    }
-
-    Invoke-Setup -Path $activeSetup -Operation '/repair'
-    Confirm-BootstrapInstalled -Version $activeVersion
-    Confirm-Retention
-
-    Invoke-Setup -Path $activeSetup -Operation '/uninstall'
+function Confirm-Uninstalled {
     if ((Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) -or
         (Test-Path -LiteralPath (Join-Path $install 'Desktop\DeviceConnect.Desktop.exe')) -or
         (Test-Path -LiteralPath (Join-Path $install 'Edge\DeviceConnect.Edge.WindowsService.exe'))) {
         throw 'Uninstall did not remove the expected service and binaries.'
     }
-    Confirm-Retention
+}
 
+function Write-InstallerEvidence {
+    param([string]$Path, [System.Collections.IDictionary]$Evidence)
+
+    $temporary = Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.dc-installer-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($Evidence | ConvertTo-Json -Depth 7) + [Environment]::NewLine)
+    $created = $false
+    try {
+        $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        $created = $true
+        try {
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        }
+        finally { $stream.Dispose() }
+        [IO.File]::Move($temporary, $Path, $false)
+    }
+    finally {
+        if ($created) { [IO.File]::Delete($temporary) }
+    }
+}
+
+$activeSetup = $setupPath
+$activeVersion = $ExpectedVersion
+$marker = Join-Path $RuntimeData 'synthetic-retention-probe.txt'
+$markerDigest = $null
+$completed = [System.Collections.Generic.List[string]]::new()
+$startedAt = [DateTimeOffset]::UtcNow.ToString('o')
+$mode = if ($Interactive) { 'graphical' } else { 'unattended' }
+$failedStage = $null
+$cleanup = 'not-required'
+$stage = 'install'
+try {
+    Invoke-Setup -Path $activeSetup
+    Confirm-BootstrapInstalled -Version $activeVersion
+    [IO.File]::WriteAllText($marker, 'Device Connect synthetic installer retention probe')
+    $markerDigest = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
+    $completed.Add($stage)
+
+    if ($upgradePath) {
+        $stage = 'upgrade'
+        Invoke-Setup -Path $upgradePath
+        $activeSetup = $upgradePath
+        $activeVersion = $UpgradeVersion
+        Confirm-BootstrapInstalled -Version $activeVersion
+        Confirm-Retention
+        $completed.Add($stage)
+        Write-Host "Windows Burn upgrade $ExpectedVersion to $UpgradeVersion passed with the exact retention marker."
+    }
+
+    $stage = 'repair'
+    Invoke-Setup -Path $activeSetup -Operation '/repair'
+    Confirm-BootstrapInstalled -Version $activeVersion
+    Confirm-Retention
+    $completed.Add($stage)
+
+    $stage = 'uninstall'
+    Invoke-Setup -Path $activeSetup -Operation '/uninstall'
+    Confirm-Uninstalled
+    Confirm-Retention
+    $completed.Add($stage)
+
+    $stage = 'reinstall'
     Invoke-Setup -Path $activeSetup
     Confirm-BootstrapInstalled -Version $activeVersion
     Confirm-Retention
+    $completed.Add($stage)
 }
 catch {
-    $failed = $true
+    $failedStage = $stage
     throw
 }
 finally {
-    if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
-        try { Invoke-Setup -Path $activeSetup -Operation '/uninstall' }
-        catch {
-            if (-not $failed) { throw }
-            Write-Warning 'Cleanup could not uninstall Device Connect. Preserve the disposable host for diagnosis.'
+    try {
+        if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+            $cleanup = 'failed'
+            Invoke-Setup -Path $activeSetup -Operation '/uninstall'
+            Confirm-Uninstalled
+            if ($markerDigest) { Confirm-Retention }
+            $cleanup = 'passed'
+        }
+    }
+    catch {
+        if (-not $failedStage) {
+            $failedStage = 'cleanup'
+            throw
+        }
+        Write-Warning 'Cleanup could not uninstall Device Connect. Preserve the disposable host for diagnosis.'
+    }
+    finally {
+        if ($reportPath) {
+            try {
+                $report = [ordered]@{
+                    schemaVersion = '1.0'
+                    outcome = if ($failedStage) { 'failed' } else { 'passed' }
+                    mode = $mode
+                    windowsVersion = [Environment]::OSVersion.Version.ToString()
+                    startedAtUtc = $startedAt
+                    endedAtUtc = [DateTimeOffset]::UtcNow.ToString('o')
+                    baseline = [ordered]@{ version = $baseline.Version; artifacts = $baseline.Artifacts }
+                    upgrade = if ($upgrade) { [ordered]@{ version = $upgrade.Version; artifacts = $upgrade.Artifacts } } else { $null }
+                    completedStages = $completed.ToArray()
+                    failedStage = $failedStage
+                    cleanup = $cleanup
+                    syntheticRetentionSha256 = $markerDigest
+                }
+                Write-InstallerEvidence -Path $reportPath -Evidence $report
+                Write-Host "Windows installer evidence saved to $reportPath."
+            }
+            catch {
+                if (-not $failedStage) { throw }
+                Write-Warning 'The installer evidence could not be saved. Keep the original test failure for diagnosis.'
+            }
         }
     }
 }
-$mode = if ($Interactive) { 'graphical' } else { 'unattended' }
 Write-Host "Windows Burn $mode install, repair, uninstall, reinstall and storage retention passed."
