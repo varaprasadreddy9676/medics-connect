@@ -14,6 +14,7 @@ if (args.Length != 1)
 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 var ct = deadline.Token;
 var correctionAssertions = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_CORRECTION_ASSERTIONS") == "1";
+var operatorCommands = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_OPERATOR_COMMANDS") == "1";
 var postgres = Environment.GetEnvironmentVariable("DC_TEST_PG_ADMIN")
     ?? throw new InvalidOperationException("A disposable PostgreSQL fixture is required.");
 await using var admin = new NpgsqlConnection(postgres);
@@ -37,6 +38,8 @@ if (correctionAssertions)
     foreach (var migration in new[] { "015_relay_handoff.sql", "017_relay_application_receipt.sql",
         "019_relay_receipt_skew.sql", "020_relay_operator_status.sql", "022_capture_correction_assertion.sql" })
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
+if (operatorCommands)
+    await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "023_capture_operator_cancel.sql"), ct));
 await Execute("GRANT dc_capture_worker TO capture_fixture_worker");
 
 var expected = new CaptureWorkerScope(Guid.NewGuid(), Guid.NewGuid());
@@ -121,6 +124,9 @@ using var process = Process.Start(start)!;
 
 try
 {
+    if (operatorCommands)
+        await CaptureOperatorSmoke.ProveAsync(new ReviewStore(controlSource), ingress, expected, session, context, fingerprint,
+            postgres, Execute, Scalar, ct);
     using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
     startup.CancelAfter(TimeSpan.FromSeconds(10));
     while (!Path.Exists(socket))

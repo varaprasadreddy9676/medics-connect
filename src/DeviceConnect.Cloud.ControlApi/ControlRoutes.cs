@@ -89,6 +89,8 @@ internal static partial class ControlRoutes
             MapCanonicalCapture(scoped);
             if (app.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2"))
                 MapCaptureCorrectionAssertions(scoped);
+            if (app.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2"))
+                MapCaptureOperatorCommands(scoped);
             scoped.MapPost("/v2/capture-commands", (HttpContext http, ReviewStore store, CaptureSigner signer, CancellationToken ct) =>
                 Write<RequestCaptureV2>(http, store, "capture:request", "HUMAN", true, request => request.IsValid(),
                     (tx, p, request, key) => ReviewStore.RequestCaptureAsync(tx, p, request, key, signer, ct), ct));

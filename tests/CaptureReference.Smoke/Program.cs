@@ -102,7 +102,20 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
         DateTimeOffset.UtcNow.AddMinutes(2).UtcDateTime.ToString(WireJson.UtcFormat, CultureInfo.InvariantCulture), CaptureV2.ReferenceAcquire);
     var requestUri = new Uri(control, $"/api/v2/capture-commands?facilityId={site.FacilityId:D}");
     var requestKey = Guid.NewGuid().ToString("D");
-    var requested = await PostAsync(web, requestUri, request, HttpStatusCode.Created, ct, credentials.Human, requestKey);
+    JsonElement requested;
+    var browserCapture = Environment.GetEnvironmentVariable("DC_TEST_HIS_CAPTURE_BROWSER") == "1";
+    await using var browser = browserCapture ? await HisCaptureBrowser.RequestAsync(request, ct) : null;
+    if (browser is not null)
+    {
+        var browserProof = browser.Evidence;
+        Require((browserProof.Body with { RequestedDeadlineUtc = request.RequestedDeadlineUtc }) == request &&
+            WireJson.IsId(browserProof.IdempotencyKey), "browser used the exact issued context and registered session");
+        request = browserProof.Body;
+        requestKey = browserProof.IdempotencyKey;
+        requested = browserProof.Command;
+    }
+    else
+        requested = await PostAsync(web, requestUri, request, HttpStatusCode.Created, ct, credentials.Human, requestKey);
     var replay = await PostAsync(web, requestUri, request, HttpStatusCode.OK, ct, credentials.Human, requestKey);
     Require(JsonElement.DeepEquals(requested, replay), "exact human request replay");
     await PostAsync(web, requestUri, request with { ContextVersion = 2 }, HttpStatusCode.Conflict, ct, credentials.Human, requestKey);
@@ -179,6 +192,9 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
         journal.RecordCompletion(commandId) && journal.ReadUnfinishedExecutions().Count == 0,
         "completion reconciles with the original cloud event");
     Require((await capture.ReadQueueAsync(sessionId, ct)).Count == 0, "completed command is no longer in the queue");
+
+    if (browser is not null)
+        await browser.VerifyCompletionAsync(ct);
     await device.VerifyAsync(commandId, sessionId, Guid.Parse(pending.Evidence.RawId), payload, ct);
     await DatabaseProof.VerifyAsync(site, command, pending.Evidence, receipt, frame, payload, ct);
 }

@@ -1,0 +1,4 @@
+services:
+  control:
+    environment:
+      DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2: "true"

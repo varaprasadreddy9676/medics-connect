@@ -21,6 +21,7 @@ import './workspace.css'
 const Overview = lazy(() => import('./pages/Overview'))
 const Review = lazy(() => import('./pages/Review'))
 const Delivery = lazy(() => import('./pages/Delivery'))
+const HisCapture = lazy(() => import('./pages/HisCapture'))
 const CaptureReview = lazy(() => import('./pages/CaptureReview'))
 const RelayStatus = lazy(() => import('./pages/RelayStatus'))
 const Studio = lazy(() => import('./pages/Studio'))
@@ -30,6 +31,7 @@ const views = [
   { key: 'operations', label: 'Operations', scope: 'ops:read', icon: GridViewOutlined },
   { key: 'review', label: 'Technical review', scope: 'technical:review', icon: RuleOutlined },
   { key: 'capture-review', label: 'Capture review', scope: 'technical:review', icon: AssignmentTurnedInOutlined },
+  { key: 'his-capture', label: 'Reference HIS capture', scope: 'capture:request', icon: ScienceOutlined },
   { key: 'delivery', label: 'Delivery', scope: 'delivery:read', icon: ArrowOutwardOutlined },
   { key: 'relay', label: 'Relay status', scope: 'relay:read', icon: LanOutlined },
   { key: 'studio', label: 'Integration Studio', scope: 'studio:preview', icon: ScienceOutlined },
@@ -49,7 +51,7 @@ function Brand() {
 
 function Workbench({ auth, config }: Loaded) {
   const availableScopes = scopes(auth)
-  const available = views.filter(view => availableScopes.has(view.scope) && (view.key !== 'catalog' || config.catalog) && (view.key !== 'capture-review' || config.captureReview) && (view.key !== 'studio' || config.studio) && (view.key !== 'relay' || config.relayStatus))
+  const available = views.filter(view => availableScopes.has(view.scope) && (view.key !== 'catalog' || config.catalog) && (view.key !== 'capture-review' || config.captureReview) && (view.key !== 'his-capture' || config.hisCapture) && (view.key !== 'studio' || config.studio) && (view.key !== 'relay' || config.relayStatus))
   const [selected, setSelected] = useState<View | undefined>(() => {
     const initial = window.location.hash.slice(1)
     return available.find(view => view.key === initial)?.key ?? available[0]?.key
@@ -72,6 +74,9 @@ function Workbench({ auth, config }: Loaded) {
   }), [mode, palette])
   const colors = Object.fromEntries(Object.entries(palette).map(([key, value]) => [`--dc-${key}`, value])) as CSSProperties
   const active = available.find(view => view.key === selected)
+  const { iss, sub } = auth.tokenParsed ?? {}
+  const hisCaptureScope = typeof iss === 'string' && iss && typeof sub === 'string' && sub
+    ? JSON.stringify([iss, sub, config.facilityId ?? null]) : null
   const username = typeof auth.tokenParsed?.preferred_username === 'string' ? auth.tokenParsed.preferred_username : 'Operator'
 
   useEffect(() => {
@@ -123,6 +128,7 @@ function Workbench({ auth, config }: Loaded) {
             {active?.key === 'operations' && <Overview api={api} />}
             {active?.key === 'review' && <Review api={api} canApprove={availableScopes.has('technical:approve')} />}
             {active?.key === 'capture-review' && <CaptureReview api={api} canApprove={availableScopes.has('technical:approve')} />}
+            {active?.key === 'his-capture' && <HisCapture key={hisCaptureScope} api={api} scope={hisCaptureScope} />}
             {active?.key === 'delivery' && <Delivery api={api} canRetry={availableScopes.has('delivery:retry')} />}
             {active?.key === 'relay' && <RelayStatus api={api} />}
             {active?.key === 'studio' && <Studio api={api} />}

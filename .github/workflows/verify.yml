@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -175,12 +175,13 @@ jobs:
         if: always()
         run: ./ops/compose.sh down --volumes --remove-orphans
   capture-reference:
-    name: Build 02 HTTPS capture and isolated parser
-    if: inputs.selection == 'build-02-reference' || inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
+    name: Reference HTTPS capture and isolated parser
+    if: inputs.selection == 'build-02-reference' || inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation' || inputs.selection == 'build-04-his-capture'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       COMPOSE_PROJECT_NAME: device-connect-capture-smoke
+      CAPTURE_SELECTION: ${{ inputs.selection }}
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
     steps:
@@ -199,22 +200,44 @@ jobs:
       - name: Prepare the browser client for real authorization code login
         if: inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
         run: python3 -B ops/web/setup.py --capture-review
+      - name: Provision the fixture-only Reference HIS view and browser capture grant
+        if: inputs.selection == 'build-04-his-capture'
+        run: python3 -B ops/web/setup.py --his-capture
       - name: Start the disposable authenticated capture stack
         run: |
           npm ci --prefix ops/browser
           npm exec --prefix ops/browser -- playwright install --with-deps chromium
           sudo apt-get update -qq
           sudo apt-get install -y -qq libnss3-tools
-          capture() { ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml "$@"; }
-          capture up -d --wait postgres keycloak
-          ./scripts/migrate.sh --build-02
+          overlays=(-f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml)
+          services=(ingress control capture-parser capture-worker)
+          migration=--build-02
+          if [[ "$CAPTURE_SELECTION" == build-04-his-capture ]]; then
+            overlays+=(-f ops/compose.web.yaml -f ops/compose.his-capture.yaml)
+            services+=(web)
+            migration=--build-04-his-capture
+          fi
+          ./ops/compose.sh "${overlays[@]}" up -d --wait postgres keycloak
+          ./scripts/migrate.sh "$migration"
           ./ops/capture/seed.sh --standalone
-          capture up -d --build ingress control capture-parser capture-worker
+          ./ops/compose.sh "${overlays[@]}" up -d --build "${services[@]}"
           curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 \
             --cacert .dev/pki/tls-ca.pem --cert .dev/pki/gateway-a.pem --key .dev/pki/gateway-a.key \
             https://localhost:8443/health/live >/dev/null
       - name: Verify original capture bytes and scoped receipt
+        if: inputs.selection != 'build-04-his-capture'
         run: ./scripts/test-capture-reference.sh
+      - name: Verify the real browser and on-demand capture from the synthetic HIS
+        if: inputs.selection == 'build-04-his-capture'
+        env:
+          DC_TEST_HIS_CAPTURE_BROWSER: '1'
+        run: |
+          for endpoint in https://localhost:8543/realms/device-connect/.well-known/openid-configuration \
+              https://localhost:8444/health/live https://localhost:8448/runtime-config.json; do
+            curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem "$endpoint" >/dev/null
+          done
+          ./scripts/test-capture-reference.sh
       - name: Verify the real web console against the captured evidence
         if: inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
         env:

@@ -18,6 +18,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", action="store_true", help="Expose the optional private catalog to enabled actors.")
     parser.add_argument("--capture-review", action="store_true", help="Enable the capture review workspace when its APIs are deployed.")
+    parser.add_argument("--his-capture", action="store_true", help="Enable the synthetic Reference HIS capture view.")
     parser.add_argument("--studio", action="store_true", help="Enable the approved synthetic Studio workspace.")
     parser.add_argument("--relay-status", action="store_true", help="Expose read-only relay status for provisioned operators.")
     args = parser.parse_args()
@@ -31,6 +32,10 @@ def main():
     realm = json.loads(realm_file.read_text())
     operator = next(client for client in realm["clients"] if client["clientId"] == "dc-operator")
     scopes = [scope for scope in operator["defaultClientScopes"] if scope in bootstrap.HUMAN_SCOPES]
+    if args.his_capture:
+        if not (dev / "capture/fixture.json").is_file() or "capture:request" not in operator["defaultClientScopes"]:
+            raise SystemExit("Run the existing synthetic capture setup before enabling the HIS capture view.")
+        scopes.append("capture:request")
     if args.catalog:
         if not any(scope["name"] == "catalog:read" for scope in realm["clientScopes"]):
             realm["clientScopes"].append(dict(name="catalog:read", protocol="openid-connect",
@@ -66,7 +71,7 @@ def main():
     shutil.copyfile(ca[1], output / "tls-ca.pem")
     bootstrap.write_json(output / "runtime-config.json", dict(authority=AUTHORITY, realm=realm["realm"],
                                                                    name="Device Connect", clientId=CLIENT_ID,
-                                                                   catalog=args.catalog, captureReview=args.capture_review, studio=args.studio, relayStatus=args.relay_status))
+                                                                   catalog=args.catalog, captureReview=args.capture_review, hisCapture=args.his_capture, studio=args.studio, relayStatus=args.relay_status))
     staged = realm_file.with_name(".web-realm.json")
     bootstrap.write_json(staged, realm, 0o444)
     staged.replace(realm_file)

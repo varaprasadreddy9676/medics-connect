@@ -8,6 +8,7 @@ export type RuntimeConfig = {
   facilityId?: string
   catalog?: boolean
   captureReview?: boolean
+  hisCapture?: boolean
   studio?: boolean
   relayStatus?: boolean
 }
