@@ -94,7 +94,7 @@ def main():
         [sys.executable, str(HERE.parent / "migration-batch.py"), "--private-direct"], text=True, timeout=10)
     ordered_migrations = ("014_canonical_capture", "015_relay_handoff", "023_capture_operator_cancel",
                           "024_capture_direct_route", "025_capture_direct_delivery", "026_capture_direct_receipt",
-                          "030_direct_receipt_outcome")
+                          "030_direct_receipt_outcome", "031_direct_his_reconciliation")
     positions = []
     for name in ordered_migrations:
         marker = f"VALUES ('{name}.sql',"

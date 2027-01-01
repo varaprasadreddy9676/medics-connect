@@ -85,7 +85,12 @@ def configurations(args):
             location(f"~ ^/api/v2/capture-review-items/{IDENTIFIER}/(evaluate|decision)$", "POST"),
         ]
     if args.direct_delivery_status:
-        routes.append(location(f"~ ^/api/v2/direct-capture/routes/{IDENTIFIER}/events/{IDENTIFIER}$", "GET"))
+        direct = f"/api/v2/direct-capture/routes/{IDENTIFIER}/events/{IDENTIFIER}"
+        routes += [
+            location(f"~ ^{direct}$", "GET"),
+            location(f"~ ^{direct}/reconciliations$", "POST"),
+            location(f"~ ^{direct}/reconciliations/{IDENTIFIER}$", "GET"),
+        ]
     if args.relay_status:
         routes.append(location(f"~ ^/api/v2/relay/routes/{IDENTIFIER}/events$", "GET"))
     nginx = TEMPLATE.read_text(encoding="utf-8")

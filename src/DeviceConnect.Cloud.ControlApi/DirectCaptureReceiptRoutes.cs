@@ -11,6 +11,19 @@ internal static partial class ControlRoutes
                     Run(http, store, "delivery:read", "HUMAN",
                         (tx, principal) => ReviewStore.DirectCaptureDeliveryAsync(tx, principal, route, id, ct), ct))));
 
+        api.MapPost("/v2/direct-capture/routes/{routeId}/events/{eventId}/reconciliations",
+            (HttpContext http, ReviewStore store, string routeId, string eventId, CancellationToken ct) =>
+                WithId(http, routeId, route => WithId(http, eventId, id =>
+                    Write<DirectReconciliationRequest>(http, store, "delivery:reconcile", "HUMAN", true,
+                        request => request.IsValid(), (tx, principal, request, key) =>
+                            ReviewStore.RecordDirectReconciliationAsync(tx, principal, route, id, request, key, ct), ct))));
+
+        api.MapGet("/v2/direct-capture/routes/{routeId}/events/{eventId}/reconciliations/{caseId}",
+            (HttpContext http, ReviewStore store, string routeId, string eventId, string caseId, CancellationToken ct) =>
+                WithId(http, routeId, route => WithId(http, eventId, id => WithId(http, caseId, reconciliation =>
+                    Run(http, store, "delivery:reconcile", "HUMAN", (tx, principal) =>
+                        ReviewStore.ReadDirectReconciliationAsync(tx, principal, route, id, reconciliation, ct), ct)))));
+
         api.MapPost("/v2/direct-capture/events/{eventId}/application-receipt",
             (HttpContext http, ReviewStore store, string eventId, CancellationToken ct) =>
                 WithId(http, eventId, id => ReadDirectCaptureReceiptAsync(http, store, id, ct)));
@@ -39,4 +52,19 @@ internal static partial class ControlRoutes
         return await Run(http, store, "receipts:write", "DESTINATION_CLIENT",
             (tx, principal) => ReviewStore.RecordDirectCaptureReceiptAsync(tx, principal, eventId, proof, ct), ct);
     }
+}
+
+internal sealed record DirectReconciliationRequest(string SchemaVersion, Guid CaseId, string Action,
+    string ExpectedState, string ExpectedRepresentationSha256, string SiteEvidenceSha256,
+    Guid? ExpectedApplicationReceiptId = null)
+{
+    internal bool IsValid() => SchemaVersion == "2.0" && CaseId != Guid.Empty &&
+        WireJson.IsDigest(ExpectedRepresentationSha256) && WireJson.IsDigest(SiteEvidenceSha256) &&
+        Action switch
+        {
+            "UNCERTAIN_REVIEWED" => ExpectedState == "UNCERTAIN" && ExpectedApplicationReceiptId is null,
+            "HIS_CORRECTION_RECORDED" or "HIS_WITHDRAWAL_RECORDED" => ExpectedState == "APPLICATION_CONFIRMED" &&
+                ExpectedApplicationReceiptId is { } receipt && receipt != Guid.Empty,
+            _ => false
+        };
 }

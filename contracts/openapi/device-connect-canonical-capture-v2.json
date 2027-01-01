@@ -386,6 +386,236 @@
           }
         }
       }
+    },
+    "/api/v2/direct-capture/routes/{routeId}/events/{eventId}/reconciliations": {
+      "post": {
+        "operationId": "recordDirectHisReconciliation",
+        "description": "Record an authorized site observation for the exact delivery and application receipt. The original delivery state and result remain immutable through this operation.",
+        "security": [
+          {
+            "oidc": [
+              "delivery:reconcile"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "routeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "schemaVersion",
+                  "caseId",
+                  "action",
+                  "expectedState",
+                  "expectedRepresentationSha256",
+                  "siteEvidenceSha256"
+                ],
+                "properties": {
+                  "schemaVersion": {
+                    "const": "2.0"
+                  },
+                  "caseId": {
+                    "$ref": "#/components/schemas/Identifier"
+                  },
+                  "action": {
+                    "enum": [
+                      "UNCERTAIN_REVIEWED",
+                      "HIS_CORRECTION_RECORDED",
+                      "HIS_WITHDRAWAL_RECORDED"
+                    ]
+                  },
+                  "expectedState": {
+                    "enum": [
+                      "UNCERTAIN",
+                      "APPLICATION_CONFIRMED"
+                    ]
+                  },
+                  "expectedRepresentationSha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "siteEvidenceSha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "expectedApplicationReceiptId": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/components/schemas/Identifier"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "action": {
+                          "const": "UNCERTAIN_REVIEWED"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "expectedState": {
+                          "const": "UNCERTAIN"
+                        },
+                        "expectedApplicationReceiptId": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "else": {
+                      "required": [
+                        "expectedApplicationReceiptId"
+                      ],
+                      "properties": {
+                        "expectedState": {
+                          "const": "APPLICATION_CONFIRMED"
+                        },
+                        "expectedApplicationReceiptId": {
+                          "$ref": "#/components/schemas/Identifier"
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact replay of a recorded case."
+          },
+          "201": {
+            "description": "Site case recorded."
+          },
+          "400": {
+            "description": "Invalid case or idempotency key."
+          },
+          "401": {
+            "description": "A valid bearer token is required."
+          },
+          "403": {
+            "description": "The human actor lacks the facility reconciliation grant."
+          },
+          "404": {
+            "description": "Delivery not found in the selected route and facility."
+          },
+          "409": {
+            "description": "Delivery evidence changed, the case exists, or the idempotency key was reused for different evidence."
+          },
+          "503": {
+            "description": "Control storage is unavailable."
+          }
+        }
+      }
+    },
+    "/api/v2/direct-capture/routes/{routeId}/events/{eventId}/reconciliations/{caseId}": {
+      "get": {
+        "operationId": "readDirectHisReconciliation",
+        "security": [
+          {
+            "oidc": [
+              "delivery:reconcile"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "routeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "caseId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The exact facility-scoped site audit case."
+          },
+          "401": {
+            "description": "A valid bearer token is required."
+          },
+          "403": {
+            "description": "The human actor lacks the facility reconciliation grant."
+          },
+          "404": {
+            "description": "Reconciliation not found for the selected route, event and facility."
+          },
+          "503": {
+            "description": "Control storage is unavailable."
+          }
+        }
+      }
     }
   },
   "components": {

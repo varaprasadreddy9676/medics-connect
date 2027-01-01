@@ -200,3 +200,37 @@ small UTF-8 text artifact for that capture after technical eligibility, a clean
 scan and the original operator's independent artifact grant. The preview hashes
 the exact pinned object bytes and displays them as text. Integrated preview
 verification is deferred.
+
+## Record a direct HIS reconciliation case
+
+Use a site-approved operator account with the facility's `delivery:reconcile`
+scope. Under the private direct schema, the audit record requires the current
+delivery state and exact representation digest. Direct reception and its signed
+application outcome remain the authoritative delivery evidence.
+
+For `UNCERTAIN_REVIEWED`, keep the delivery held and record the independent HIS
+investigation evidence in the site's approved system. Use expected state
+`UNCERTAIN` and omit the expected application receipt ID. For
+`HIS_CORRECTION_RECORDED` or `HIS_WITHDRAWAL_RECORDED`, first complete the
+site's authorized HIS correction or withdrawal procedure. Use expected state
+`APPLICATION_CONFIRMED` and the original signed receipt UUID. Use a fresh opaque
+case UUID for each reviewed decision. Attach the evidence inside the site's
+approved record store and put only its SHA-256 digest in the request.
+
+The reconciliation case file contains `schemaVersion` of `2.0`, the
+`facilityId`, `routeId`, `eventId` and `caseId` UUIDs, `action`,
+`expectedState`, `expectedRepresentationSha256`, `siteEvidenceSha256`
+and, when applicable, `expectedApplicationReceiptId`. Keep the case file
+in the site's protected evidence directory.
+
+```sh
+./scripts/record-direct-reconciliation.py --origin https://operator.device-connect.invalid \
+  --ca /path/to/operator-ca.pem --case-file /path/to/authorized-case.json --check-replay
+```
+
+The command writes a single audit case, optionally repeats the identical
+request, and reads it back against the original fields. Keep the same case
+file if a response is lost. The API refuses stale delivery evidence and
+different cases cannot replace a recorded decision. This audit supports the
+site's manual correction procedure. A separate signed receipt still determines
+the original application outcome.
