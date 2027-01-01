@@ -54,6 +54,7 @@ internal static class WindowsCaptureWorkflow
 
         using (journal)
         {
+            CaptureExecutionCursor? recoveryCursor = null;
             var session = new SyntheticCaptureSession(transport, assignment.DeviceId, ownership.PhysicalSessionId,
                 TimeProvider.System);
             var cloud = new WindowsCaptureCloud(http, assignment.CloudOrigin, binding, ownership, signer);
@@ -205,13 +206,12 @@ internal static class WindowsCaptureWorkflow
                 // A committed frame with its receipt must settle before reporting ambiguous physical execution.
                 if (journal.ReadPending() is not null)
                     return;
-                foreach (var item in journal.ReadUnfinishedExecutions().Take(8))
+                var page = journal.ReadExecutionRecoveryPage(ownership.PhysicalSessionId, recoveryCursor);
+                foreach (var item in page.Executions)
                 {
                     var version = item.CloudExecutionVersion;
                     if (version is null)
                     {
-                        if (item.DeviceSessionId == ownership.PhysicalSessionId)
-                            continue;
                         // Registration has already displaced this older session. Only an exact
                         // replay of a previously acknowledged EXECUTING event can now succeed.
                         try
@@ -247,6 +247,8 @@ internal static class WindowsCaptureWorkflow
                     };
                     Publish();
                 }
+                // A refused prior intent stays durable and is revisited when the scan wraps.
+                recoveryCursor = page.Next;
             }
 
             void Publish()

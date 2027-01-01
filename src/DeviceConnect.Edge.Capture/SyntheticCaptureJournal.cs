@@ -14,6 +14,11 @@ public sealed record UnfinishedCaptureExecution(
     Guid CommandId, Guid DeviceSessionId, int? CloudExecutionVersion, bool HasDurableReceipt,
     Guid ExecutingEventId, Guid CompletionEventId, Guid UncertainEventId);
 
+public sealed record CaptureExecutionCursor(string StartedAtUtc, Guid CommandId);
+
+public sealed record CaptureExecutionRecoveryPage(
+    IReadOnlyList<UnfinishedCaptureExecution> Executions, CaptureExecutionCursor? Next);
+
 public enum CaptureExecutionDisposition
 {
     Idle,
@@ -172,25 +177,42 @@ public sealed class SyntheticCaptureJournal : IDisposable
         return saved;
     }
 
-    public IReadOnlyList<UnfinishedCaptureExecution> ReadUnfinishedExecutions()
+    public IReadOnlyList<UnfinishedCaptureExecution> ReadUnfinishedExecutions() =>
+        ReadUnfinishedPage(null, null, 64).Executions;
+
+    public CaptureExecutionRecoveryPage ReadExecutionRecoveryPage(Guid activeSession, CaptureExecutionCursor? after)
+    {
+        if (activeSession == Guid.Empty)
+            throw new ArgumentException("Recovery requires the active physical session.", nameof(activeSession));
+        return ReadUnfinishedPage(activeSession, after, 8);
+    }
+
+    private CaptureExecutionRecoveryPage ReadUnfinishedPage(Guid? activeSession, CaptureExecutionCursor? after, int limit)
     {
         using var db = Open();
         using var query = Command(db, null, """
             SELECT c.command_id,c.session_id,c.cloud_version,f.receipt IS NOT NULL,
-                c.executing_event_id,c.completion_event_id,c.uncertain_event_id
+                c.executing_event_id,c.completion_event_id,c.uncertain_event_id,c.started_at
             FROM command_intent c LEFT JOIN acquisition f ON f.command_id=c.command_id
-            WHERE c.state IN ('EXECUTING','EVIDENCE_DURABLE') ORDER BY c.started_at,c.command_id LIMIT 64
-            """);
+            WHERE c.state IN ('EXECUTING','EVIDENCE_DURABLE')
+                AND ($session IS NULL OR c.session_id <> $session OR c.cloud_version IS NOT NULL)
+                AND ($started IS NULL OR (c.started_at,c.command_id) > ($started,$command))
+            ORDER BY c.started_at,c.command_id LIMIT $limit
+            """, ("$session", activeSession?.ToString("D")), ("$started", after?.StartedAtUtc),
+            ("$command", after?.CommandId.ToString("D")), ("$limit", limit));
         using var row = query.ExecuteReader();
-        var result = new List<UnfinishedCaptureExecution>();
+        var executions = new List<UnfinishedCaptureExecution>(limit);
+        string? lastStarted = null;
         while (row.Read())
         {
-            result.Add(new UnfinishedCaptureExecution(Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)),
+            executions.Add(new UnfinishedCaptureExecution(Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)),
                 row.IsDBNull(2) ? null : row.GetInt32(2), row.GetBoolean(3), Guid.Parse(row.GetString(4)),
                 Guid.Parse(row.GetString(5)), Guid.Parse(row.GetString(6))));
+            lastStarted = row.GetString(7);
         }
 
-        return result;
+        return new CaptureExecutionRecoveryPage(executions,
+            executions.Count == limit ? new CaptureExecutionCursor(lastStarted!, executions[^1].CommandId) : null);
     }
 
     public bool RecordCompletion(Guid commandId) => Finish(commandId, "COMPLETED", requireReceipt: true);
@@ -486,6 +508,8 @@ public sealed class SyntheticCaptureJournal : IDisposable
                 cloud_version INTEGER,executing_event_id TEXT NOT NULL,completion_event_id TEXT NOT NULL,uncertain_event_id TEXT NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('EXECUTING','EVIDENCE_DURABLE','COMPLETED','UNCERTAIN')),started_at TEXT NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS unfinished_capture_intent ON command_intent (started_at,command_id)
+                WHERE state IN ('EXECUTING','EVIDENCE_DURABLE');
             CREATE TABLE IF NOT EXISTS acquisition (
                 sequence INTEGER PRIMARY KEY CHECK (sequence>0),raw_id TEXT NOT NULL UNIQUE,
                 command_id TEXT UNIQUE REFERENCES command_intent(command_id),source_index BLOB NOT NULL UNIQUE,

@@ -129,6 +129,48 @@ public sealed class CaptureConformance : IDisposable
     }
 
     [Fact]
+    public async Task RecoveryPagesReachLaterIntentsWhileOldUnverifiedRowsStayDurable()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        var simulator = CreateSimulator();
+        await using var wire = await Loopback.OpenAsync(simulator, null, ct);
+        var session = new SyntheticCaptureSession(wire.Stream, lane.DeviceId, sessionId, TimeProvider.System);
+        await session.VerifyPeerAsync(() => true, ct);
+        using (var journal = OpenJournal())
+        {
+            for (var index = 0; index < 10; index++)
+            {
+                var result = await session.AcquireAsync(CreateCommand(), journal, () => true, () => true, _ => false,
+                    (_, _) => Task.FromResult<int?>(null), ct);
+                Assert.Equal(CaptureExecutionDisposition.Uncertain, result.State);
+            }
+        }
+
+        using var reopened = OpenJournal();
+        var original = reopened.ReadUnfinishedExecutions();
+        Assert.Equal(10, original.Count);
+        Assert.Empty(reopened.ReadExecutionRecoveryPage(sessionId, null).Executions);
+        var currentSession = Guid.NewGuid();
+        var first = reopened.ReadExecutionRecoveryPage(currentSession, null);
+        Assert.Equal(original.Take(8), first.Executions);
+        var cursor = Assert.IsType<CaptureExecutionCursor>(first.Next);
+
+        // A row before the cursor can settle, without moving later rows to an earlier page.
+        Assert.True(reopened.ConfirmExecuting(original[0].CommandId, 4));
+        Assert.True(reopened.RecordUncertain(original[0].CommandId));
+        var next = reopened.ReadExecutionRecoveryPage(currentSession, cursor);
+        Assert.Equal(original.Skip(8), next.Executions);
+        Assert.Null(next.Next);
+        Assert.True(reopened.ConfirmExecuting(next.Executions[0].CommandId, 4));
+        var ready = Assert.Single(reopened.ReadExecutionRecoveryPage(sessionId, null).Executions);
+        Assert.Equal(next.Executions[0].ExecutingEventId, ready.ExecutingEventId);
+        Assert.Equal(0, simulator.Executions);
+        Assert.Equal(9, reopened.ReadUnfinishedExecutions().Count);
+        Assert.Equal(first.Executions[1], reopened.ReadExecutionRecoveryPage(currentSession, null).Executions[0]);
+    }
+
+    [Fact]
     public async Task UnsolicitedCaptureUsesOnlyItsIndependentlyAuthorizedOriginalContext()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
