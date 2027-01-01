@@ -24,6 +24,9 @@ internal static partial class ControlRoutes
             }
         });
 
+        if (app.Configuration.GetValue<bool>("DC_ENABLE_RELAY_STATUS_V2"))
+            MapRelayStatus(scoped);
+
         if (enableStudio)
         {
             MapReferenceStudio(scoped);

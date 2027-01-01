@@ -18,11 +18,12 @@ await Execute("""
     CREATE ROLE dc_control NOLOGIN NOBYPASSRLS;
     CREATE ROLE dc_worker NOLOGIN NOBYPASSRLS;
     CREATE ROLE dc_artifact_worker NOLOGIN NOBYPASSRLS;
-    CREATE ROLE capture_fixture_relay LOGIN NOBYPASSRLS
+    CREATE ROLE capture_fixture_relay LOGIN NOBYPASSRLS;
+    CREATE ROLE relay_operator_fixture LOGIN NOBYPASSRLS IN ROLE dc_control
     """);
 foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql", "003_review.sql", "005_issuance.sql", "006_artifacts.sql",
     "007_ownership.sql", "009_capture_commands.sql", "010_v2_parsing.sql", "012_capture_policy.sql",
-    "014_canonical_capture.sql", "015_relay_handoff.sql", "017_relay_application_receipt.sql" })
+    "014_canonical_capture.sql", "015_relay_handoff.sql", "017_relay_application_receipt.sql", "019_relay_receipt_skew.sql", "020_relay_operator_status.sql" })
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 await Execute("GRANT dc_relay TO capture_fixture_relay");
 
@@ -36,14 +37,42 @@ using var client = Certificate(clientPurpose: true);
 using var otherClient = Certificate(clientPurpose: true);
 var site = await Seed(client, target);
 var foreign = await Seed(otherClient, target);
-var receipt = Draft(site);
+await Execute("""
+    INSERT INTO dc.control_principal (issuer,subject,tenant_id,facility_id,actor_id,actor_kind,allowed_scopes)
+    VALUES (@issuer,@subject,@tenant,@facility,@actor,'HUMAN',ARRAY['relay:read'])
+    """, ("issuer", RelayOperatorChecks.Issuer), ("subject", RelayOperatorChecks.Subject),
+    ("tenant", site.Tenant), ("facility", site.Facility), ("actor", Guid.NewGuid()));
+var operatorLogin = new NpgsqlConnectionStringBuilder(connectionString) { Username = "relay_operator_fixture" }.ConnectionString;
+await using var operatorDatabase = NpgsqlDataSource.Create(operatorLogin);
+var operatorChecks = new RelayOperatorChecks(operatorDatabase, site.Facility, site.Route, foreign.Route);
+await operatorChecks.AssertAsync("NO_DURABLE_HANDOFF", "NO_HANDOFF", "NO_APPLICATION_OUTCOME_RECORDED", ct);
+await operatorChecks.AssertScopeAsync(ct);
+
+var receipt = Draft(site) with { ObservedAtUtc = WireJson.Utc(DateTimeOffset.UtcNow.AddMinutes(-1)) };
+using var renewedClient = Certificate(clientPurpose: true);
+var renewed = await Seed(renewedClient, target);
+await Execute("""
+    UPDATE dc.relay_route_grant SET revoked_at=clock_timestamp()
+    WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route;
+    INSERT INTO dc.relay_route_grant (tenant_id,facility_id,route_id,relay_id,grant_epoch,starts_at,expires_at)
+    VALUES (@tenant,@facility,@route,@relay,8,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '1 hour')
+    """, ("tenant", renewed.Tenant), ("facility", renewed.Facility), ("route", renewed.Route), ("relay", renewed.Relay));
+var renewedHandoff = new RelayHandoffRequestV2("2.0", renewed.Handoff, renewed.Result, 1, renewed.Digest, "1");
+Expect(await store.FeedAsync(renewed.Certificate, Grant(renewed), renewed.Route, 0, 5, ct), 404);
+Expect(await store.RepresentationAsync(renewed.Certificate, Grant(renewed), renewed.Route, renewed.Event, ct), 404);
+Expect(await store.HandoffAsync(renewed.Certificate, Grant(renewed), renewed.Route, renewed.Event, renewedHandoff, ct), 404);
+Expect(await Forward(renewed, Sign(Draft(renewed), target)), 404);
+Expect(await store.FeedAsync(renewed.Certificate, new(Guid.NewGuid(), 8), renewed.Route, 0, 5, ct), 404);
+Expect(await store.FeedAsync(renewed.Certificate, new(renewed.Relay, 8), renewed.Route, 0, 5, ct), 200);
+Expect(await store.HandoffAsync(renewed.Certificate, new(renewed.Relay, 8), renewed.Route, renewed.Event, renewedHandoff, ct), 201);
 
 Expect(await Submit(site, receipt, target), 404);
-Expect(await store.HandoffAsync(site.Certificate, site.Route, site.Event,
+Expect(await store.HandoffAsync(site.Certificate, Grant(site), site.Route, site.Event,
     new("2.0", site.Handoff, site.Result, 1, site.Digest, "1"), ct), 201);
 Check(await Count(site) == 0, "durable handoff is not an application outcome");
+await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "CURRENT_GRANT", "NO_APPLICATION_OUTCOME_RECORDED", ct);
 await Task.Delay(10, ct);
-receipt = Draft(site);
+receipt = Draft(site) with { ObservedAtUtc = WireJson.Utc(DateTimeOffset.UtcNow.AddMinutes(-1)) };
 var valid = Sign(receipt, target);
 var exact = valid.Encode();
 
@@ -68,6 +97,8 @@ var changedBody = valid with { BodyBase64 = Convert.ToBase64String(JsonSerialize
     receipt with { Outcome = "APPLICATION_REJECTED" }, WireJson.Options)) };
 Expect(await Forward(site, changedBody), 422);
 Expect(await Submit(site, receipt, attacker), 422);
+Expect(await Submit(site, receipt with { ObservedAtUtc = WireJson.Utc(DateTimeOffset.UtcNow.AddMinutes(-3)) }, target), 404);
+Expect(await Submit(site, receipt with { ObservedAtUtc = WireJson.Utc(DateTimeOffset.UtcNow.AddMinutes(3)) }, target), 422);
 Expect(await Submit(site, receipt with { HandoffId = Guid.NewGuid() }, target), 404);
 Expect(await Submit(site, receipt with { RepresentationSha256 = new string('0', 64) }, target), 404);
 Expect(await Submit(site, receipt with { GrantEpoch = "6" }, target), 404);
@@ -84,10 +115,11 @@ Check(await Count(site) == 1, "application receipt is unique per scoped event");
 Expect(await Submit(site, receipt with { Outcome = "APPLICATION_REJECTED" }, target), 409);
 Expect(await Submit(site, receipt with { ApplicationReceiptId = Guid.NewGuid() }, target), 409);
 
-Expect(await store.HandoffAsync(foreign.Certificate, foreign.Route, foreign.Event,
+Expect(await store.HandoffAsync(foreign.Certificate, Grant(foreign), foreign.Route, foreign.Event,
     new("2.0", foreign.Handoff, foreign.Result, 1, foreign.Digest, "1"), ct), 201);
 await Task.Delay(10, ct);
-var rejected = Draft(foreign) with { Outcome = "APPLICATION_REJECTED", ExternalCommitRef = "synthetic-refusal" };
+var rejected = Draft(foreign) with { Outcome = "APPLICATION_REJECTED", ExternalCommitRef = "synthetic-refusal",
+    ObservedAtUtc = WireJson.Utc(DateTimeOffset.UtcNow.AddMinutes(1)) };
 Expect(await Submit(foreign, rejected, target), 201);
 await using (var outcome = Bind("""
     SELECT outcome FROM dc.relay_application_receipt WHERE tenant_id=@tenant AND route_id=@route
@@ -102,10 +134,17 @@ await Execute("""
     """, ("tenant", site.Tenant), ("facility", site.Facility), ("route", site.Route));
 Expect(await Forward(site, valid), 422);
 Check(await Count(site) == 1, "revocation retains the prior immutable decision");
+await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "CURRENT_GRANT", "APPLICATION_CONFIRMED", ct);
+await Execute("""
+    UPDATE dc.relay_route_grant SET revoked_at=clock_timestamp()
+    WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route
+    """, ("tenant", site.Tenant), ("facility", site.Facility), ("route", site.Route));
+await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "RECONCILIATION_REQUIRED", "APPLICATION_CONFIRMED", ct);
+Console.WriteLine("PASS scoped relay operator status, no inferred application outcome, and old-grant reconciliation.");
 Console.WriteLine("PASS independent relay target signature, scoped durable handoff, immutable receipt concurrency and revoked signer denial.");
 
 Task<IResult> Forward(Site scope, RelayTargetReceiptSubmissionV2 submission) =>
-    store.ApplicationReceiptAsync(scope.Certificate, scope.RelayPublicKey, scope.Route, scope.Event, submission, ct);
+    store.ApplicationReceiptAsync(scope.Certificate, scope.RelayPublicKey, Grant(scope), scope.Route, scope.Event, submission, ct);
 Task<IResult> Submit(Site scope, RelayTargetReceiptV2 evidence, X509Certificate2 signer) => Forward(scope, Sign(evidence, signer));
 
 async Task<long> Count(Site scope)
@@ -184,8 +223,9 @@ static X509Certificate2 Certificate(bool clientPurpose = false)
     return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddMinutes(5));
 }
 
+static RelayGrantExpectation Grant(Site site) => new(site.Relay, 7);
 static string TargetHash(X509Certificate2 value) => WireJson.Sha256(value.RawData);
-static int Status(IResult reply) => ((IStatusCodeHttpResult)reply).StatusCode ?? 0;
+static int Status(IResult reply) => ((IStatusCodeHttpResult)reply).StatusCode ?? StatusCodes.Status200OK;
 static RelayTargetReceiptAcceptanceV2 Accept(IResult reply) =>
     (RelayTargetReceiptAcceptanceV2)((IValueHttpResult)reply).Value!;
 static void Expect(IResult reply, int status) => Check(Status(reply) == status, $"expected HTTP {status}, got {Status(reply)}");

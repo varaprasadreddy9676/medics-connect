@@ -10,6 +10,8 @@ namespace DeviceConnect.Relay.Receipts;
 
 public static class RelayTargetProof
 {
+    public static readonly TimeSpan MaximumClockSkew = TimeSpan.FromMinutes(2);
+
     private const string SignedData = "1.2.840.113549.1.7.2";
     private const string Data = "1.2.840.113549.1.7.1";
     private const string Sha256 = "2.16.840.1.101.3.4.2.1";
@@ -49,7 +51,7 @@ public static class RelayTargetProof
                 return null;
             var observed = DateTimeOffset.ParseExact(body.ObservedAtUtc, WireJson.UtcFormat,
                 CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
-            return observed <= now && ValidAt(signerCertificate, observed) ? body : null;
+            return observed - now <= MaximumClockSkew && ValidAt(signerCertificate, observed) ? body : null;
         }
         catch (Exception ex) when (ex is CryptographicException or AsnContentException or JsonException)
         {

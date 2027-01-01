@@ -11,8 +11,8 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
             [("tenant", Tenant), ("facility", Facility), ("destination", Destination), .. parameters];
     }
 
-    internal async Task<IResult> FeedAsync(string fingerprint, Guid routeId, long after, int limit, CancellationToken ct) =>
-        await ScopedAsync(fingerprint, routeId, async (tx, scope) =>
+    internal async Task<IResult> FeedAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId, long after, int limit, CancellationToken ct) =>
+        await ScopedAsync(fingerprint, expected, routeId, async (tx, scope) =>
         {
             await using var query = Command(tx, """
                 SELECT e.event_id,e.cursor,e.result_id,e.revision,r.representation_sha256,e.created_at
@@ -36,8 +36,8 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
                 page.LastOrDefault()?.Cursor ?? Decimal(after), events.Count > limit), WireJson.Options);
         }, ct);
 
-    internal async Task<IResult> RepresentationAsync(string fingerprint, Guid routeId, Guid eventId, CancellationToken ct) =>
-        await ScopedAsync(fingerprint, routeId, async (tx, scope) =>
+    internal async Task<IResult> RepresentationAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId, Guid eventId, CancellationToken ct) =>
+        await ScopedAsync(fingerprint, expected, routeId, async (tx, scope) =>
         {
             await using var query = Command(tx, """
                 SELECT r.representation FROM dc.capture_result_event e JOIN dc.capture_result_revision r
@@ -48,8 +48,8 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
                 ? Results.Bytes(bytes, "application/json") : Problem(404, "RELAY_EVENT_UNAVAILABLE");
         }, ct);
 
-    internal async Task<IResult> HandoffAsync(string fingerprint, Guid routeId, Guid eventId, RelayHandoffRequestV2 request,
-        CancellationToken ct) => await ScopedAsync(fingerprint, routeId, async (tx, scope) =>
+    internal async Task<IResult> HandoffAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId, Guid eventId, RelayHandoffRequestV2 request,
+        CancellationToken ct) => await ScopedAsync(fingerprint, expected, routeId, async (tx, scope) =>
     {
         var requestDigest = WireJson.Sha256(JsonSerializer.SerializeToUtf8Bytes(request, WireJson.Options));
         var parameters = scope.Bind(("route", scope.RouteId), ("relay", scope.RelayId), ("epoch", scope.Epoch),
@@ -85,7 +85,7 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
             request.HandoffId, eventId, WireJson.Utc(recorded)), WireJson.Options, statusCode: status);
     }, ct);
 
-    private async Task<IResult> ScopedAsync(string fingerprint, Guid routeId,
+    private async Task<IResult> ScopedAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId,
         Func<NpgsqlTransaction, Route, Task<IResult>> operation, CancellationToken ct)
     {
         await using var connection = await database.OpenConnectionAsync(ct);
@@ -98,7 +98,7 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
             if (!await row.ReadAsync(ct))
                 return Problem(404, "RELAY_ROUTE_UNAVAILABLE");
             scope = new(row.GetGuid(0), row.GetGuid(1), row.GetGuid(2), row.GetGuid(3), row.GetGuid(4), row.GetInt64(5));
-            if (await row.ReadAsync(ct))
+            if (scope.RelayId != expected.RelayId || scope.Epoch != expected.Epoch || await row.ReadAsync(ct))
                 return Problem(404, "RELAY_ROUTE_UNAVAILABLE");
         }
         await using var bind = Command(tx, """

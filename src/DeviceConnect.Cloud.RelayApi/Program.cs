@@ -80,7 +80,22 @@ app.MapGet("/health/live", () => Results.NoContent());
 var routes = app.MapGroup("/api/v2/relay/routes/{routeId}");
 routes.AddEndpointFilter(async (context, next) =>
 {
-    try { return await next(context); }
+    try
+    {
+        var http = context.HttpContext;
+        var relayId = http.Request.Headers[RelayGrantExpectation.RelayIdHeader];
+        var epoch = http.Request.Headers[RelayGrantExpectation.GrantEpochHeader];
+        if (relayId.Count != 1 || epoch.Count != 1 || RelayGrantExpectation.Parse(relayId[0], epoch[0]) is not { } expected)
+            return RelayStore.Problem(400, "RELAY_GRANT_BINDING_REQUIRED");
+        http.Features.Set(expected);
+        var result = await next(context);
+        if (result is IFileHttpResult or IStatusCodeHttpResult { StatusCode: null or >= 200 and < 300 })
+        {
+            http.Response.Headers[RelayGrantExpectation.RelayIdHeader] = expected.RelayId.ToString("D");
+            http.Response.Headers[RelayGrantExpectation.GrantEpochHeader] = expected.EpochText;
+        }
+        return result;
+    }
     catch (JsonException) { return RelayStore.Problem(400, "RELAY_INVALID_HANDOFF"); }
     catch (BadHttpRequestException error) { return RelayStore.Problem(error.StatusCode, "RELAY_INVALID_REQUEST"); }
     catch (NpgsqlException) { return RelayStore.Problem(503, "STORAGE_UNAVAILABLE"); }
@@ -93,12 +108,12 @@ routes.MapGet("/feed", (HttpContext http, RelayStore store, string routeId, int?
     if (limit is < 1 or > 50 || http.Request.Query["limit"].Count > 1 || after.Count > 1 ||
         (after.Count == 1 && after[0] != "0" && !WireJson.IsLaneInteger(after[0])))
         return Task.FromResult(RelayStore.Problem(400, "RELAY_INVALID_CURSOR"));
-    return store.FeedAsync(Fingerprint(http), Guid.Parse(routeId), after.Count == 0 ? 0 : RelayStore.ParseCursor(after[0]!),
+    return store.FeedAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), after.Count == 0 ? 0 : RelayStore.ParseCursor(after[0]!),
         limit ?? 25, ct);
 });
 routes.MapGet("/events/{eventId}/representation", (HttpContext http, RelayStore store, string routeId, string eventId,
     CancellationToken ct) => WireJson.IsId(routeId) && WireJson.IsId(eventId)
-        ? store.RepresentationAsync(Fingerprint(http), Guid.Parse(routeId), Guid.Parse(eventId), ct)
+        ? store.RepresentationAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), Guid.Parse(eventId), ct)
         : Task.FromResult(RelayStore.Problem(404, "RELAY_EVENT_UNAVAILABLE")));
 routes.MapPost("/events/{eventId}/handoff", async (HttpContext http, RelayStore store, string routeId, string eventId,
     CancellationToken ct) =>
@@ -112,7 +127,7 @@ routes.MapPost("/events/{eventId}/handoff", async (HttpContext http, RelayStore 
         return RelayStore.Problem(415, "RELAY_INVALID_MEDIA_TYPE");
     var request = await JsonSerializer.DeserializeAsync<RelayHandoffRequestV2>(http.Request.Body, WireJson.Options, ct);
     return request is { } body && body.IsValid()
-        ? await store.HandoffAsync(Fingerprint(http), Guid.Parse(routeId), Guid.Parse(eventId), body, ct)
+        ? await store.HandoffAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), Guid.Parse(eventId), body, ct)
         : RelayStore.Problem(400, "RELAY_INVALID_HANDOFF");
 });
 routes.MapRelayApplicationReceipts(Fingerprint);

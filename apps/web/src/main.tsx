@@ -10,6 +10,7 @@ import GridViewOutlined from '@mui/icons-material/GridViewOutlined'
 import LightModeOutlined from '@mui/icons-material/LightModeOutlined'
 import LogoutOutlined from '@mui/icons-material/LogoutOutlined'
 import ScienceOutlined from '@mui/icons-material/ScienceOutlined'
+import LanOutlined from '@mui/icons-material/LanOutlined'
 import RuleOutlined from '@mui/icons-material/RuleOutlined'
 import type Keycloak from 'keycloak-js'
 import { configure, scopes, type RuntimeConfig } from './auth'
@@ -21,6 +22,7 @@ const Overview = lazy(() => import('./pages/Overview'))
 const Review = lazy(() => import('./pages/Review'))
 const Delivery = lazy(() => import('./pages/Delivery'))
 const CaptureReview = lazy(() => import('./pages/CaptureReview'))
+const RelayStatus = lazy(() => import('./pages/RelayStatus'))
 const Studio = lazy(() => import('./pages/Studio'))
 const Catalog = lazy(() => import('./pages/Catalog'))
 
@@ -29,6 +31,7 @@ const views = [
   { key: 'review', label: 'Technical review', scope: 'technical:review', icon: RuleOutlined },
   { key: 'capture-review', label: 'Capture review', scope: 'technical:review', icon: AssignmentTurnedInOutlined },
   { key: 'delivery', label: 'Delivery', scope: 'delivery:read', icon: ArrowOutwardOutlined },
+  { key: 'relay', label: 'Relay status', scope: 'relay:read', icon: LanOutlined },
   { key: 'studio', label: 'Integration Studio', scope: 'studio:preview', icon: ScienceOutlined },
   { key: 'catalog', label: 'Plugin catalog', scope: 'catalog:read', icon: AppsOutlined },
 ] as const
@@ -46,7 +49,7 @@ function Brand() {
 
 function Workbench({ auth, config }: Loaded) {
   const availableScopes = scopes(auth)
-  const available = views.filter(view => availableScopes.has(view.scope) && (view.key !== 'catalog' || config.catalog) && (view.key !== 'capture-review' || config.captureReview) && (view.key !== 'studio' || config.studio))
+  const available = views.filter(view => availableScopes.has(view.scope) && (view.key !== 'catalog' || config.catalog) && (view.key !== 'capture-review' || config.captureReview) && (view.key !== 'studio' || config.studio) && (view.key !== 'relay' || config.relayStatus))
   const [selected, setSelected] = useState<View | undefined>(() => {
     const initial = window.location.hash.slice(1)
     return available.find(view => view.key === initial)?.key ?? available[0]?.key
@@ -121,6 +124,7 @@ function Workbench({ auth, config }: Loaded) {
             {active?.key === 'review' && <Review api={api} canApprove={availableScopes.has('technical:approve')} />}
             {active?.key === 'capture-review' && <CaptureReview api={api} canApprove={availableScopes.has('technical:approve')} />}
             {active?.key === 'delivery' && <Delivery api={api} canRetry={availableScopes.has('delivery:retry')} />}
+            {active?.key === 'relay' && <RelayStatus api={api} />}
             {active?.key === 'studio' && <Studio api={api} />}
             {active?.key === 'catalog' && <Catalog api={api} />}
           </Suspense>

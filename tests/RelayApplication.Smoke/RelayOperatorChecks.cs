@@ -1,0 +1,50 @@
+using System.Text.Json;
+using Npgsql;
+
+internal sealed class RelayOperatorChecks(NpgsqlDataSource dataSource, Guid facility, Guid route, Guid foreignRoute)
+{
+    internal const string Issuer = "https://relay-operator.synthetic.invalid";
+    internal const string Subject = "scoped-operator";
+    private readonly ReviewStore control = new(dataSource);
+    private readonly TokenActor actor = new(Issuer, Subject, ["relay:read"], facility);
+
+    internal async Task AssertAsync(string handoff, string grant, string application, CancellationToken ct)
+    {
+        var reply = await Read(actor, route, ct);
+        var page = reply.Payload ?? throw new InvalidOperationException("Relay operator status page missing.");
+        var row = page.GetProperty("events").EnumerateArray().Single();
+        Verify(reply.Status == 200 && page.GetProperty("routeId").GetGuid() == route &&
+            row.GetProperty("handoffState").GetString() == handoff && row.GetProperty("grantState").GetString() == grant &&
+            row.GetProperty("applicationState").GetString() == application, "exact independent states");
+        Verify(!row.TryGetProperty("externalCommitRef", out _) && !row.TryGetProperty("evidenceBody", out _), "safe projection");
+        if (application == "APPLICATION_CONFIRMED")
+        {
+            var evidence = row.GetProperty("application");
+            Verify(evidence.GetProperty("applicationReceiptId").GetGuid() != Guid.Empty &&
+                evidence.GetProperty("cloudAcceptanceId").GetGuid() != Guid.Empty, "independent evidence references");
+        }
+    }
+
+    internal async Task AssertScopeAsync(CancellationToken ct)
+    {
+        Verify((await Read(actor, foreignRoute, ct)).Status == 404, "foreign route hidden by scope");
+        Verify((await Read(actor with { Scopes = [] }, route, ct)).Status == 403, "missing token scope refused");
+        Verify((await Read(actor with { Facility = Guid.NewGuid() }, route, ct)).Status == 403, "foreign facility refused");
+        Verify((await control.ScopedAsync(actor, "relay:read", "DESTINATION_CLIENT", (tx, principal) =>
+            ReviewStore.RelayEventsAsync(tx, principal, route, 0, 1, ct), ct)).Status == 403, "wrong principal kind refused");
+        var next = await control.ScopedAsync(actor, "relay:read", "HUMAN", (tx, principal) =>
+            ReviewStore.RelayEventsAsync(tx, principal, route, 1, 1, ct), ct);
+        Verify(next.Payload?.GetProperty("events").GetArrayLength() == 0 &&
+            next.Payload?.GetProperty("nextCursor").ValueKind == JsonValueKind.Null, "page cursor excludes prior events");
+    }
+
+    private Task<Reply> Read(TokenActor token, Guid requestedRoute, CancellationToken ct) =>
+        control.ScopedAsync(token, "relay:read", "HUMAN", (tx, principal) =>
+            ReviewStore.RelayEventsAsync(tx, principal, requestedRoute, 0, 1, ct), ct);
+
+    private static void Verify(bool result, string check)
+    {
+        if (!result)
+            throw new InvalidOperationException("Relay operator status failed. " + check);
+    }
+}

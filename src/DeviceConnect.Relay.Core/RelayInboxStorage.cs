@@ -40,7 +40,7 @@ public sealed partial class RelayInbox : IDisposable
         this.minimumFreeBytes = minimumFreeBytes;
         var fullPath = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        volume = new DriveInfo(Path.GetPathRoot(fullPath)!).Name;
+        volume = OperatingSystem.IsWindows() ? Path.GetPathRoot(fullPath)! : Path.GetDirectoryName(fullPath)!;
         connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = fullPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false, ForeignKeys = true, DefaultTimeout = 2,

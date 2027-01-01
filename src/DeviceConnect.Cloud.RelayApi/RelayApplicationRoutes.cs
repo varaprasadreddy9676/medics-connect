@@ -27,7 +27,7 @@ internal static class RelayApplicationRoutes
             return submission is null
                 ? RelayStore.Problem(400, "RELAY_INVALID_APPLICATION_RECEIPT")
                 : await store.ApplicationReceiptAsync(fingerprint(http), RelayTargetProof.PublicKeySha256(relay),
-                    Guid.Parse(routeId), Guid.Parse(eventId), submission, ct);
+                    http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), Guid.Parse(eventId), submission, ct);
         });
     }
 }

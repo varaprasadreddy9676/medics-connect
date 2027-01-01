@@ -9,6 +9,7 @@ export type RuntimeConfig = {
   catalog?: boolean
   captureReview?: boolean
   studio?: boolean
+  relayStatus?: boolean
 }
 
 export async function configure(): Promise<{ auth: Keycloak; config: RuntimeConfig }> {

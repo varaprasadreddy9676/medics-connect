@@ -59,7 +59,7 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
             handoffCommitted = true;
             return Json(new RelayCloudHandoffAcceptanceV2("2.0", "RELAY_ACCEPTED", handoff, eventItem.EventId,
                 eventItem.CreatedAtUtc));
-        }));
+        }, binding));
         using var targetClient = new HttpClient(new TestHandler(async (request, token) =>
         {
             Assert.True(handoffCommitted);
@@ -136,7 +136,7 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
             cloudReports++;
             return Json(new RelayTargetReceiptAcceptanceV2("2.0", "APPLICATION_RECEIPT_RECORDED", proof.EventId,
                 proof.ApplicationReceiptId, cloudAcceptance, WireJson.Sha256(envelope), WireJson.Utc(DateTimeOffset.UtcNow)));
-        }));
+        }, binding));
         using var receiver = new HttpClient(new TestHandler(async (http, token) =>
         {
             if (http.Method == HttpMethod.Get)
@@ -242,6 +242,26 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
         return leaf.CopyWithPrivateKey(key);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("9223372036854775807")]
+    [InlineData("02")]
+    public async Task CloudSuccessWithMissingStaleOrNoncanonicalGrantIsRefused(string? responseEpoch)
+    {
+        using var client = new HttpClient(new TestHandler((request, _) =>
+        {
+            var response = Json(new CanonicalCaptureFeedV2("2.0", [], "0", false));
+            var expected = new RelayGrantExpectation(binding.RelayId, binding.Version);
+            Assert.Equal(expected.EpochText, Header(request, RelayGrantExpectation.GrantEpochHeader));
+            response.Headers.Add(RelayGrantExpectation.RelayIdHeader, binding.RelayId.ToString("D"));
+            if (responseEpoch is not null)
+                response.Headers.Add(RelayGrantExpectation.GrantEpochHeader, responseEpoch);
+            return Task.FromResult(response);
+        }));
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            new ReferenceCloudRelay(client, Options()).ReadPageAsync("0", CancellationToken.None));
+    }
+
     private static byte[] Sign(RelayTargetReceiptV2 receipt, X509Certificate2 signer)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, WireJson.Options);
@@ -290,9 +310,21 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
 
     public void Dispose() => Directory.Delete(directory, recursive: true);
 
-    private sealed class TestHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handle) : HttpMessageHandler
+    private sealed class TestHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handle,
+        RelayRouteBinding? grant = null) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            handle(request, cancellationToken);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var response = await handle(request, cancellationToken);
+            if (grant is not null)
+            {
+                var expected = new RelayGrantExpectation(grant.RelayId, grant.Version);
+                Assert.Equal(expected.RelayId.ToString("D"), Header(request, RelayGrantExpectation.RelayIdHeader));
+                Assert.Equal(expected.EpochText, Header(request, RelayGrantExpectation.GrantEpochHeader));
+                response.Headers.Add(RelayGrantExpectation.RelayIdHeader, expected.RelayId.ToString("D"));
+                response.Headers.Add(RelayGrantExpectation.GrantEpochHeader, expected.EpochText);
+            }
+            return response;
+        }
     }
 }

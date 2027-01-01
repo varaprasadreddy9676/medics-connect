@@ -1,0 +1,4 @@
+services:
+  control:
+    environment:
+      DC_ENABLE_RELAY_STATUS_V2: "true"

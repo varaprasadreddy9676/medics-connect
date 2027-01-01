@@ -15,7 +15,8 @@ if phase is not None:
     if phase >= 3:
         FILES = (*FILES, "013_catalog.sql", "016_enrollment_scope.sql")
     if phase >= 4:
-        FILES = (*FILES, "015_relay_handoff.sql", "017_relay_application_receipt.sql")
+        FILES = (*FILES, "015_relay_handoff.sql", "017_relay_application_receipt.sql",
+                 "019_relay_receipt_skew.sql", "020_relay_operator_status.sql")
     if phase >= 5:
         FILES = (*FILES, "018_studio_registry.sql")
 elif selection:

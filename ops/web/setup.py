@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--catalog", action="store_true", help="Expose the optional private catalog to enabled actors.")
     parser.add_argument("--capture-review", action="store_true", help="Enable the capture review workspace when its APIs are deployed.")
     parser.add_argument("--studio", action="store_true", help="Enable the approved synthetic Studio workspace.")
+    parser.add_argument("--relay-status", action="store_true", help="Expose read-only relay status for provisioned operators.")
     args = parser.parse_args()
     dev = bootstrap.DEV
     output = dev / "web"
@@ -44,6 +45,12 @@ def main():
                                                    attributes={"include.in.token.scope": "true"}))
         scopes.extend(studio_scopes)
 
+    if args.relay_status:
+        if not any(scope["name"] == "relay:read" for scope in realm["clientScopes"]):
+            realm["clientScopes"].append(dict(name="relay:read", protocol="openid-connect",
+                                               attributes={"include.in.token.scope": "true"}))
+        scopes.append("relay:read")
+
     client = bootstrap.client(CLIENT_ID, scopes)
     client.update(standardFlowEnabled=True, implicitFlowEnabled=False, redirectUris=[ORIGIN + "/"],
                   webOrigins=[ORIGIN], attributes={
@@ -59,7 +66,7 @@ def main():
     shutil.copyfile(ca[1], output / "tls-ca.pem")
     bootstrap.write_json(output / "runtime-config.json", dict(authority=AUTHORITY, realm=realm["realm"],
                                                                    name="Device Connect", clientId=CLIENT_ID,
-                                                                   catalog=args.catalog, captureReview=args.capture_review, studio=args.studio))
+                                                                   catalog=args.catalog, captureReview=args.capture_review, studio=args.studio, relayStatus=args.relay_status))
     staged = realm_file.with_name(".web-realm.json")
     bootstrap.write_json(staged, realm, 0o444)
     staged.replace(realm_file)

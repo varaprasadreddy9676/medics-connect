@@ -5,9 +5,9 @@ using Npgsql;
 
 internal sealed partial class RelayStore
 {
-    internal Task<IResult> ApplicationReceiptAsync(string fingerprint, string relayPublicKeySha256, Guid routeId,
+    internal Task<IResult> ApplicationReceiptAsync(string fingerprint, string relayPublicKeySha256, RelayGrantExpectation expected, Guid routeId,
         Guid eventId, RelayTargetReceiptSubmissionV2 submission, CancellationToken ct) =>
-        ScopedAsync(fingerprint, routeId, async (tx, scope) =>
+        ScopedAsync(fingerprint, expected, routeId, async (tx, scope) =>
         {
             var approved = await ReadTargetSignerAsync(tx, scope, ct);
             if (approved is null || submission.DecodeParts() is not { } parts ||
@@ -33,7 +33,7 @@ internal sealed partial class RelayStore
                 ("target", approved.TargetId), ("certificate", approved.CertificateSha256),
                 ("receipt", receipt.ApplicationReceiptId), ("acceptance", cloudAcceptanceId),
                 ("attempt", receipt.AttemptId), ("idempotency", receipt.IdempotencyKey), ("outcome", receipt.Outcome),
-                ("external", receipt.ExternalCommitRef), ("observed", observed), ("digest", digest),
+                ("external", receipt.ExternalCommitRef), ("observed", observed), ("clock_skew", RelayTargetProof.MaximumClockSkew), ("digest", digest),
                 ("body", parts.Body), ("signature", parts.Signature));
 
             await using var insert = Command(tx, """
@@ -50,7 +50,7 @@ internal sealed partial class RelayStore
                 WHERE h.tenant_id=@tenant AND h.facility_id=@facility AND h.route_id=@route AND h.destination_id=@destination
                     AND h.event_id=@event AND h.relay_id=@relay AND h.grant_epoch=@epoch AND h.handoff_id=@handoff
                     AND e.result_id=@result AND e.revision=@revision AND r.representation_sha256=@representation
-                    AND h.recorded_at<=@observed
+                    AND h.recorded_at<=@observed + @clock_skew
                 ON CONFLICT DO NOTHING RETURNING recorded_at
                 """, parameters);
             if (await insert.ExecuteScalarAsync(ct) is DateTime recorded)

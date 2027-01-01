@@ -15,7 +15,7 @@ internal sealed class ReferenceCloudRelay(HttpClient cloud, ReferenceRelayOption
         if (cursor != "0" && !WireJson.IsLaneInteger(cursor))
             throw new InvalidDataException("The relay cursor is invalid.");
         var path = FormattableString.Invariant($"feed?after={cursor}&limit={FeedLimit}");
-        using var request = new HttpRequestMessage(HttpMethod.Get, UriFor(path));
+        using var request = BoundRequest(HttpMethod.Get, UriFor(path));
         using var budget = Deadline(ct);
         using var response = await cloud.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
         Require(response, HttpStatusCode.OK);
@@ -30,7 +30,7 @@ internal sealed class ReferenceCloudRelay(HttpClient cloud, ReferenceRelayOption
 
     internal async Task<byte[]> ReadRepresentationAsync(Guid eventId, CancellationToken ct)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, EventUri(eventId, "representation"));
+        using var request = BoundRequest(HttpMethod.Get, EventUri(eventId, "representation"));
         using var budget = Deadline(ct);
         using var response = await cloud.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
         Require(response, HttpStatusCode.OK);
@@ -42,10 +42,8 @@ internal sealed class ReferenceCloudRelay(HttpClient cloud, ReferenceRelayOption
         if (work.Binding != options.Binding)
             throw new InvalidDataException("The relay handoff is outside this route.");
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, EventUri(work.EventId, "handoff"))
-        {
-            Content = JsonContent.Create(work.ToRequest(), options: WireJson.Options),
-        };
+        using var request = BoundRequest(HttpMethod.Post, EventUri(work.EventId, "handoff"));
+        request.Content = JsonContent.Create(work.ToRequest(), options: WireJson.Options);
         using var budget = Deadline(ct);
         using var response = await cloud.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
         Require(response, HttpStatusCode.OK, HttpStatusCode.Created);
@@ -65,10 +63,8 @@ internal sealed class ReferenceCloudRelay(HttpClient cloud, ReferenceRelayOption
             WireJson.Sha256(notice.ExactAuthenticatedEvidence) != notice.AuthenticatedEvidenceSha256)
             throw new InvalidDataException("The application observation is outside the relay route.");
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, EventUri(evidence.EventId, "application-receipt"))
-        {
-            Content = new ByteArrayContent(notice.ExactAuthenticatedEvidence),
-        };
+        using var request = BoundRequest(HttpMethod.Post, EventUri(evidence.EventId, "application-receipt"));
+        request.Content = new ByteArrayContent(notice.ExactAuthenticatedEvidence);
         request.Content.Headers.ContentType = new("application/json");
         using var budget = Deadline(ct);
         using var response = await cloud.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
@@ -99,14 +95,32 @@ internal sealed class ReferenceCloudRelay(HttpClient cloud, ReferenceRelayOption
         return budget;
     }
 
-    private static void Require(HttpResponseMessage response, params HttpStatusCode[] expected)
+    private RelayGrantExpectation Grant => new(options.Binding.RelayId, options.Binding.Version);
+
+    private HttpRequestMessage BoundRequest(HttpMethod method, Uri uri)
+    {
+        var request = new HttpRequestMessage(method, uri);
+        request.Headers.Add(RelayGrantExpectation.RelayIdHeader, Grant.RelayId.ToString("D"));
+        request.Headers.Add(RelayGrantExpectation.GrantEpochHeader, Grant.EpochText);
+        return request;
+    }
+
+    private void Require(HttpResponseMessage response, params HttpStatusCode[] expected)
     {
         if (expected.Contains(response.StatusCode))
+        {
+            if (RelayGrantExpectation.Parse(SingleHeader(response, RelayGrantExpectation.RelayIdHeader),
+                SingleHeader(response, RelayGrantExpectation.GrantEpochHeader)) != Grant)
+                throw new InvalidDataException("The cloud relay response did not match the configured grant.");
             return;
+        }
         var code = (int)response.StatusCode;
         var retryAfter = response.Headers.RetryAfter?.Delta ?? TimeSpan.Zero;
         throw new RelayCloudRefusal(code == 429 || code >= 500, retryAfter);
     }
+
+    private static string? SingleHeader(HttpResponseMessage response, string name) =>
+        response.Headers.TryGetValues(name, out var values) && values.ToArray() is [var value] ? value : null;
 }
 
 internal sealed record CloudRelayPage(CanonicalCaptureFeedV2 Value, byte[] ExactJson);

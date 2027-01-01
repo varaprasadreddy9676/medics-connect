@@ -29,7 +29,13 @@ internal sealed class ReferenceRelayRunner(ReferenceRelayOptions options, RelayI
             string status;
             try
             {
-                status = await RunCycleAsync(budget.Token) ? "RELAY_REFERENCE_SYNCED" : "RELAY_REFERENCE_HELD";
+                status = await RunCycleAsync(budget.Token) ? inbox.ReadQueueState() switch
+                {
+                    RelayQueueState.ReconciliationRequired => "RELAY_REFERENCE_RECONCILIATION_REQUIRED",
+                    RelayQueueState.AwaitingApplication => "RELAY_REFERENCE_AWAITING_APPLICATION",
+                    RelayQueueState.Pending => "RELAY_REFERENCE_PENDING",
+                    _ => "RELAY_REFERENCE_SYNCED",
+                } : "RELAY_REFERENCE_STORAGE_HELD";
                 delay = TimeSpan.FromSeconds(1);
             }
             catch (RelayCloudRefusal error) when (!error.Retryable)

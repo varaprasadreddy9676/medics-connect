@@ -8,6 +8,7 @@ namespace DeviceConnect.Relay.Core;
 public sealed partial class RelayInbox
 {
     private const int MaximumAttempts = 8;
+    private static readonly TimeSpan ApplicationWait = TimeSpan.FromMinutes(15);
     private const string NoPreparedSend = "UNSENT_CLAIM_EXPIRED";
     private const string UnknownOutcome = "TARGET_OUTCOME_UNKNOWN";
 
@@ -41,7 +42,7 @@ public sealed partial class RelayInbox
         if (claim is not null)
         {
             using var save = Command(db, tx, """
-                UPDATE relay_inbox_event SET state=$claimed,attempt_id=$attempt,attempt_count=attempt_count+1,
+                UPDATE relay_inbox_event SET state=$claimed,attempt_id=$attempt,
                     expires_at_ms=$expires,reason=NULL WHERE event_id=$event
                 """, ("$claimed", RelayEventState.Claimed), ("$attempt", claim.AttemptId.ToString("D")),
                 ("$event", claim.EventId.ToString("D")), ("$expires", claim.ExpiresAtUtc.ToUnixTimeMilliseconds()));
@@ -60,7 +61,7 @@ public sealed partial class RelayInbox
         using var tx = db.BeginTransaction(deferred: false);
         var row = ReadClaim(db, tx, claim);
         var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
-        if (row is not { State: RelayEventState.Claimed } || row.ExpiresAt <= now)
+        if (row is not { State: RelayEventState.Claimed, Attempts: < MaximumAttempts } || row.ExpiresAt <= now)
             return null;
 
         var eventBytes = Unprotect(row.Event, claim.EventId, "event");
@@ -74,6 +75,10 @@ public sealed partial class RelayInbox
             throw new CryptographicException("The relay send intent does not match its encrypted immutable event.");
         }
 
+        using var attempt = Command(db, tx, """
+            UPDATE relay_inbox_event SET attempt_count=attempt_count+1 WHERE event_id=$event AND attempt_id=$attempt
+            """, ("$event", claim.EventId.ToString("D")), ("$attempt", claim.AttemptId.ToString("D")));
+        attempt.ExecuteNonQuery();
         Move(db, tx, claim, RelayEventState.SendIntentRecorded, null);
         tx.Commit();
         return new RelaySendIntent(claim, item, eventBytes, representation);
@@ -87,8 +92,7 @@ public sealed partial class RelayInbox
         var row = ReadClaim(db, tx, claim);
         if (row is not { State: RelayEventState.Claimed } || row.ExpiresAt <= clock.GetUtcNow().ToUnixTimeMilliseconds())
             return false;
-        var state = row.Attempts >= MaximumAttempts ? RelayEventState.RetryExhausted : RelayEventState.Ready;
-        Move(db, tx, claim, state, "TARGET_SEND_NOT_STARTED", DelayAfter(row.Attempts));
+        Move(db, tx, claim, RelayEventState.Ready, "TARGET_SEND_NOT_STARTED", DelayAfter(row.Attempts));
         tx.Commit();
         return true;
     }
@@ -252,7 +256,9 @@ public sealed partial class RelayInbox
         var unconfirmedTransport = row.State == RelayEventState.TransportAccepted && state == RelayEventState.Uncertain;
         if (!activeIntent && !unconfirmedTransport)
             return false;
-        Move(db, tx, claim, state, reason);
+        var due = state == RelayEventState.TransportAccepted
+            ? clock.GetUtcNow().Add(ApplicationWait).ToUnixTimeMilliseconds() : 0;
+        Move(db, tx, claim, state, reason, due);
         tx.Commit();
         return true;
     }
@@ -274,23 +280,38 @@ public sealed partial class RelayInbox
     private void RefreshAbandoned(SqliteConnection db, SqliteTransaction tx, long now)
     {
         using var find = Command(db, tx, """
-            SELECT event_id,attempt_id,idempotency_key,result_id,revision,expires_at_ms,state,attempt_count
-            FROM relay_inbox_event WHERE state IN ($claimed,$intent) AND expires_at_ms<=$now ORDER BY cursor LIMIT 64
-            """, ("$claimed", RelayEventState.Claimed), ("$intent", RelayEventState.SendIntentRecorded), ("$now", now));
-        List<(RelaySendClaim Claim, bool Pending, int Attempts)> abandoned = [];
+            SELECT e.event_id,e.attempt_id,e.idempotency_key,e.result_id,e.revision,e.expires_at_ms,e.state,e.attempt_count
+            FROM relay_inbox_event e
+            WHERE (e.state IN ($claimed,$intent) AND e.expires_at_ms<=$now)
+                OR (e.state=$transport AND COALESCE(NULLIF(e.due_at_ms,0),(
+                    SELECT a.occurred_at_ms+$window FROM relay_inbox_attempt_log a
+                    WHERE a.event_id=e.event_id AND a.attempt_id=e.attempt_id AND a.transition=$transport
+                ))<=$now)
+            ORDER BY e.cursor LIMIT 64
+            """, ("$claimed", RelayEventState.Claimed), ("$intent", RelayEventState.SendIntentRecorded),
+            ("$transport", RelayEventState.TransportAccepted), ("$window", (long)ApplicationWait.TotalMilliseconds), ("$now", now));
+        List<(RelaySendClaim Claim, RelayEventState Previous, int Attempts)> abandoned = [];
         using (var row = find.ExecuteReader())
         {
             while (row.Read())
                 abandoned.Add((new RelaySendClaim(Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)), row.GetString(2),
                     Guid.Parse(row.GetString(3)), row.GetInt32(4), DateTimeOffset.FromUnixTimeMilliseconds(row.GetInt64(5))),
-                    (RelayEventState)row.GetInt32(6) == RelayEventState.SendIntentRecorded, row.GetInt32(7)));
+                    (RelayEventState)row.GetInt32(6), row.GetInt32(7)));
         }
         foreach (var pending in abandoned)
         {
-            var state = pending.Pending ? RelayEventState.Uncertain : pending.Attempts >= MaximumAttempts ?
-                RelayEventState.RetryExhausted : RelayEventState.Ready;
-            Move(db, tx, pending.Claim, state, pending.Pending ? UnknownOutcome : NoPreparedSend,
-                pending.Pending ? 0 : DelayAfter(pending.Attempts));
+            switch (pending.Previous)
+            {
+                case RelayEventState.Claimed:
+                    Move(db, tx, pending.Claim, RelayEventState.Ready, NoPreparedSend, DelayAfter(pending.Attempts));
+                    break;
+                case RelayEventState.SendIntentRecorded:
+                    Move(db, tx, pending.Claim, RelayEventState.Uncertain, UnknownOutcome);
+                    break;
+                case RelayEventState.TransportAccepted:
+                    Move(db, tx, pending.Claim, RelayEventState.Uncertain, "APPLICATION_RECEIPT_OVERDUE");
+                    break;
+            }
         }
     }
 

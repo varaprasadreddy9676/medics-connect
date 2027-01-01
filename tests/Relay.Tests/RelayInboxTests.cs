@@ -182,6 +182,54 @@ public sealed class RelayInboxTests : IDisposable
         Assert.Null(restarted.ClaimNext());
     }
 
+    [Fact]
+    public void PreflightRefusalsLeaveTargetAttemptBudgetAvailable()
+    {
+        var item = MakeItem(1);
+        using var inbox = Open();
+        var handoff = Assert.Single(Commit(inbox, "0", item).Handoffs);
+        Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(handoff)));
+
+        for (var index = 0; index < 12; index++)
+        {
+            var unused = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+            Assert.True(inbox.ReleaseUnsent(unused));
+            Assert.Equal(0, inbox.ReadStatus(item.Event.EventId)?.Attempts);
+            Assert.Equal(RelayQueueState.Pending, inbox.ReadQueueState());
+            clock.Advance(TimeSpan.FromSeconds(3));
+        }
+
+        var claim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+        Assert.NotNull(inbox.PrepareSend(claim));
+        Assert.Equal(1, inbox.ReadStatus(item.Event.EventId)?.Attempts);
+    }
+
+    [Fact]
+    public void OverdueApplicationReceiptRemainsReconcileOnlyAndCanSettleWithExactEvidence()
+    {
+        var item = MakeItem(1);
+        using var inbox = Open();
+        var handoff = Assert.Single(Commit(inbox, "0", item).Handoffs);
+        Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(handoff)));
+        var claim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+        Assert.NotNull(inbox.PrepareSend(claim));
+        Assert.True(inbox.RecordTransportAccepted(claim));
+        Assert.Equal(RelayQueueState.AwaitingApplication, inbox.ReadQueueState());
+
+        clock.Advance(TimeSpan.FromMinutes(15).Add(TimeSpan.FromSeconds(1)));
+        inbox.RecoverExpiredClaims();
+        Assert.Equal(RelayQueueState.ReconciliationRequired, inbox.ReadQueueState());
+        Assert.Equal("APPLICATION_RECEIPT_OVERDUE", inbox.ReadStatus(claim.EventId)?.ReasonCode);
+        Assert.Null(inbox.ClaimNext());
+        var receipt = Application(item.Event, claim);
+        Assert.True(inbox.RecordApplicationEvidence(verifier.Sign(receipt)));
+        Assert.Equal(RelayQueueState.Pending, inbox.ReadQueueState());
+        var notice = Assert.Single(inbox.ReadPendingApplicationNotices());
+        Assert.True(inbox.ConfirmCloudApplicationNotice(new("2.0", binding, claim.EventId,
+            receipt.ApplicationReceiptId, Guid.NewGuid(), notice.AuthenticatedEvidenceSha256, WireJson.Utc(clock.GetUtcNow()))));
+        Assert.Equal(RelayQueueState.Settled, inbox.ReadQueueState());
+    }
+
     private RelayApplicationEvidenceV2 Application(CanonicalCaptureEventV2 item, RelaySendClaim claim) =>
         new("2.0", binding, item.EventId, item.ResultId, item.Revision, claim.AttemptId, claim.IdempotencyKey,
             Guid.NewGuid(), "APPLICATION_CONFIRMED", "synthetic:durable-receiving-db", WireJson.Utc(clock.GetUtcNow()),

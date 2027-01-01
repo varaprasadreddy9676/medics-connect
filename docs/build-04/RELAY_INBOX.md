@@ -65,3 +65,11 @@ expiry and restart, and application evidence through a synthetic target
 verifier. Physical deployment, outbound TLS, target-specific application
 behavior and independent direct/relay end-to-end behavior need the integration
 phase evidence.
+
+A cloud authorization check or expired pre-send claim does not consume a
+target attempt. The transaction that records permission to start target
+I/O increments the attempt counter. An accepted transport without a signed
+application receipt advances to explicit reconciliation after the
+reference 15-minute wait. The original fence is retained and the host can
+still accept exact independently signed evidence. The relay reports
+pending and reconciliation states independently of available storage.
