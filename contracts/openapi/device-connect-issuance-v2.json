@@ -1,0 +1,147 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Device Connect V2 issuance",
+    "version": "2.0.0"
+  },
+  "paths": {
+    "/api/v2/contexts": {
+      "post": {
+        "operationId": "createContextIssuance",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "security": [
+          {
+            "oidc": [
+              "context:write"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../jsonschema/context-issuance.v2.schema.json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Issuance or context revision accepted"
+          },
+          "200": {
+            "description": "Exact replay"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Identity required"
+          },
+          "403": {
+            "description": "Scope forbidden"
+          },
+          "404": {
+            "description": "Scoped context unavailable"
+          },
+          "409": {
+            "description": "Idempotency, lifecycle or version conflict"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
+    },
+    "/api/v2/contexts/{contextId}/versions": {
+      "post": {
+        "operationId": "createContextRevision",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "contextId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          }
+        ],
+        "security": [
+          {
+            "oidc": [
+              "context:write"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../jsonschema/context-revision.v2.schema.json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Issuance or context revision accepted"
+          },
+          "200": {
+            "description": "Exact replay"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Identity required"
+          },
+          "403": {
+            "description": "Scope forbidden"
+          },
+          "404": {
+            "description": "Scoped context unavailable"
+          },
+          "409": {
+            "description": "Idempotency, lifecycle or version conflict"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "oidc": {
+        "type": "openIdConnect",
+        "openIdConnectUrl": "https://localhost:8543/realms/device-connect/.well-known/openid-configuration"
+      }
+    }
+  }
+}

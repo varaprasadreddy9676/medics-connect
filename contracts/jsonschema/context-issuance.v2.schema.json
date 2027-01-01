@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:context:issuance:2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "sourceVersion",
+    "sourceEvidenceSha256",
+    "issuer",
+    "identifierType",
+    "externalIdentifier",
+    "issuanceId"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "sourceVersion": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "sourceEvidenceSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "issuer": {
+      "type": "string",
+      "format": "uri",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "identifierType": {
+      "enum": [
+        "ORDER",
+        "ACCESSION",
+        "SPECIMEN",
+        "ENCOUNTER",
+        "PATIENT",
+        "CAPTURE"
+      ]
+    },
+    "externalIdentifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "issuanceId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    }
+  }
+}
