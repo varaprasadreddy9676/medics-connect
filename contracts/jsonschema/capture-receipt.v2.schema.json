@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:capture:receipt:2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "rawId",
+    "assignmentId",
+    "generation",
+    "sequence",
+    "profileLockSha256",
+    "byteLength",
+    "payloadSha256",
+    "receiptId",
+    "commandId",
+    "status",
+    "cloudReceivedAtUtc"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "rawId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "assignmentId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "sequence": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "profileLockSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "byteLength": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4096
+    },
+    "payloadSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "receiptId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "commandId": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "uuid"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "status": {
+      "const": "DURABLE_RECEIVED"
+    },
+    "cloudReceivedAtUtc": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
