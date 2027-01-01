@@ -257,6 +257,14 @@
           "System.Security.Cryptography.Pkcs": "[10.0.16, )",
           "jose-jwt": "[5.4.0, )"
         }
+      },
+      "deviceconnect.rollout": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )",
+          "Microsoft.Data.Sqlite.Core": "[10.0.16, )",
+          "SQLitePCLRaw.bundle_e_sqlite3": "[3.0.5, )"
+        }
       }
     },
     "net10.0/win-x64": {

@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, build-05-studio-web, scale-smoke, remaining]
+        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, build-05-studio-web, scale-smoke, rollout-history, remaining]
 permissions:
   contents: read
 jobs:
@@ -286,6 +286,37 @@ jobs:
           global-json-file: global.json
       - name: Verify native CNG and DPAPI on the disposable Windows runner
         run: dotnet run --project tests/Windows.EnrollmentProbe -c Release -p:RestoreLockedMode=true -- --synthetic
+  windows-rollout:
+    name: Windows synthetic signed rollout staging
+    if: inputs.selection == 'rollout-history'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify native Windows signature and protected staging checks
+        run: dotnet run --project tests/Windows.RolloutProbe -c Release -p:RestoreLockedMode=true -- --synthetic
+  history-smoke:
+    name: PostgreSQL synthetic history reconciliation subset
+    if: inputs.selection == 'rollout-history'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run the history probe on disposable PostgreSQL 18
+        run: |
+          docker run --rm --mount "type=bind,source=$PWD,target=/source,readonly" \
+            --entrypoint bash postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0 \
+            -euc 'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+              export DC_TEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin
+              runuser --preserve-environment -u postgres -- /source/ops/history/run.sh --synthetic 1000 250 /tmp/history-report.json
+              cat /tmp/history-report.json' | tee "$RUNNER_TEMP/device-connect-history.log"
   studio-reference:
     name: Build 05 manual Studio and signed publication browser proof
     if: inputs.selection == 'build-05-studio-web'

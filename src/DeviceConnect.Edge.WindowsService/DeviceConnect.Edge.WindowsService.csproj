@@ -8,6 +8,7 @@
     <ProjectReference Include="../DeviceConnect.Edge.Core/DeviceConnect.Edge.Core.csproj" />
     <ProjectReference Include="../DeviceConnect.Edge.Capture/DeviceConnect.Edge.Capture.csproj" />
     <ProjectReference Include="../DeviceConnect.Edge.Ownership/DeviceConnect.Edge.Ownership.csproj" />
+    <ProjectReference Include="../DeviceConnect.Rollout/DeviceConnect.Rollout.csproj" />
     <ProjectReference Include="LocalStatus/DeviceConnect.Edge.LocalStatus.csproj" />
     <PackageReference Include="Grpc.AspNetCore.Server" Version="2.85.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
