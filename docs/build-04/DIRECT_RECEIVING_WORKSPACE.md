@@ -68,3 +68,7 @@ have committed the original evidence.
 The `--build-04-his-capture` migration and `DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2`
 Control option enable the owner-only status and cancellation endpoints.
 Both are off in the default workflow.
+
+The hosted browser phase at `258ed4f` executed the original request,
+dropped-response replay, early cancellation, second real acquisition and
+visible final completion. [Reference HIS capture job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53130639011/job/164526147404)
