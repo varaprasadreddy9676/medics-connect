@@ -98,6 +98,18 @@ After maintenance, use `--release-capture-maintenance $ExpectedAssignmentSha256`
 on the installed service executable when the site has authorized acquisition
 to resume.
 
+To run the signed site upgrade under the same hold, use the reviewed installer
+candidate and its approved signer and source revision. The upgrade command
+checks the drain before launching Setup and checks the installed revision
+and drain afterward. It holds the assignment marker open with read-only
+sharing during Setup and leaves it in place for the site's approval to resume.
+
+```powershell
+./scripts/install-windows-pilot-upgrade.ps1 -AuthorizedMaintenance `
+  -Setup $SignedSetup -Version $CandidateVersion -ExpectedSourceRevision $PilotRevision `
+  -ExpectedSignerThumbprint $SignerThumbprint -ExpectedAssignmentSha256 $ExpectedAssignmentSha256
+```
+
 ### Rehearse maintenance hold on a disposable gateway
 
 Use an enrolled V2 gateway with its local synthetic simulator connected.
