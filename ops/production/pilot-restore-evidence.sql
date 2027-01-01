@@ -5,7 +5,7 @@ SELECT set_config('dc.tenant_id', :'tenant', true) AS tenant_scope,
        set_config('dc.facility_id', :'facility', true) AS facility_scope
 \gset
 
-\if :direct
+-- BEGIN DIRECT
 WITH receiving AS (
     SELECT q.tenant_id,q.facility_id,q.destination_id,q.route_id,q.event_id,
         p.receipt_id AS application_receipt_id,p.cloud_acceptance_id,p.attempt_id,p.outcome,
@@ -18,7 +18,7 @@ WITH receiving AS (
         AND q.state='APPLICATION_CONFIRMED' AND p.outcome='APPLICATION_CONFIRMED'
         AND p.evidence_sha256=encode(sha256(p.evidence),'hex')
 )
-\else
+-- BEGIN RELAY
 WITH receiving AS (
     SELECT h.tenant_id,h.facility_id,h.destination_id,h.route_id,h.event_id,
         p.application_receipt_id,p.cloud_acceptance_id,p.attempt_id,p.outcome,
@@ -31,7 +31,7 @@ WITH receiving AS (
         AND h.route_id=:'route'::uuid AND h.event_id=:'event'::uuid
         AND p.outcome='APPLICATION_CONFIRMED'
 )
-\endif
+-- END ROUTE
 SELECT json_build_object(
     'schemaVersion','1.0','route',:'route_kind','tenantId',e.tenant_id,'facilityId',e.facility_id,
     'destinationId',e.destination_id,'routeId',p.route_id,'eventId',e.event_id,
@@ -50,4 +50,3 @@ JOIN dc.raw_evidence_identity lane USING (tenant_id,facility_id,raw_id)
 WHERE lane.protocol='CAPTURE_V2'
     AND v.representation_sha256=encode(sha256(v.representation),'hex')
     AND raw.envelope->>'payloadSha256'=encode(sha256(raw.payload),'hex');
-ROLLBACK;

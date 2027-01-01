@@ -88,6 +88,15 @@ def check_migrations(args):
     print(f"PASS all {len(expected)} required migrations match the installed checksum ledger.")
 
 
+def route_query(file, route):
+    # The route changes a checked-in query block. Site identifiers remain psql-quoted variables.
+    template = (HERE / file).read_text(encoding="utf-8")
+    prefix, blocks = template.split("-- BEGIN DIRECT\n", 1)
+    direct, blocks = blocks.split("-- BEGIN RELAY\n", 1)
+    relay, suffix = blocks.split("-- END ROUTE\n", 1)
+    return prefix + (direct if route == "direct" else relay) + suffix
+
+
 def check_restore_evidence(args):
     names = ("tenantId", "facilityId", "routeId", "eventId")
     with args.event_scope.open("rb") as stream:
@@ -105,16 +114,33 @@ def check_restore_evidence(args):
 
     variables = {"tenant": identities["tenantId"], "facility": identities["facilityId"],
                  "route": identities["routeId"], "event": identities["eventId"],
-                 "route_kind": args.route, "direct": "on" if args.route == "direct" else "off"}
+                 "route_kind": args.route}
     command = ["psql", "-X", "--no-password", "--quiet", "--tuples-only", "--no-align", "-v", "ON_ERROR_STOP=1"]
     for name, value in variables.items():
         command += ["-v", f"{name}={value}"]
-    command += [f"service={args.pg_service} sslmode=verify-full", "--file", str(HERE / "pilot-restore-evidence.sql")]
-    output = run(command, "Could not read the selected capture and application receipt evidence.",
-                 env={**os.environ, "PGCONNECT_TIMEOUT": "5"})
+    command += [f"service={args.pg_service} sslmode=verify-full", "--file", "-"]
+    queries = [route_query("pilot-restore-evidence.sql", args.route)]
+    if args.pending_work:
+        queries.append(route_query("pilot-restore-pending.sql", args.route))
+    queries.append("ROLLBACK;\n")
+    output = run(command, "Could not read the selected event and recovery evidence.",
+                 input_text="\n".join(queries), env={**os.environ, "PGCONNECT_TIMEOUT": "5"})
     if not output.strip() or len(output) > 8192:
         raise CheckFailed("The selected scope does not contain one exact confirmed application receipt.")
-    evidence = json.loads(output)
+    rows = output.splitlines()
+    if len(rows) != (2 if args.pending_work else 1):
+        raise CheckFailed("The selected evidence did not return its exact expected records.")
+    evidence = json.loads(rows[0])
+    if args.pending_work:
+        pending = json.loads(rows[1])
+        expected = {"captureParser", "captureCommand", "legacyParser", "legacyDelivery",
+                    "ownershipGrant", "assignmentFence", "selectedRoute"}
+        if set(pending) != expected or not all(
+            type(item.get("rowCount")) is int and item["rowCount"] >= 0 and
+            re.fullmatch(r"[a-f0-9]{64}", item.get("sha256", "")) for item in pending.values()
+        ):
+            raise CheckFailed("Pending-work evidence came back incomplete.")
+        evidence["pendingWork"] = pending
     if (any(evidence[name] != value for name, value in identities.items()) or evidence["route"] != args.route or
             evidence["outcome"] != "APPLICATION_CONFIRMED"):
         raise CheckFailed("The recovered evidence does not match the selected event and route.")
@@ -142,10 +168,14 @@ def main():
     parser.add_argument("--pg-service", help="Read the live checksum ledger using this approved libpq service.")
     parser.add_argument("--compose-executable", help="Use an installed standalone Compose executable.")
     parser.add_argument("--event-scope", type=Path, help="Protected JSON selector for one approved capture event.")
+    parser.add_argument("--pending-work", action="store_true",
+                        help="Include scoped queue and fence fingerprints in event recovery evidence.")
     evidence = parser.add_mutually_exclusive_group()
     evidence.add_argument("--export-evidence", type=Path, help="Write original capture and receipt digests to a new private file.")
     evidence.add_argument("--compare-evidence", type=Path, help="Compare restored evidence against the original private file.")
     args = parser.parse_args()
+    if args.pending_work and not args.event_scope:
+        parser.error("--pending-work requires an approved event selector.")
     if bool(args.event_scope) != bool(args.export_evidence or args.compare_evidence) or (args.event_scope and not args.pg_service):
         parser.error("Evidence comparison requires --pg-service, --event-scope, and one evidence output or comparison file.")
     try:

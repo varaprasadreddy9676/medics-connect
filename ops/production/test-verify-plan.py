@@ -1,6 +1,7 @@
 """Render and exercise the checked-in production Compose guard without a Docker daemon."""
 import copy
 import json
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -126,6 +127,19 @@ def main():
     if not required_relay <= relay_manifest.keys() or "025_capture_direct_delivery.sql" in relay_manifest:
         raise AssertionError("The private relay manifest is missing its scoped operator or correction dependencies.")
     print("PASS private relay manifest covers enrollment, operator status and correction publication.")
+
+    spec = importlib.util.spec_from_file_location("pilot_preflight", HERE / "verify-pilot.py")
+    pilot = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pilot)
+    for route, expected_table, excluded_table in (
+        ("direct", "dc.capture_direct_delivery", "dc.relay_handoff"),
+        ("relay", "dc.relay_handoff", "dc.capture_direct_delivery"),
+    ):
+        for template in ("pilot-restore-evidence.sql", "pilot-restore-pending.sql"):
+            query = pilot.route_query(template, route)
+            if expected_table not in query or excluded_table in query or "-- BEGIN " in query:
+                raise AssertionError(f"Pilot {route} recovery query includes the wrong delivery route.")
+    print("PASS both recovery queries select only the configured delivery route.")
 
     ingress = ("services", "ingress")
     control = ("services", "control")

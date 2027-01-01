@@ -601,3 +601,15 @@ durable handoff. Retain the protected report with the independent HIS
 evidence and recovery timings. The result covers the selected confirmed
 capture. Continue the site's separate pending-work and backup review before
 authorizing any replay.
+
+
+For a quiesced Windows and cloud replay rehearsal, add `--pending-work` to
+both the export and compare commands. The same read-only database snapshot
+then includes counts and aggregate digests for unresolved parser jobs,
+capture commands, delivery attempts, ownership grants and assignment
+fences. These hashes include persisted lease and attempt state without
+disclosing lease tokens, source payloads or signature bytes. Compare
+before starting services on the restored database so lease transitions
+and fresh delivery do not change the baseline. Review any differences
+against the chosen recovery point and independent HIS records before
+authorizing replay.
