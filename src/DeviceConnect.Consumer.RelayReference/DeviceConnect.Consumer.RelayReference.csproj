@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Relay.Tests" />
+    <InternalsVisibleTo Include="DeviceConnect.CaptureWorkerSmoke" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DeviceConnect.Relay.Receipts/DeviceConnect.Relay.Receipts.csproj" />

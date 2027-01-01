@@ -36,6 +36,12 @@ the complete JSON report, available disk and probe log. The existing capacity
 check must pass before seeding starts. The job independently checks the counts
 of raw records, receipts and parse jobs and requires each reconciliation to pass.
 
+The first hosted 10-million-row attempt reached the 120-minute job limit in
+the seed and reconciliation step. Its uploaded diagnostics show that the
+disposable PostgreSQL cluster started, and the workflow did not produce the
+JSON report. The attempt provides no full-size counts, timings, or
+reconciliation evidence. [Timed-out workflow](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53130847429)
+
 Report paths must be new. The explicit numeric arguments bound rows and
 transaction size. The seeder commits each chunk separately. Generated UUIDs,
 private context labels, decimal lexical values, source IDs, timestamp order

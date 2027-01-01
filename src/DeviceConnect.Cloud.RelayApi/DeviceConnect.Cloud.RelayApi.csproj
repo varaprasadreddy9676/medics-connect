@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DeviceConnect.RelayApplicationSmoke" />
+    <InternalsVisibleTo Include="DeviceConnect.CaptureWorkerSmoke" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <ProjectReference Include="../DeviceConnect.Relay.Receipts/DeviceConnect.Relay.Receipts.csproj" />
     <ProjectReference Include="../DeviceConnect.Contracts/DeviceConnect.Contracts.csproj" />

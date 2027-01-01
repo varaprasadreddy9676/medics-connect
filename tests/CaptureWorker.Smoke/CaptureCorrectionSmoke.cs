@@ -1,10 +1,13 @@
+using System.Globalization;
 using System.Text.Json;
 using DeviceConnect.Cloud.CaptureWorker;
 using DeviceConnect.Contracts;
+using Npgsql;
 
 internal static class CaptureCorrectionSmoke
 {
-    internal static async Task ProveAsync(ReviewStore store, CaptureWorkerScope scope, string issuer, Guid priorRaw, Guid raw,
+    internal static async Task ProveAsync(ReviewStore store, NpgsqlDataSource relaySource, CaptureWorkerScope scope,
+        string issuer, Guid priorRaw, Guid raw,
         Func<string, (string Name, object Value)[], Task> sql,
         Func<string, (string Name, object Value)[], Task<object?>> scalar, CancellationToken ct,
         bool provePublication = false)
@@ -16,22 +19,21 @@ internal static class CaptureCorrectionSmoke
         var route = Guid.NewGuid();
         var relay = Guid.NewGuid();
         var target = Guid.NewGuid();
-        var handoff = Guid.NewGuid();
-        var receipt = Guid.NewGuid();
-        var acceptance = Guid.NewGuid();
         var otherFacility = Guid.NewGuid();
         var otherTenant = Guid.NewGuid();
         (string Name, object Value)[] parameters = [("tenant", scope.TenantId), ("facility", scope.FacilityId),
             ("foreign_tenant", otherTenant), ("foreign_facility", otherFacility), ("foreign_actor", Guid.NewGuid()),
             ("actor", actor), ("token_issuer", tokenIssuer), ("subject", subject), ("scope", permission),
             ("issuer", issuer), ("prior_raw", priorRaw), ("raw", raw), ("route", route), ("relay", relay),
-            ("target", target), ("handoff", handoff), ("receipt", receipt), ("acceptance", acceptance),
-            ("signer_digest", new string('a', 64)), ("evidence", new string('b', 64)), ("source", new string('c', 64)),
-            ("attempt", Guid.NewGuid()), ("idempotency", new string('d', 64)),
+            ("target", target), ("source", new string('c', 64)),
             ("approver", Guid.NewGuid()), ("manual_policy", Guid.NewGuid())];
 
-        // Stand in for the Relay API's existing authenticated CMS acceptance, which has its own integration proof.
-        // The result, event, corrected capture and both parser attempts are created by the normal smoke flow.
+        var destination = (Guid)(await scalar("""
+            SELECT destination_id FROM dc.capture_result_revision
+            WHERE tenant_id=@tenant AND facility_id=@facility AND raw_id=@prior_raw AND revision=1
+            """, parameters) ?? throw new InvalidOperationException("Missing original published route destination."));
+        using var delivery = new CaptureCorrectionDelivery(relaySource, scope.TenantId, scope.FacilityId, relay, route, destination);
+
         await sql("""
             INSERT INTO dc.facility (tenant_id,facility_id) VALUES (@foreign_tenant,@foreign_facility);
             INSERT INTO dc.control_principal (tenant_id,facility_id,actor_id,issuer,subject,actor_kind,allowed_scopes)
@@ -40,36 +42,32 @@ internal static class CaptureCorrectionSmoke
             INSERT INTO dc.context_issuer_grant (tenant_id,facility_id,actor_id,issuer)
             VALUES (@foreign_tenant,@foreign_facility,@foreign_actor,@issuer);
             INSERT INTO dc.relay_identity (tenant_id,facility_id,relay_id,active) VALUES (@tenant,@facility,@relay,true);
+            INSERT INTO dc.relay_certificate (tenant_id,facility_id,relay_id,fingerprint,starts_at,expires_at)
+            VALUES (@tenant,@facility,@relay,@relay_fingerprint,now()-interval '1 minute',now()+interval '10 minutes');
             INSERT INTO dc.relay_route (tenant_id,facility_id,route_id,destination_id,enabled)
-            SELECT tenant_id,facility_id,@route,destination_id,true FROM dc.capture_result_revision
-            WHERE tenant_id=@tenant AND facility_id=@facility AND raw_id=@prior_raw;
+            VALUES (@tenant,@facility,@route,@route_destination,true);
             INSERT INTO dc.relay_route_grant (tenant_id,facility_id,route_id,relay_id,grant_epoch,starts_at,expires_at)
             VALUES (@tenant,@facility,@route,@relay,1,now()-interval '1 minute',now()+interval '10 minutes');
-            INSERT INTO dc.relay_handoff (tenant_id,facility_id,route_id,destination_id,event_id,relay_id,grant_epoch,handoff_id,request_sha256)
-            SELECT e.tenant_id,e.facility_id,@route,e.destination_id,e.event_id,@relay,1,@handoff,@idempotency
-            FROM dc.capture_result_event e JOIN dc.capture_result_revision r USING (tenant_id,facility_id,destination_id,result_id,revision)
-            WHERE r.tenant_id=@tenant AND r.facility_id=@facility AND r.raw_id=@prior_raw;
             INSERT INTO dc.relay_target_signer (tenant_id,facility_id,route_id,target_id,certificate_sha256,starts_at,expires_at,approved_by)
             VALUES (@tenant,@facility,@route,@target,@signer_digest,now()-interval '1 minute',now()+interval '10 minutes',@actor);
-            """, parameters);
+            """, [..parameters, ("route_destination", destination), ("relay_fingerprint", delivery.RelayClientFingerprint),
+                ("signer_digest", delivery.TargetSignerSha256)]);
+
+        var original = await delivery.ReadEventAsync(0, 1, ct);
+        var originalDelivery = await delivery.HandoffAsync(original, ct);
+        var pendingPredecessor = new CaptureCorrectionPredecessor(route.ToString("D"), destination.ToString("D"),
+            original.EventId.ToString("D"), original.ResultId.ToString("D"), original.Revision, original.RepresentationSha256,
+            originalDelivery.HandoffId.ToString("D"), Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"), new string('b', 64));
 
         var requestText = (string)(await scalar("""
             SELECT jsonb_build_object(
                 'schemaVersion','2.0','issuer',c.context_issuer,'contextId',c.context_id,'issuanceId',c.issuance_id,
                 'contextVersion',c.context_version,'correlationSha256',c.correlation_sha256,'rawId',c.raw_id,
                 'attemptId',c.attempt_id,'payloadSha256',c.payload_sha256,'candidateSha256',c.output_sha256,
-                'sourceEvidenceSha256',@source,'predecessor',jsonb_build_object(
-                    'routeId',h.route_id,'destinationId',h.destination_id,'eventId',h.event_id,'resultId',e.result_id,
-                    'revision',e.revision,'representationSha256',r.representation_sha256,'handoffId',h.handoff_id,
-                    'applicationReceiptId',@receipt,'cloudAcceptanceId',@acceptance,'applicationEvidenceSha256',@evidence))::text
+                'sourceEvidenceSha256',@source,'predecessor',CAST(@predecessor AS jsonb))::text
             FROM dc.capture_parse_candidate c
-            JOIN dc.relay_handoff h ON (h.tenant_id,h.facility_id,h.route_id)=(c.tenant_id,c.facility_id,@route)
-            JOIN dc.capture_result_event e ON (e.tenant_id,e.facility_id,e.destination_id,e.event_id) =
-                (h.tenant_id,h.facility_id,h.destination_id,h.event_id)
-            JOIN dc.capture_result_revision r ON (r.tenant_id,r.facility_id,r.destination_id,r.result_id,r.revision) =
-                (e.tenant_id,e.facility_id,e.destination_id,e.result_id,e.revision)
-            WHERE c.tenant_id=@tenant AND c.facility_id=@facility AND c.raw_id=@raw AND r.raw_id=@prior_raw
-            """, parameters) ?? throw new InvalidOperationException("Missing fixture predecessor."));
+            WHERE c.tenant_id=@tenant AND c.facility_id=@facility AND c.raw_id=@raw
+            """, [..parameters, ("predecessor", JsonSerializer.Serialize(pendingPredecessor, WireJson.Options))]) ?? throw new InvalidOperationException("Missing fixture predecessor."));
         var request = JsonSerializer.Deserialize<CaptureCorrectionAssertion>(requestText, WireJson.Options)!;
         Check(request.IsValid(), "canonical request schema");
         Check(!(request with { RawId = "A0000000-0000-0000-0000-000000000001" }).IsValid(),
@@ -90,19 +88,16 @@ internal static class CaptureCorrectionSmoke
             "second facility cannot reference owned evidence");
         Check((await Submit("transport-only", request)).Status == 404, "transport handoff is insufficient");
 
-        await sql("""
-            INSERT INTO dc.relay_application_receipt(tenant_id,facility_id,route_id,destination_id,event_id,result_id,
-                revision,representation_sha256,relay_id,grant_epoch,handoff_id,target_id,target_certificate_sha256,
-                application_receipt_id,cloud_acceptance_id,attempt_id,idempotency_key,outcome,external_commit_ref,
-                observed_at,evidence_sha256,evidence_body,evidence_signature)
-            SELECT h.tenant_id,h.facility_id,h.route_id,h.destination_id,h.event_id,e.result_id,e.revision,
-                r.representation_sha256,h.relay_id,h.grant_epoch,h.handoff_id,@target,@signer_digest,@receipt,@acceptance,
-                @attempt,@idempotency,'APPLICATION_CONFIRMED','synthetic-fixture-commit',now(),@evidence,decode('01','hex'),decode('02','hex')
-            FROM dc.relay_handoff h
-            JOIN dc.capture_result_event e USING (tenant_id,facility_id,destination_id,event_id)
-            JOIN dc.capture_result_revision r USING (tenant_id,facility_id,destination_id,result_id,revision)
-            WHERE h.tenant_id=@tenant AND h.facility_id=@facility AND h.route_id=@route
-            """, parameters);
+        var originalReceipt = await delivery.ApplyAsync(original, originalDelivery.HandoffId, originalDelivery.Representation, ct);
+        request = request with
+        {
+            Predecessor = pendingPredecessor with
+            {
+                ApplicationReceiptId = originalReceipt.ApplicationReceiptId.ToString("D"),
+                CloudAcceptanceId = originalReceipt.CloudAcceptanceId.ToString("D"),
+                ApplicationEvidenceSha256 = originalReceipt.EvidenceSha256
+            }
+        };
 
         Check((await Submit("wrong-signed-digest", request with
         {
@@ -138,7 +133,30 @@ internal static class CaptureCorrectionSmoke
                   AND code='CAPTURE_CORRECTION_ASSERTION_RECORDED')=1
             """, parameters) is true, "no publication or hold transition and one authoritative audit record");
         if (provePublication)
+        {
             await ProvePublicationAsync(store, request, created.Payload!.Value, parameters, sql, scalar, ct);
+            var corrected = await delivery.ReadEventAsync(long.Parse(original.Cursor, CultureInfo.InvariantCulture), 2, ct);
+            var correctedDelivery = await delivery.HandoffAsync(corrected, ct);
+            var correctedReceipt = await delivery.ApplyAsync(corrected, correctedDelivery.HandoffId, correctedDelivery.Representation, ct);
+            Check(correctedReceipt.ApplicationReceiptId != originalReceipt.ApplicationReceiptId &&
+                correctedReceipt.CloudAcceptanceId != originalReceipt.CloudAcceptanceId, "separate correction application commit");
+            Check(await scalar("""
+                SELECT count(*)=2 AND count(*) FILTER (WHERE result_id=@result AND (
+                    (event_id,revision,representation_sha256,handoff_id,application_receipt_id,cloud_acceptance_id,evidence_sha256)
+                    =(@original_event,1,@original_digest,@original_handoff,@original_receipt,@original_acceptance,@original_evidence)
+                    OR (event_id,revision,representation_sha256,handoff_id,application_receipt_id,cloud_acceptance_id,evidence_sha256)
+                    =(@event,2,@digest,@handoff,@receipt,@acceptance,@evidence)))=2
+                FROM dc.relay_application_receipt
+                WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route AND outcome='APPLICATION_CONFIRMED'
+                """, [..parameters, ("result", original.ResultId), ("original_event", original.EventId),
+                    ("original_digest", original.RepresentationSha256), ("original_handoff", originalDelivery.HandoffId),
+                    ("original_receipt", originalReceipt.ApplicationReceiptId), ("original_acceptance", originalReceipt.CloudAcceptanceId),
+                    ("original_evidence", originalReceipt.EvidenceSha256), ("event", corrected.EventId),
+                    ("digest", corrected.RepresentationSha256), ("handoff", correctedDelivery.HandoffId), ("receipt", correctedReceipt.ApplicationReceiptId),
+                    ("acceptance", correctedReceipt.CloudAcceptanceId), ("evidence", correctedReceipt.EvidenceSha256)]) is true,
+                "one authenticated application outcome per exact revision");
+            Console.WriteLine("PASS approved correction reached an independent signed receiver commit and exact cloud receipt.");
+        }
         Console.WriteLine("PASS scoped correction assertion intake and stable exact replay.");
     }
 

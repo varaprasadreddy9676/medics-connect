@@ -50,14 +50,22 @@ predecessor receipt and its durable cloud acknowledgement. The reference
 receiver requires its retained original proof before committing the
 corrected revision.
 
-The affected executables and tests compiled. The optional smoke uses a
-seeded predecessor receipt to exercise approval and stable replay. The
-relay test checks that missing confirmation blocks the successor across
-restart. The receiver test uses the actual signing and SQLite commit code
-to check the corrected revision, restart, and exact replay of both revisions.
-These checks and the combined corrected delivery journey still need execution. Run the configured checks on the disposable runner with
-the `build-04-capture-correction` workflow selection. Automated retraction
-remains open.
+The optional smoke uses the original parser fixture to publish revision 1.
+It reads that event from the scoped Relay store, records a real handoff,
+and produces a detached signed receipt by committing the exact bytes in
+the reference receiver's separate SQLite journal. The cloud Relay store
+verifies and archives that receipt. Its exact identifiers and evidence
+digest form the predecessor binding in the source assertion. The same
+journey then approves, fetches and Saves revision 2, and verifies that cloud
+storage contains one authenticated application outcome per revision.
+
+The smoke calls the real stores in one process with independent scoped
+database roles and generated signing identities. The relay ordering and
+receiver restart regressions run separately. The combined store fixture
+has not been executed. The browser and mTLS correction journey and site
+verification still need separate evidence. Run the
+configured checks with the `build-04-capture-correction` workflow selection.
+Automated retraction remains open.
 
 ```sh
 DC_TEST_CAPTURE_CORRECTION_PUBLICATION=1 ./scripts/test-build-02.sh capture-worker

@@ -36,9 +36,12 @@ foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql", "003_revie
     "012_capture_policy.sql", "014_canonical_capture.sql" })
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 if (correctionAssertions)
+{
     foreach (var migration in new[] { "015_relay_handoff.sql", "017_relay_application_receipt.sql",
         "019_relay_receipt_skew.sql", "020_relay_operator_status.sql", "022_capture_correction_assertion.sql" })
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
+    await Execute("CREATE ROLE capture_fixture_relay LOGIN NOBYPASSRLS IN ROLE dc_relay");
+}
 if (correctionPublication)
     foreach (var migration in new[] { "024_capture_direct_route.sql", "028_capture_correction_publication.sql",
         "029_capture_correction_route_lock.sql" })
@@ -180,8 +183,11 @@ try
     var correctionRaw = await Accept(3, "EXACT-CORRECTED", "CORRECTED", "16");
     await Complete(await Claim(correctionRaw), "SOURCE_REVISION_REVIEW_REQUIRED");
     if (correctionAssertions)
-        await CaptureCorrectionSmoke.ProveAsync(new ReviewStore(controlSource), expected, issuer, first, correctionRaw,
-            Execute, Scalar, ct, correctionPublication);
+    {
+        await using var relaySource = NpgsqlDataSource.Create(User("capture_fixture_relay"));
+        await CaptureCorrectionSmoke.ProveAsync(new ReviewStore(controlSource), relaySource, expected, issuer,
+            first, correctionRaw, Execute, Scalar, ct, correctionPublication);
+    }
     await Complete(await Claim(await Accept(4, "EXACT-QC", "QC", "16.0")), "SOURCE_NONPATIENT_QC");
 
     var replay = await Accept(5, "EXACT-FINAL", "FINAL", "16.00");
