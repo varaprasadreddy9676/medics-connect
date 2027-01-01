@@ -402,3 +402,82 @@ requires reconciliation with the receiving application before any retry.
 Run the deterministic alert checks with
 `node --disable-warning=ExperimentalWarning --experimental-strip-types --test apps/web/test/operation-alerts.test.mjs`
 on Node.js 22.12 or later.
+
+## Stage one private direct HIS route
+
+Use this option for an approved HIS receiver reachable on a private IPv4
+address from the cloud. The dispatcher initiates HTTPS connections to the
+exact approved address and port. Its own dedicated network needs egress only
+to that receiver, the private database and the approved resolver. Configure
+that policy at the site network boundary. The dispatcher publishes no port.
+Use the private relay profile for a receiver that requires outbound-only site
+access.
+
+Apply the schema in a dedicated site deployment. The direct migration includes
+the relay schema dependency. It does not start a relay service.
+
+```bash
+python3 ops/migration-batch.py --private-direct | psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance'
+psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance' -f ops/production/direct-roles.sql
+```
+
+The DBA grants `dc_dispatcher_login` the authorized tenant and facility in
+`dc.worker_scope_grant` and provisions its credential through the site secret
+manager. Record the approved direct destination, its exact HTTPS origin and
+webhook key ID, and the direct route with the HIS application signing
+certificate in the facility. The HIS needs its own destination-scoped identity
+to fetch the published result and report the separately signed application
+receipt. Verify that the site HIS implements the corresponding contracts
+before enabling the route.
+
+Put these files under the protected secret root. Restrict the webhook key and
+database passfile to UID 16547 with mode 0400 or 0600.
+
+| File | Contents |
+| --- | --- |
+| `dispatcher/pgpass` | Dedicated dispatcher database credential |
+| `dispatcher/webhook.key` | Approved route's HMAC key bytes |
+| `dispatcher/receiver-ca.pem` | Approved trust root for the receiver HTTPS chain |
+| `dispatcher/routes.json` | Single approved route grant, using the format below |
+
+```json
+[
+  {
+    "tenantId": "01234567-89ab-4def-8123-456789abcdef",
+    "facilityId": "11234567-89ab-4def-8123-456789abcdef",
+    "destinationId": "21234567-89ab-4def-8123-456789abcdef",
+    "captureDirectRouteId": "31234567-89ab-4def-8123-456789abcdef",
+    "origin": "https://receiver.device-connect.invalid:8443",
+    "approvedIp": "10.128.10.12",
+    "keyId": "pilot-direct-01",
+    "keyPath": "/run/secrets/dispatcher_webhook_key",
+    "rootPath": "/run/secrets/dispatcher_receiver_ca",
+    "receiverLeafSha256": "<64 lowercase hexadecimal digits for the approved receiver HTTPS leaf DER>"
+  }
+]
+```
+
+The receiver certificate must pass chain and hostname validation and match the
+pinned leaf digest. A receiver certificate rotation requires a reviewed pin
+update and dispatcher restart. Disable the route promptly if the receiver,
+certificate, signing key or grant becomes untrusted. Keep the HTTPS leaf and
+application signing certificate under their separate approved controls.
+
+Use the approved `DeviceConnect.Cloud.Dispatcher` build from `ops/Dockerfile`.
+Set `DC_PROD_DISPATCHER_IMAGE` to the published digest and set the dispatch
+network in the protected site environment. With the route authorized, verify
+the render and run the read-only preflight before starting the dispatcher.
+
+```bash
+direct=(docker compose --env-file "$site" -f ops/production/compose.yaml \
+  -f ops/production/compose.capture.yaml -f ops/production/compose.direct.yaml)
+"${direct[@]}" config --format json | python3 -B ops/production/verify-plan.py
+"${direct[@]}" run --rm --no-deps dispatcher --verify-private-direct /run/secrets/dispatcher_routes
+"${direct[@]}" up -d
+```
+
+The preflight verifies the local grant and matches the active route, destination,
+origin and key ID in the scoped database. The live synthetic site capture must
+still prove receiver TLS, application commit and receipt. Use the
+[direct reconciliation check](../build-04/DIRECT_RECEIVING_WORKSPACE.md#reconcile-direct-delivery-in-the-operator-console)
+for that receipt.

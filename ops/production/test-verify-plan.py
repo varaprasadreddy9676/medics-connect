@@ -49,7 +49,7 @@ def main():
         root = Path(scratch)
         env_file = root / "site.env"
         seed = (HERE / "site.env.example").read_text()
-        for component in ("ingress", "control", "worker", "capture_worker", "relay"):
+        for component in ("ingress", "control", "worker", "capture_worker", "relay", "dispatcher"):
             key = f"DC_PROD_{component.upper()}_IMAGE="
             seed = seed.replace(key + "\n", f"{key}example.invalid/device-connect/{component}@sha256:{DUMMY_DIGEST}\n")
         for worker_name in ("WORKER", "CAPTURE_WORKER"):
@@ -64,6 +64,7 @@ def main():
         worker = resolved_plan(compose, environment, env_file, "worker")
         capture = resolved_plan(compose, environment, env_file, "capture")
         relay = resolved_plan(compose, environment, env_file, "capture", "relay")
+        direct = resolved_plan(compose, environment, env_file, "capture", "direct")
         site_env = root / "site-relay.env"
         site_env.write_text((HERE / "relay-site-reference.env.example").read_text().replace(
             "DC_SITE_RELAY_IMAGE=\n", f"DC_SITE_RELAY_IMAGE=example.invalid/reference@sha256:{DUMMY_DIGEST}\n"))
@@ -72,7 +73,8 @@ def main():
              "config", "--format", "json"], env=environment, timeout=20))
     for label, model in (("ingress/control", base), ("ingress/control and scoped worker", worker),
                          ("ingress/control and scoped capture worker", capture),
-                         ("capture and private relay", relay), ("standalone site reference relay", site_relay)):
+                         ("capture and private relay", relay), ("capture and private direct dispatcher", direct),
+                         ("standalone site reference relay", site_relay)):
         result = verify(model)
         if result.returncode or not result.stdout.startswith("PASS"):
             raise AssertionError(f"Checked-in {label} profile did not pass. {result.stderr}")
@@ -88,12 +90,34 @@ def main():
         raise AssertionError("The private capture migration must include cancellation after the canonical capture schema.")
     print("PASS private capture migration includes operator cancellation.")
 
+    direct_batch = subprocess.check_output(
+        [sys.executable, str(HERE.parent / "migration-batch.py"), "--private-direct"], text=True, timeout=10)
+    ordered_migrations = ("014_canonical_capture", "015_relay_handoff", "023_capture_operator_cancel",
+                          "024_capture_direct_route", "025_capture_direct_delivery", "026_capture_direct_receipt")
+    positions = []
+    for name in ordered_migrations:
+        marker = f"VALUES ('{name}.sql',"
+        if direct_batch.count(marker) != 1:
+            raise AssertionError(f"The private direct migration must include {name} exactly once.")
+        positions.append(direct_batch.index(marker))
+    if positions != sorted(positions):
+        raise AssertionError("The private direct migration must preserve dependency order.")
+    print("PASS private direct migration preserves its ordered dependencies.")
+
     ingress = ("services", "ingress")
     control = ("services", "control")
     runner = ("services", "worker")
     capture_runner = ("services", "capture_worker")
     relay_api = ("services", "relay")
+    dispatcher = ("services", "dispatcher")
     negative = [
+        ("direct dispatcher listener", direct, dispatcher + ("ports",), base["services"]["control"]["ports"],
+         "must have no listener"),
+        ("synthetic dispatcher mode", direct, dispatcher + ("command",), ["--synthetic", "/run/secrets/dispatcher_routes"],
+         "runtime privileges"),
+        ("direct Control toggle without dispatcher", capture,
+         control + ("environment", "DC_CAPTURE_DIRECT_ENABLED"), "1", "environment differs"),
+
         ("mutable image", base, ingress + ("image",), "example.invalid/ingress:latest", "immutable digest"),
         ("public listener", base, ingress + ("ports", 0, "host_ip"), "0.0.0.0", "loopback HTTPS port"),
         ("extra listener", base, control + ("ports",), base["services"]["control"]["ports"] * 2, "loopback HTTPS port"),

@@ -12,6 +12,7 @@ IMAGES = {
     "worker": "DeviceConnect.Cloud.Worker",
     "capture_worker": "DeviceConnect.Cloud.CaptureWorker",
     "relay": "DeviceConnect.Cloud.RelayApi",
+    "dispatcher": "DeviceConnect.Cloud.Dispatcher",
 }
 SECRET_FILES = {
     "ingress_settings": "ingress/appsettings.Production.json",
@@ -22,6 +23,10 @@ SECRET_FILES = {
     "control_pgpass": "control/pgpass",
     "worker_pgpass": "worker/pgpass",
     "capture_worker_pgpass": "capture-worker/pgpass",
+    "dispatcher_routes": "dispatcher/routes.json",
+    "dispatcher_webhook_key": "dispatcher/webhook.key",
+    "dispatcher_receiver_ca": "dispatcher/receiver-ca.pem",
+    "dispatcher_pgpass": "dispatcher/pgpass",
     "relay_settings": "relay/appsettings.Production.json",
     "relay_tls": "relay/server.pfx",
     "relay_pgpass": "relay/pgpass",
@@ -39,12 +44,13 @@ SECRET_SOURCES = {
     "control": {"control_settings", "control_tls", "control_pgpass", "oidc_ca", "postgres_ca"},
     "worker": {"worker_pgpass", "postgres_ca"},
     "capture_worker": {"capture_worker_pgpass", "postgres_ca"},
+    "dispatcher": {"dispatcher_routes", "dispatcher_webhook_key", "dispatcher_receiver_ca", "dispatcher_pgpass", "postgres_ca"},
     "relay": {"relay_settings", "relay_tls", "relay_pgpass", "relay_client_ca", "postgres_ca"},
 }
 DATABASE_KEYS = {
     "ingress": "DC_INGRESS_DATABASE", "control": "DC_CONTROL_DATABASE",
     "worker": "DC_WORKER_POSTGRES", "capture_worker": "DC_CAPTURE_WORKER_POSTGRES",
-    "relay": "DC_RELAY_DATABASE",
+    "relay": "DC_RELAY_DATABASE", "dispatcher": "DC_DISPATCH_DATABASE",
 }
 WORKER_GROUPS = {"worker": "16530", "capture_worker": "16531"}
 SCOPED_IDS = {
@@ -96,6 +102,7 @@ SERVICE_ENV = {
     },
     "worker": {"DOTNET_EnableDiagnostics": "0", "DC_WORKER_PARSERS_FILE": "/ipc/deployments.json"},
     "capture_worker": {"DOTNET_EnableDiagnostics": "0", "DC_CAPTURE_WORKER_PARSERS_FILE": "/ipc/deployments.json"},
+    "dispatcher": {"DOTNET_EnableDiagnostics": "0"},
     "relay": {
         **WEB_RUNTIME_ENV, "DC_RELAY_BIND_ADDRESS": "0.0.0.0", "DC_RELAY_PORT": "8445",
         "DC_RELAY_CLIENT_CA": "/run/secrets/relay_client_ca", "DC_RELAY_SERVER_PFX": "/run/secrets/relay_tls",
@@ -131,7 +138,7 @@ def validate_database(environment, name):
     fields = environment[DATABASE_KEYS[name]].split(";")
     parameters = dict(field.split("=", 1) for field in fields)
     host = parameters.pop("Host", "")
-    pools = {"ingress": "40", "control": "24", "worker": "8", "capture_worker": "8", "relay": "8"}
+    pools = {"ingress": "40", "control": "24", "worker": "8", "capture_worker": "8", "relay": "8", "dispatcher": "4"}
     require(len(parameters) == len(fields) - 1 and dns_name(host) and parameters == {
         "Database": "device_connect", "Username": f"dc_{name}_login", "Passfile": f"/run/secrets/{name}_pgpass",
         "SSL Mode": "VerifyFull", "Root Certificate": "/run/secrets/postgres_ca",
@@ -140,10 +147,12 @@ def validate_database(environment, name):
     }, f"{name} must use its exact scoped database login, bounds and verified TLS without parameter logging.")
 
 
-def validate_environment(environment, name, capture_enabled, relay_enabled):
+def validate_environment(environment, name, capture_enabled, relay_enabled, direct_enabled):
     static = SERVICE_ENV[name] | (CAPTURE_ENV.get(name, {}) if capture_enabled else {})
     if relay_enabled and name == "control":
         static |= RELAY_CORRECTION_ENV
+    if direct_enabled and name == "control":
+        static |= {"DC_CAPTURE_DIRECT_ENABLED": "1"}
     specific = {"DC_OIDC_AUTHORITY", "DC_OIDC_AUDIENCE"} if name == "control" else SCOPED_IDS.get(name, set())
     require(set(environment) == set(static) | specific | {DATABASE_KEYS[name]}
             and all(environment[key] == value for key, value in static.items()),
@@ -238,9 +247,11 @@ def validate(plan):
     require(all(key in {"name", "services", "networks", "secrets"} or key.startswith("x-") for key in plan)
             and names in ({"ingress", "control"}, {"ingress", "control", "worker"},
                           {"ingress", "control", "capture_worker"},
-                          {"ingress", "control", "capture_worker", "relay"}), "Unexpected deployment resources.")
+                          {"ingress", "control", "capture_worker", "relay"},
+                          {"ingress", "control", "capture_worker", "dispatcher"}), "Unexpected deployment resources.")
     capture_enabled = "capture_worker" in names
     relay_enabled = "relay" in names
+    direct_enabled = "dispatcher" in names
     role_secrets = {name: SECRET_SOURCES[name] | (CAPTURE_SECRETS.get(name, set()) if capture_enabled else set())
                     for name in names}
     require(set(networks) == {f"{name}_private" for name in names}, "Unexpected network attachments.")
@@ -260,8 +271,10 @@ def validate(plan):
     require(len(roots) == 1 and PurePosixPath("/") not in roots, "Use one dedicated external secret root.")
 
     for name, service in services.items():
-        uid = {"ingress": 16541, "control": 16542, "worker": 16543, "capture_worker": 16544, "relay": 16545}[name]
-        validate_runtime(service, name, uid, IMAGES[name], [], 96 if name in WORKER_GROUPS else 128)
+        uid = {"ingress": 16541, "control": 16542, "worker": 16543, "capture_worker": 16544, "relay": 16545, "dispatcher": 16547}[name]
+        command = ["--private-direct", "/run/secrets/dispatcher_routes"] if name == "dispatcher" else []
+        pids_limit = 96 if name in WORKER_GROUPS or name == "dispatcher" else 128
+        validate_runtime(service, name, uid, IMAGES[name], command, pids_limit)
         require(set(service["networks"]) == {f"{name}_private"} and not any(service["networks"].values()),
                 f"{name} must use its own private network without overrides.")
         expected = {source: "/app/appsettings.Production.json" if source.endswith("_settings") else f"/run/secrets/{source}"
@@ -270,11 +283,14 @@ def validate(plan):
         require(len(mounts) == len(expected) and all(set(mount) == {"source", "target"} for mount in mounts)
                 and {mount["source"]: mount["target"] for mount in mounts} == expected,
                 f"{name} has unexpected secret mounts.")
-        validate_environment(service["environment"], name, capture_enabled, relay_enabled)
+        validate_environment(service["environment"], name, capture_enabled, relay_enabled, direct_enabled)
         if name in WORKER_GROUPS:
             validate_worker_mount(service, next(iter(roots)), name)
             continue
         require(not service.get("volumes") and not service.get("group_add"), f"{name} must not mount host directories or add groups.")
+        if name == "dispatcher":
+            require(not service.get("ports"), "The private direct dispatcher must have no listener.")
+            continue
         target = {"ingress": 8443, "control": 8444, "relay": 8445}[name]
         ports = service.get("ports", [])
         require(len(ports) == 1 and set(ports[0]) <= {"host_ip", "target", "published", "protocol", "mode"}

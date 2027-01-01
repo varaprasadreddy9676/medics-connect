@@ -1,0 +1,46 @@
+services:
+  control:
+    environment:
+      DC_CAPTURE_DIRECT_ENABLED: "1"
+
+  dispatcher:
+    image: "${DC_PROD_DISPATCHER_IMAGE:?Use the approved dispatcher OCI digest}"
+    user: "16547:16547"
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.Dispatcher.dll]
+    command: [--private-direct, /run/secrets/dispatcher_routes]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+    stop_grace_period: 35s
+    restart: unless-stopped
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      DOTNET_EnableDiagnostics: "0"
+      DC_DISPATCH_DATABASE: "Host=${DC_PROD_PG_HOST:?Set the private PostgreSQL DNS name};Database=device_connect;Username=dc_dispatcher_login;Passfile=/run/secrets/dispatcher_pgpass;SSL Mode=VerifyFull;Root Certificate=/run/secrets/postgres_ca;Timeout=5;Command Timeout=20;Maximum Pool Size=4;Log Parameters=false;Include Error Detail=false"
+    secrets: [dispatcher_routes, dispatcher_webhook_key, dispatcher_receiver_ca, dispatcher_pgpass, postgres_ca]
+    networks: [dispatcher_private]
+
+networks:
+  dispatcher_private:
+    external: true
+    name: "${DC_PROD_DISPATCHER_NETWORK:?Set the dedicated dispatcher egress network}"
+
+secrets:
+  dispatcher_routes:
+    file: "${DC_PROD_SECRET_ROOT:?Set the external protected configuration directory}/dispatcher/routes.json"
+  dispatcher_webhook_key:
+    file: "${DC_PROD_SECRET_ROOT}/dispatcher/webhook.key"
+  dispatcher_receiver_ca:
+    file: "${DC_PROD_SECRET_ROOT}/dispatcher/receiver-ca.pem"
+  dispatcher_pgpass:
+    file: "${DC_PROD_SECRET_ROOT}/dispatcher/pgpass"

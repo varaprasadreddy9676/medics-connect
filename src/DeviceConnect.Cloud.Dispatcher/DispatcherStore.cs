@@ -6,6 +6,22 @@ namespace DeviceConnect.Cloud.Dispatcher;
 
 public sealed class DispatcherStore(NpgsqlDataSource dataSource)
 {
+    internal Task<bool> IsActiveDirectBindingAsync(RouteScope scope, Guid routeId, Uri origin, string keyId,
+        CancellationToken cancellationToken) => InScopeAsync(scope, async transaction =>
+    {
+        await using var query = Command(transaction, """
+            SELECT d.approved_origin, d.key_id
+            FROM dc.capture_direct_route r
+            JOIN dc.destination d USING (tenant_id, facility_id, destination_id)
+            WHERE r.tenant_id=@tenant AND r.facility_id=@facility AND r.destination_id=@destination
+                AND r.route_id=@route AND r.enabled AND d.enabled
+            """, scope, ("route", routeId));
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            && Uri.TryCreate(reader.GetString(0), UriKind.Absolute, out var approved)
+            && approved == origin && reader.GetString(1) == keyId;
+    }, cancellationToken);
+
     public Task<DeliveryLease?> ClaimAsync(RouteScope scope, CancellationToken cancellationToken) =>
         ClaimAsync(scope, null, cancellationToken);
 

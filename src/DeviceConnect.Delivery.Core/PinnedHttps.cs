@@ -25,7 +25,7 @@ public static class PinnedHttps
                 (bytes[0] == 192 && bytes[1] == 168));
     }
 
-    public static HttpClient Create(Uri origin, IPAddress address, string rootPath)
+    public static HttpClient Create(Uri origin, IPAddress address, string rootPath, string? leafSha256 = null)
     {
         if (!IsOrigin(origin) || !IsApprovedSyntheticIp(address) ||
             (IPAddress.TryParse(origin.IdnHost, out var literal) && !literal.Equals(address)))
@@ -33,12 +33,15 @@ public static class PinnedHttps
             throw new InvalidDataException("The synthetic HTTPS endpoint is outside the approved private network.");
         }
 
+        var expectedLeaf = leafSha256 is null ? null : Convert.FromHexString(leafSha256);
+        if (expectedLeaf is not null && expectedLeaf.Length != 32)
+            throw new InvalidDataException("The HTTPS leaf pin must be a SHA-256 digest.");
         using var root = X509CertificateLoader.LoadCertificateFromFile(rootPath);
         var policy = new X509ChainPolicy
         {
             TrustMode = X509ChainTrustMode.CustomRootTrust,
             DisableCertificateDownloads = true,
-            // This explicitly configured synthetic CA has no public revocation service.
+            // The private route uses an exact leaf pin. The synthetic lane uses its disposable CA.
             RevocationMode = X509RevocationMode.NoCheck,
         };
         policy.CustomTrustStore.Add(X509CertificateLoader.LoadCertificate(root.RawData));
@@ -75,6 +78,10 @@ public static class PinnedHttps
                 }
             }
         };
+        if (expectedLeaf is not null)
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, certificate, _, errors) =>
+                errors == SslPolicyErrors.None && certificate is not null &&
+                CryptographicOperations.FixedTimeEquals(expectedLeaf, certificate.GetCertHash(HashAlgorithmName.SHA256));
         return new HttpClient(handler) { BaseAddress = origin, Timeout = Timeout.InfiniteTimeSpan };
     }
 
