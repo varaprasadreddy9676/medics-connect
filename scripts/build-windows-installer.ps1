@@ -43,9 +43,9 @@ Push-Location $repo
 try {
     & (Join-Path $PSScriptRoot 'build-agent.ps1') -OutputDirectory $edge -Version $Version
     $project = 'src/DeviceConnect.Desktop/DeviceConnect.Desktop.csproj'
-    Invoke-DotNet @('restore', $project, '-r', 'win-x64', '--locked-mode', '-p:SelfContained=true',
+    Invoke-DotNet @('restore', $project, '-r', 'win-x64', '--locked-mode', '-p:SelfContained=true', '-p:UseCurrentRuntimeIdentifier=false',
         '-p:NuGetLockFilePath=packages.win-x64.lock.json', '--artifacts-path', $desktopBuild)
-    Invoke-DotNet @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '--no-restore',
+    Invoke-DotNet @('publish', $project, '-c', 'Release', '-r', 'win-x64', '--self-contained', 'true', '--no-restore', '-p:UseCurrentRuntimeIdentifier=false',
         '-p:NuGetLockFilePath=packages.win-x64.lock.json', "-p:Version=$Version", '--artifacts-path', $desktopBuild, '-o', $desktop)
 
     # WiX 7 enforces EULA acceptance itself. Use the build account's authorized WiX acceptance.
