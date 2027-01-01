@@ -13,6 +13,7 @@ if (args.Length != 1)
     throw new ArgumentException("Supply the built standalone capture parser assembly.");
 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 var ct = deadline.Token;
+var correctionAssertions = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_CORRECTION_ASSERTIONS") == "1";
 var postgres = Environment.GetEnvironmentVariable("DC_TEST_PG_ADMIN")
     ?? throw new InvalidOperationException("A disposable PostgreSQL fixture is required.");
 await using var admin = new NpgsqlConnection(postgres);
@@ -32,6 +33,10 @@ foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql", "003_revie
     "006_artifacts.sql", "007_ownership.sql", "009_capture_commands.sql", "010_v2_parsing.sql",
     "012_capture_policy.sql", "014_canonical_capture.sql" })
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
+if (correctionAssertions)
+    foreach (var migration in new[] { "015_relay_handoff.sql", "017_relay_application_receipt.sql",
+        "019_relay_receipt_skew.sql", "020_relay_operator_status.sql", "022_capture_correction_assertion.sql" })
+        await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 await Execute("GRANT dc_capture_worker TO capture_fixture_worker");
 
 var expected = new CaptureWorkerScope(Guid.NewGuid(), Guid.NewGuid());
@@ -75,13 +80,15 @@ await Execute("""
 await Execute("""
     BEGIN;
     INSERT INTO dc.context_issuance(tenant_id,facility_id,context_id,issuance_id,issuer,identifier_type,
-        external_identifier,correlation_sha256,current_version,current_state)
-    VALUES (@tenant,@facility,@context,@issuance,@issuer,'ORDER','TEST-CAPTURE-ISSUANCE',@correlation,1,'ACTIVE');
+        external_identifier,subject_issuer,subject_identifier,correlation_sha256,current_version,current_state)
+    VALUES (@tenant,@facility,@context,@issuance,@issuer,'ORDER','TEST-CAPTURE-ISSUANCE',
+        CASE WHEN @correction THEN 'urn:dc:synthetic:subject' END, CASE WHEN @correction THEN 'TEST-SUBJECT-1' END,
+        @correlation,1,'ACTIVE');
     INSERT INTO dc.context_issuance_version(tenant_id,facility_id,context_id,version,source_version,state,source_evidence_sha256,reported_by)
     VALUES (@tenant,@facility,@context,1,1,'ACTIVE',@correlation,@actor);
     COMMIT
     """, ("tenant", expected.TenantId), ("facility", expected.FacilityId), ("context", context), ("issuance", issuance),
-    ("issuer", issuer), ("correlation", correlation), ("actor", actor));
+    ("issuer", issuer), ("correlation", correlation), ("actor", actor), ("correction", correctionAssertions));
 
 await using var ingressSource = NpgsqlDataSource.Create(User("capture_fixture_ingress"));
 await using var workerSource = NpgsqlDataSource.Create(User("capture_fixture_worker"));
@@ -159,7 +166,11 @@ try
     CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(preliminary, "prelim"),
         201, "HELD", "SOURCE_STATUS_PRELIMINARY");
     await policy.AssertCrossScopeDeniedAsync(first);
-    await Complete(await Claim(await Accept(3, "EXACT-CORRECTED", "CORRECTED", "16")), "SOURCE_REVISION_REVIEW_REQUIRED");
+    var correctionRaw = await Accept(3, "EXACT-CORRECTED", "CORRECTED", "16");
+    await Complete(await Claim(correctionRaw), "SOURCE_REVISION_REVIEW_REQUIRED");
+    if (correctionAssertions)
+        await CaptureCorrectionSmoke.ProveAsync(new ReviewStore(controlSource), expected, issuer, first, correctionRaw,
+            Execute, Scalar, ct);
     await Complete(await Claim(await Accept(4, "EXACT-QC", "QC", "16.0")), "SOURCE_NONPATIENT_QC");
 
     var replay = await Accept(5, "EXACT-FINAL", "FINAL", "16.00");

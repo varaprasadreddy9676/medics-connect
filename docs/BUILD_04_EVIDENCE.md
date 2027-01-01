@@ -13,8 +13,29 @@
 | macOS ARM64, initial workspace implementation | All 15 direct delivery and signature tests passed before the additional expiry case. The three affected workspace tests then passed, including refusal of an expired new workspace and exact receipt draining after restart of a previously bound journal. |
 | GitHub Ubuntu 24.04 x64, `8f05588` | The direct browser received the exact scoped result from a real signed webhook. No application record existed after transport. The separately authenticated operator saved it, and the exact OAuth-authenticated receipt matched the one local application record and one cloud outcome. [Direct browser job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53126739490/job/164513943103) |
 
+| macOS ARM64 and disposable PostgreSQL | The opt-in correction intake passed against actual held parser evidence and a seeded previously verified receipt boundary. Missing scope, issuer grant and application proof were refused, as were a foreign facility and mismatched evidence. Exact replay returned the same ID. One assertion and one audit were stored while the result stayed held. The fixture calls the scoped Control store directly. |
+
 Reproduce with the [Build 04 phase batch](../scripts/test-build-04.sh). The
 [private reference receiver probe](../docs/build-04/RELAY_PRIVATE_REFERENCE.md)
 uses independent container networks and operator-authorized durable Save.
 Correction/retraction, production partner endpoints and physical deployment
 require their own verification.
+
+## Synthetic correction intake
+
+Apply migration 022 through `./scripts/migrate.sh --build-04-correction-intake`
+on the disposable reference stack and set both `DC_ENABLE_CAPTURE_V2=true`
+and `DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2=true` for the Control API.
+The caller needs `capture:assert-correction` in its token and facility
+grant and an active grant for the context issuer. The
+[issuance OpenAPI](../contracts/openapi/device-connect-issuance-v2.json)
+describes the request and safe response. The source supplies its own
+evidence digest. The service independently matches the held parser
+attempt, active issuance and subject, original result revision, and
+archived application-confirmed relay evidence. The assertion leaves the
+correction held. Approval, publication, delivery and retraction still
+require separate implementation and verification.
+
+After building the Capture Worker smoke application and parser plugin
+in Release mode, run the opt-in phase using
+`DC_TEST_CAPTURE_CORRECTION_ASSERTIONS=1 bash tests/CaptureWorker.Smoke/test-capture-parser.sh`.

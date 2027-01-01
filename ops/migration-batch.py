@@ -6,7 +6,7 @@ from pathlib import Path
 MIGRATIONS = Path(__file__).resolve().parent.parent / "src/DeviceConnect.Infrastructure.Postgres/Migrations"
 FILES = ("001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql")
 selection = sys.argv[1:]
-phases = {"--build-02": 2, "--build-03": 3, "--build-04": 4, "--build-05": 5}
+phases = {"--build-02": 2, "--build-03": 3, "--build-04": 4, "--build-05": 5, "--build-04-correction-intake": 4}
 phase = phases.get(selection[0]) if len(selection) == 1 else None
 if phase is not None:
     FILES = (*FILES, "005_issuance.sql", "006_artifacts.sql", "007_ownership.sql",
@@ -17,10 +17,12 @@ if phase is not None:
     if phase >= 4:
         FILES = (*FILES, "015_relay_handoff.sql", "017_relay_application_receipt.sql",
                  "019_relay_receipt_skew.sql", "020_relay_operator_status.sql")
+    if selection == ["--build-04-correction-intake"]:
+        FILES = (*FILES, "022_capture_correction_assertion.sql")
     if phase >= 5:
         FILES = (*FILES, "018_studio_registry.sql", "021_studio_handoff_actor.sql")
 elif selection:
-    raise SystemExit("Usage: ./scripts/migrate.sh [--build-02|--build-03|--build-04|--build-05]")
+    raise SystemExit("Usage: ./scripts/migrate.sh [--build-02|--build-03|--build-04|--build-05|--build-04-correction-intake]")
 print("""BEGIN;
 SELECT pg_advisory_xact_lock(43676, 6101);
 CREATE TABLE IF NOT EXISTS public.dc_schema_migration (

@@ -134,6 +134,96 @@
           }
         }
       }
+    },
+    "/api/v2/capture-correction-assertions": {
+      "post": {
+        "operationId": "assertHeldCaptureCorrection",
+        "description": "Default-off synthetic intake for a granted CONTEXT_CLIENT. Requires the exact held parser attempt within an active issuance and the independently confirmed private relay receipt for its predecessor. Recording an assertion leaves the correction held.",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "required": false,
+            "description": "Selects one permitted facility if the client has multiple memberships.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ],
+        "security": [
+          {
+            "oidc": [
+              "capture:assert-correction"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CorrectionAssertion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact replay returns the original assertion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldCorrectionAssertion"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Correction assertion recorded and held.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeldCorrectionAssertion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or idempotency key."
+          },
+          "401": {
+            "description": "Identity required."
+          },
+          "403": {
+            "description": "Scope, facility or issuer not granted."
+          },
+          "404": {
+            "description": "Feature or exact evidence unavailable."
+          },
+          "409": {
+            "description": "Assertion or idempotency conflict."
+          },
+          "415": {
+            "description": "Unsupported content type or encoding."
+          },
+          "429": {
+            "description": "Rate limit exceeded."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -141,6 +231,154 @@
       "oidc": {
         "type": "openIdConnect",
         "openIdConnectUrl": "https://localhost:8543/realms/device-connect/.well-known/openid-configuration"
+      }
+    },
+    "schemas": {
+      "Identifier": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "Digest": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "CorrectionAssertion": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "issuer",
+          "contextId",
+          "issuanceId",
+          "contextVersion",
+          "correlationSha256",
+          "rawId",
+          "attemptId",
+          "payloadSha256",
+          "candidateSha256",
+          "sourceEvidenceSha256",
+          "predecessor"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "issuer": {
+            "type": "string",
+            "format": "uri",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "contextId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "issuanceId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "contextVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "correlationSha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "rawId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "attemptId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "payloadSha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "candidateSha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "sourceEvidenceSha256": {
+            "$ref": "#/components/schemas/Digest",
+            "description": "Digest asserted by the granted source."
+          },
+          "predecessor": {
+            "$ref": "#/components/schemas/CorrectionPredecessor"
+          }
+        }
+      },
+      "CorrectionPredecessor": {
+        "type": "object",
+        "required": [
+          "routeId",
+          "destinationId",
+          "eventId",
+          "resultId",
+          "revision",
+          "representationSha256",
+          "handoffId",
+          "applicationReceiptId",
+          "cloudAcceptanceId",
+          "applicationEvidenceSha256"
+        ],
+        "properties": {
+          "routeId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "destinationId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "eventId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "resultId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "revision": {
+            "type": "integer",
+            "const": 1
+          },
+          "representationSha256": {
+            "$ref": "#/components/schemas/Digest"
+          },
+          "handoffId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "applicationReceiptId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "cloudAcceptanceId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "applicationEvidenceSha256": {
+            "$ref": "#/components/schemas/Digest"
+          }
+        }
+      },
+      "HeldCorrectionAssertion": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "assertionId",
+          "rawId",
+          "state",
+          "recordedAtUtc"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "assertionId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "rawId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "state": {
+            "const": "ASSERTION_RECORDED_HELD"
+          },
+          "recordedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       }
     }
   }
