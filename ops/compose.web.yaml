@@ -1,0 +1,18 @@
+services:
+  web:
+    user: "${DC_HOST_UID:-16540}:${DC_HOST_GID:-16540}"
+    cap_drop: [ALL]
+    init: true
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    build:
+      context: .
+      dockerfile: ops/web/Dockerfile
+    volumes:
+      - ./.dev/web:/configuration:ro
+    ports: ["127.0.0.1:8448:8448"]
+    depends_on:
+      control:
+        condition: service_started
+    networks: [access]

@@ -1,0 +1,63 @@
+services:
+  enrollment:
+    image: "${DC_PROD_ENROLLMENT_IMAGE:?Use the approved enrollment API OCI digest}"
+    user: "16548:16548"
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.EnrollmentApi.dll]
+    ports: ["127.0.0.1:18447:8447"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+    stop_grace_period: 35s
+    restart: unless-stopped
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      DOTNET_EnableDiagnostics: "0"
+      ASPNETCORE_ENVIRONMENT: Production
+      Logging__LogLevel__Default: Warning
+      Logging__LogLevel__Microsoft.AspNetCore: Warning
+      Logging__LogLevel__Microsoft.IdentityModel: Warning
+      Logging__LogLevel__Npgsql: Warning
+      DC_ENROLLMENT_BIND_ADDRESS: 0.0.0.0
+      DC_ENROLLMENT_PORT: "8447"
+      DC_ENROLLMENT_TLS_PFX: /run/secrets/enrollment_tls
+      DC_ENROLLMENT_ISSUER_PFX: /run/secrets/enrollment_issuer
+      DC_ENROLLMENT_OIDC_CA: /run/secrets/enrollment_oidc_ca
+      DC_ENROLLMENT_OIDC_AUTHORITY: "${DC_PROD_ENROLLMENT_OIDC_ISSUER:?Set the approved enrollment HTTPS issuer}"
+      DC_ENROLLMENT_OIDC_AUDIENCE: "${DC_PROD_ENROLLMENT_OIDC_AUDIENCE:?Set the exact enrollment API audience}"
+      DC_ENROLLMENT_DATABASE: "Host=${DC_PROD_PG_HOST:?Set the private PostgreSQL DNS name};Database=device_connect;Username=dc_enrollment_login;Passfile=/run/secrets/enrollment_pgpass;SSL Mode=VerifyFull;Root Certificate=/run/secrets/postgres_ca;Timeout=5;Command Timeout=20;Maximum Pool Size=4;Log Parameters=false;Include Error Detail=false"
+    secrets:
+      - source: enrollment_settings
+        target: /app/appsettings.Production.json
+      - enrollment_tls
+      - enrollment_issuer
+      - enrollment_oidc_ca
+      - enrollment_pgpass
+      - postgres_ca
+    networks: [enrollment_private]
+
+networks:
+  enrollment_private:
+    external: true
+    name: "${DC_PROD_ENROLLMENT_NETWORK:?Set the dedicated enrollment network}"
+
+secrets:
+  enrollment_settings:
+    file: "${DC_PROD_SECRET_ROOT:?Set the external protected configuration directory}/enrollment/appsettings.Production.json"
+  enrollment_tls:
+    file: "${DC_PROD_SECRET_ROOT}/enrollment/server.pfx"
+  enrollment_issuer:
+    file: "${DC_PROD_SECRET_ROOT}/enrollment/issuer.pfx"
+  enrollment_oidc_ca:
+    file: "${DC_PROD_SECRET_ROOT}/trust/enrollment-oidc-ca.pem"
+  enrollment_pgpass:
+    file: "${DC_PROD_SECRET_ROOT}/enrollment/pgpass"

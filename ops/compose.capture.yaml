@@ -1,0 +1,17 @@
+services:
+  ingress:
+    environment:
+      DC_ENABLE_OWNERSHIP_V2: "true"
+      DC_ENABLE_CAPTURE_V2: "true"
+      DC_OWNERSHIP_SIGNER_CERTIFICATE: /authority/signer.pem
+      DC_OWNERSHIP_SIGNER_KEY: /authority/signer.key
+    volumes:
+      - ./.dev/capture/freshness:/authority:ro
+  control:
+    environment:
+      DC_ENABLE_ISSUANCE_V2: "true"
+      DC_ENABLE_CAPTURE_V2: "true"
+      DC_CAPTURE_SIGNER_CERTIFICATE: /authority/signer.pem
+      DC_CAPTURE_SIGNER_KEY: /authority/signer.key
+    volumes:
+      - ./.dev/capture/commands:/authority:ro

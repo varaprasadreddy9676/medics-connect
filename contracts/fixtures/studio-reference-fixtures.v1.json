@@ -1,0 +1,30 @@
+[
+  {
+    "fixtureId": "018f0d01-0000-4000-8000-000000000305",
+    "evidenceBase64": "REMyfE1PREU9T05fREVNQU5EfE1JRD0wMThGMEQwMTAwMDA0MDAwODAwMDAwMDAwMDAwMDMwMXxDTUQ9MDE4ZjBkMDEtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMzAxfFNFU1M9MDE4ZjBkMDEtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMzAyfENUWD0wMThmMGQwMS0wMDAwLTQwMDAtODAwMC0wMDAwMDAwMDAzMDN8SVNTPTAxOGYwZDAxLTAwMDAtNDAwMC04MDAwLTAwMDAwMDAwMDMwNHxSRVY9MXxDT1JSPTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTExMTF8U1RBVFVTPUZJTkFMfFI9MTUuMHxMPTE2LjAwCg==",
+    "evidenceSha256": "e73b529edf22e42cc7222a3906731c35d23fffd52c14f42b68c78b2bd1172c33",
+    "expectedDisposition": "REFERENCE_PARSED",
+    "expectedObservations": [
+      {
+        "position": 1,
+        "code": "reference.right",
+        "sourceField": "R",
+        "laterality": "RIGHT",
+        "valueOriginal": "15.0",
+        "valueDecimal": "15.0",
+        "decimalScale": 1,
+        "unitOriginal": null
+      },
+      {
+        "position": 2,
+        "code": "reference.left",
+        "sourceField": "L",
+        "laterality": "LEFT",
+        "valueOriginal": "16.00",
+        "valueDecimal": "16.00",
+        "decimalScale": 2,
+        "unitOriginal": null
+      }
+    ]
+  }
+]

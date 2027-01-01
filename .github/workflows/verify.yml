@@ -1,12 +1,20 @@
 name: Verify
 on:
   push:
-  pull_request:
+    tags:
+      - "build-0[1-6]-checkpoint-*"
   workflow_dispatch:
+    inputs:
+      selection:
+        description: Phase checks to execute
+        type: choice
+        default: all
+        options: [all, contracts, edge, windows, windows-pilot-preflight, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-his-direct-reject, build-04-direct-reconciliation, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, pilot-image-export, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
   portable:
+    if: inputs.selection == '' || inputs.selection == 'all' || inputs.selection == 'contracts'
     name: Portable contracts on ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -27,3 +35,771 @@ jobs:
       - run: dotnet restore tests/ContractSmoke --locked-mode
       - run: dotnet build tests/ContractSmoke -c Release --no-restore
       - run: dotnet run --project tests/ContractSmoke -c Release --no-build --no-restore
+  windows-service:
+    name: Native Windows service and local IPC
+    runs-on: windows-2025
+    if: >-
+      startsWith(github.ref, 'refs/tags/build-01-checkpoint-') ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/device-connect-v6-1' &&
+      (inputs.selection == 'all' || inputs.selection == 'windows' || inputs.selection == 'remaining'))
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Build native WPF on Windows
+        run: dotnet build src/DeviceConnect.Desktop -c Release -p:RestoreLockedMode=true
+      - name: Verify service lifecycle and authorized IPC
+        shell: pwsh
+        run: ./scripts/test-windows-agent.ps1 -DisposableWindowsHost
+  windows-pilot-preflight:
+    name: Unsigned Windows pilot preflight
+    if: inputs.selection == 'windows-pilot-preflight'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify capture, spool, enrollment protection and installed service
+        shell: pwsh
+        run: |
+          ./scripts/test-windows-pilot-preflight.ps1 -DisposableWindowsHost `
+            -CaptureRate '0.02' -OfflineHours 72 -V2RetentionHours 168 `
+            -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'device-connect-windows-pilot')
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: windows-pilot-preflight
+          path: ${{ runner.temp }}/device-connect-windows-pilot/*.json
+          if-no-files-found: warn
+          retention-days: 14
+  portable-edge:
+    if: inputs.selection == '' || inputs.selection == 'all' || inputs.selection == 'edge' || inputs.selection == 'remaining'
+    name: Portable edge acquisition
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - run: dotnet restore tests/Edge.Tests --locked-mode
+      - run: dotnet test tests/Edge.Tests -c Release --no-restore
+  wire-transport:
+    if: inputs.selection == 'wire-transport'
+    name: Reference HL7 and ASTM on real Windows loopback sockets
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - run: dotnet test tests/Edge.Tests -c Release -p:RestoreLockedMode=true --filter FullyQualifiedName~ReferenceTransportTests
+  reference-e2e:
+    if: inputs.selection == '' || inputs.selection == 'all' || inputs.selection == 'reference' || inputs.selection == 'remaining' || inputs.selection == 'build-04-direct-web' || inputs.selection == 'edge-ingress-outage'
+    name: Linux Device Connect reference stack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Prepare isolated synthetic deployment
+        run: |
+          ./scripts/bootstrap-dev.sh
+          npm ci --prefix ops/browser
+          npm exec --prefix ops/browser -- playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+      - name: Build and verify approved parser packages
+        run: |
+          export DC_ROLLOUT_V100="$RUNNER_TEMP/dc-parser-100"
+          export DC_ROLLOUT_V101="$RUNNER_TEMP/dc-parser-101"
+          dotnet restore tests/Plugin.Tests --locked-mode
+          dotnet publish src/DeviceConnect.Plugin.SampleParser -c Release --no-restore -p:ParserPackageVersion=1.0.0 -o "$DC_ROLLOUT_V100"
+          dotnet publish src/DeviceConnect.Plugin.SampleParser -c Release --no-restore -p:ParserPackageVersion=1.0.1 -o "$DC_ROLLOUT_V101"
+          dotnet test tests/Plugin.Tests -c Release --no-restore --logger 'trx;LogFileName=parser.trx' --results-directory "$RUNNER_TEMP/dc-test"
+          DC_PLUGIN_TEST_TRX="$RUNNER_TEMP/dc-test/parser.trx" ./scripts/package-parser.sh
+      - name: Verify existing delivery contracts
+        if: inputs.selection != 'build-04-direct-web' && inputs.selection != 'edge-ingress-outage'
+        run: |
+          dotnet restore tests/Delivery.Tests --locked-mode
+          dotnet test tests/Delivery.Tests -c Release --no-restore
+      - name: Start PostgreSQL and Keycloak, apply migrations and seed tenants
+        run: |
+          ./ops/compose.sh config --quiet
+          ./ops/compose.sh up -d --wait postgres keycloak
+          ./scripts/migrate.sh
+          ./scripts/seed-demo.sh
+      - name: Execute device to HIS with actual operator authentication
+        if: inputs.selection != 'build-04-direct-web' && inputs.selection != 'edge-ingress-outage'
+        run: |
+          python3 ops/faults/setup.py
+          ./ops/compose.sh -f compose.yaml -f ops/compose.faults.yaml up -d --build
+          ./ops/verify-parser-isolation.sh --receipt-faults
+          ./scripts/demo-e2e.sh --automated --receipt-faults
+      - name: Verify direct receiving application Save with an authorized browser
+        if: inputs.selection == 'build-04-direct-web'
+        run: |
+          ./ops/compose.sh up -d --build
+          ./scripts/demo-e2e.sh --automated --direct-workspace
+      - name: Stop and restore ingress and drain the restarted edge journal
+        if: inputs.selection == 'edge-ingress-outage'
+        run: |
+          ./ops/compose.sh up -d --build ingress
+          ./scripts/test-edge-ingress-outage.sh --fresh-synthetic
+      - name: Exercise synthetic recovery and real mTLS ingest load
+        if: inputs.selection != 'build-04-direct-web' && inputs.selection != 'edge-ingress-outage'
+        run: |
+          ./scripts/test-backup-restore.sh
+          ./scripts/test-reference-load.sh
+      - name: Remove isolated reference services
+        if: always()
+        run: ./ops/compose.sh down --volumes --remove-orphans
+  ingress-load:
+    name: Targeted synthetic ingress load
+    if: inputs.selection == 'load'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Provision a disposable real PostgreSQL and mTLS ingress fixture
+        run: |
+          ./scripts/bootstrap-dev.sh
+          ./ops/compose.sh up -d --wait postgres
+          ./scripts/migrate.sh
+          python3 ops/seed-load-lane.py | ./ops/compose.sh exec -T postgres \
+            psql --no-psqlrc -q -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect
+          ./ops/compose.sh up -d --build ingress
+          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 \
+            --cacert .dev/pki/tls-ca.pem --cert .dev/pki/gateway-b.pem --key .dev/pki/gateway-b.key \
+            https://127.0.0.1:8443/health/live >/dev/null
+      - name: Verify durable receipts and bounded rate-limit recovery
+        run: ./scripts/test-reference-load.sh
+      - name: Remove the disposable fixture
+        if: always()
+        run: ./ops/compose.sh down --volumes --remove-orphans
+  capture-reference:
+    name: Reference HTTPS capture and isolated parser
+    if: inputs.selection == 'build-02-reference' || inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation' || inputs.selection == 'build-04-his-capture' || inputs.selection == 'build-04-his-private-save'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: device-connect-capture-smoke
+      CAPTURE_SELECTION: ${{ inputs.selection }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Build and approve the exact synthetic parser
+        run: |
+          ./scripts/bootstrap-dev.sh
+          ./scripts/test-build-02.sh capture-parser-unit
+          DC_CAPTURE_PLUGIN_TEST_TRX="$PWD/artifacts/build-02/capture-plugin.trx" ./scripts/package-capture-parser.sh
+          python3 -B ops/capture/setup.py
+      - name: Prepare the browser client for real authorization code login
+        if: inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
+        run: python3 -B ops/web/setup.py --capture-review
+      - name: Provision the fixture-only Reference HIS view and browser capture grant
+        if: inputs.selection == 'build-04-his-capture' || inputs.selection == 'build-04-his-private-save'
+        run: python3 -B ops/web/setup.py --his-capture
+      - name: Start the disposable authenticated capture stack
+        run: |
+          npm ci --prefix ops/browser
+          npm exec --prefix ops/browser -- playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+          overlays=(-f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml)
+          services=(ingress control capture-parser capture-worker)
+          migration=--build-02
+          if [[ "$CAPTURE_SELECTION" == build-04-his-capture || "$CAPTURE_SELECTION" == build-04-his-private-save ]]; then
+            overlays+=(-f ops/compose.web.yaml -f ops/compose.his-capture.yaml)
+            services+=(web)
+            migration=--build-04-his-capture
+          fi
+          ./ops/compose.sh "${overlays[@]}" up -d --wait postgres keycloak
+          ./scripts/migrate.sh "$migration"
+          ./ops/capture/seed.sh --standalone
+          ./ops/compose.sh "${overlays[@]}" up -d --build "${services[@]}"
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 \
+            --cacert .dev/pki/tls-ca.pem --cert .dev/pki/gateway-a.pem --key .dev/pki/gateway-a.key \
+            https://localhost:8443/health/live >/dev/null
+      - name: Verify original capture bytes and scoped receipt
+        if: inputs.selection != 'build-04-his-capture' && inputs.selection != 'build-04-his-private-save'
+        run: ./scripts/test-capture-reference.sh
+      - name: Verify the real browser and on-demand capture from the synthetic HIS
+        if: inputs.selection == 'build-04-his-capture' || inputs.selection == 'build-04-his-private-save'
+        env:
+          DC_TEST_HIS_CAPTURE_BROWSER: '1'
+        run: |
+          for endpoint in https://localhost:8543/realms/device-connect/.well-known/openid-configuration \
+              https://localhost:8444/health/live https://localhost:8448/runtime-config.json; do
+            curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem "$endpoint" >/dev/null
+          done
+          if [[ "$CAPTURE_SELECTION" == build-04-his-private-save ]]; then
+            publication_dir=$(mktemp -d "${TMPDIR:-/tmp}/dc-his-publication.XXXXXX")
+            trap 'rm -rf -- "$publication_dir"' EXIT
+            export DC_TEST_HIS_CAPTURE_PUBLICATION_FILE="$publication_dir/publication.json"
+            ./scripts/test-capture-reference.sh
+            DC_HIS_CAPTURE_RELAY_FIXTURE=1 ./scripts/test-relay-reference.sh --browser \
+              --capture-publication "$DC_TEST_HIS_CAPTURE_PUBLICATION_FILE"
+          else
+            ./scripts/test-capture-reference.sh
+          fi
+      - name: Verify the real web console against the captured evidence
+        if: inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
+        env:
+          WEB_SELECTION: ${{ inputs.selection }}
+        run: |
+          ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
+            -f ops/compose.web.yaml up -d --build web
+          for endpoint in https://localhost:8543/realms/device-connect/.well-known/openid-configuration \
+              https://localhost:8444/health/live https://localhost:8448/runtime-config.json; do
+            curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem "$endpoint" >/dev/null
+          done
+          if [[ "$WEB_SELECTION" == web-navigation ]]; then
+            node ops/browser/web-console.mjs --v2 "$RUNNER_TEMP/device-connect-web-navigation.json"
+          else
+            node ops/browser/web-console.mjs --v2
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.selection == 'web-navigation'
+        with:
+          name: device-connect-web-navigation
+          path: ${{ runner.temp }}/device-connect-web-navigation.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove the disposable capture stack
+        if: always()
+        run: |
+          if test -f .dev/capture-parser/worker.env; then
+            ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
+              down --volumes --remove-orphans
+          fi
+  capture-direct-save:
+    name: Build 04 same-capture direct receiving outcome
+    if: inputs.selection == 'build-04-his-direct-save' || inputs.selection == 'build-04-his-direct-reject'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      COMPOSE_PROJECT_NAME: device-connect-capture-smoke
+      DC_HIS_CAPTURE_DIRECT_FIXTURE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Prepare the exact signed parser and browser
+        run: |
+          ./scripts/bootstrap-dev.sh
+          ./scripts/test-build-02.sh capture-parser-unit
+          DC_CAPTURE_PLUGIN_TEST_TRX="$PWD/artifacts/build-02/capture-plugin.trx" ./scripts/package-capture-parser.sh
+          python3 -B ops/capture/setup.py
+          python3 -B ops/web/setup.py --his-capture
+          npm ci --prefix ops/browser
+          npm exec --prefix ops/browser -- playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+      - name: Start the disposable direct capture stack
+        run: ./scripts/start-capture-direct-reference.sh
+      - name: Verify same-capture browser outcome and exact independent receipt
+        env:
+          DIRECT_REFERENCE_SELECTION: ${{ inputs.selection }}
+        run: |
+          for endpoint in https://localhost:8543/realms/device-connect/.well-known/openid-configuration \
+              https://localhost:8444/health/live https://localhost:8448/runtime-config.json; do
+            curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem "$endpoint" >/dev/null
+          done
+          outcome=()
+          if [[ "$DIRECT_REFERENCE_SELECTION" == build-04-his-direct-reject ]]; then outcome+=(--reject); fi
+          ./scripts/test-capture-direct-reference.sh "${outcome[@]}"
+      - name: Remove the disposable direct capture stack
+        if: always()
+        run: |
+          if test -f .dev/capture-parser/worker.env; then
+            overlays=(-f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
+              -f ops/compose.web.yaml -f ops/compose.his-capture.yaml)
+            if test -f .dev/capture/direct/consumer/runtime.env; then
+              overlays+=(-f ops/compose.capture-direct.yaml)
+            fi
+            ./ops/compose.sh "${overlays[@]}" down --volumes --remove-orphans
+          fi
+  capture-correction:
+    name: Build 04 correction and reconciliation
+    if: inputs.selection == 'build-04-capture-correction' || inputs.selection == 'build-04-direct-reconciliation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify approval and delivery evidence on disposable PostgreSQL
+        env:
+          DC_TEST_CAPTURE_CORRECTION_PUBLICATION: ${{ inputs.selection == 'build-04-capture-correction' && '1' || '0' }}
+          DC_TEST_DIRECT_RECONCILIATION: ${{ inputs.selection == 'build-04-direct-reconciliation' && '1' || '0' }}
+        run: |
+          if ! test -x "$(pg_config --bindir)/postgres"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql libpq-dev
+          fi
+          ./scripts/test-build-02.sh capture-worker
+      - name: Verify private relay ordering and signed receiver replay
+        if: inputs.selection == 'build-04-capture-correction'
+        run: ./scripts/test-build-04.sh relay-inbox
+  artifact-reference:
+    name: Build 02 versioned S3 and isolated ClamAV
+    if: inputs.selection == 'build-02-artifacts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify versioned SSE-S3 objects and official antivirus signatures
+        run: |
+          if ! test -x "$(pg_config --bindir)/postgres"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
+          ./scripts/test-artifact-reference.sh
+  relay-reference:
+    name: Build 04 private relay and receiving application
+    if: inputs.selection == 'build-04-relay' || inputs.selection == 'build-04-receiver-web' || inputs.selection == 'relay-inbox-restore'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Verify the actual isolated private target and durable application receipt
+        env:
+          RELAY_PHASE_SELECTION: ${{ inputs.selection }}
+        run: |
+          if [[ "$RELAY_PHASE_SELECTION" == build-04-receiver-web ]]; then
+            ./scripts/test-relay-reference.sh --browser
+          elif [[ "$RELAY_PHASE_SELECTION" == relay-inbox-restore ]]; then
+            ./scripts/test-relay-reference.sh --restore
+          else
+            ./scripts/test-relay-reference.sh
+          fi
+  scale-smoke:
+    name: Multi-tenant synthetic ingress benchmark
+    if: inputs.selection == 'scale-smoke' || inputs.selection == 'scale-reference'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SCALE_PROFILE: ${{ inputs.selection }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Set up fresh independent synthetic lanes
+        run: |
+          ./scripts/bootstrap-dev.sh
+          if [[ "$SCALE_PROFILE" == scale-reference ]]; then
+            python3 -B ops/scale/setup.py --tenants 5 --gateways 100 --devices-per-gateway 10
+          else
+            python3 -B ops/scale/setup.py --tenants 2 --gateways 4 --devices-per-gateway 2
+          fi
+          ./ops/compose.sh up -d --wait postgres
+          ./scripts/migrate.sh
+          ./ops/compose.sh exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect < .dev/scale/seed.sql
+          ./ops/compose.sh up -d --build ingress
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 \
+            --cacert .dev/pki/tls-ca.pem --cert .dev/scale/gw-000/client.pem --key .dev/scale/gw-000/client.key \
+            https://127.0.0.1:8443/health/live >/dev/null
+      - name: Measure the isolated mTLS ingress
+        run: |
+          mkdir "$RUNNER_TEMP/dc-scale-evidence"
+          evidence="$RUNNER_TEMP/dc-scale-evidence"
+          {
+            uname -sm
+            nproc
+            free -b
+            df -PB1 "$PWD"
+            docker version --format '{{.Server.Version}}'
+            ./ops/compose.sh images
+          } > "$evidence/environment.txt"
+          workload=(--seconds 30 --per-second 10 --burst-seconds 10 --burst-per-second 20)
+          if [[ "$SCALE_PROFILE" == scale-reference ]]; then
+            workload=(--seconds 1800 --per-second 100 --burst-seconds 60 --burst-per-second 300)
+          fi
+          result=0
+          python3 -B ops/scale/ingress.py "${workload[@]}" --report "$evidence/ingress-scale.json" || result=$?
+          ./ops/compose.sh exec -T postgres psql -XqAt -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect <<'SQL' > "$evidence/database.json"
+          SELECT jsonb_build_object('databaseBytes',pg_database_size(current_database()),
+              'rawRecords',(SELECT count(*) FROM dc.raw_record),
+              'durableReceipts',(SELECT count(*) FROM dc.receipt),
+              'parseJobs',(SELECT count(*) FROM dc.parse_job));
+          SQL
+          if (( result != 0 )); then
+            ./ops/compose.sh logs --tail 80 ingress
+            exit "$result"
+          fi
+          jq -e --slurpfile b "$evidence/database.json" '
+            (.counts.sustainedCommitted + .counts.burstCommitted) as $total |
+            $b[0].rawRecords==$total and $b[0].durableReceipts==$total and $b[0].parseJobs==$total
+          ' "$evidence/ingress-scale.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: device-connect-ingress-measurement
+          path: ${{ runner.temp }}/dc-scale-evidence/*
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Remove the disposable fixture
+        if: always()
+        run: |
+          if test -f .dev/compose.env; then
+            ./ops/compose.sh down --volumes --remove-orphans
+          fi
+  windows-spool-sizing:
+    name: Windows encrypted edge spool measurement
+    if: inputs.selection == 'spool-sizing'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Measure the actual synthetic encrypted Windows journal
+        shell: pwsh
+        run: |
+          dotnet build ops/scale/Edge.Spool.Probe -c Release -p:RestoreLockedMode=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet ops/scale/Edge.Spool.Probe/bin/Release/net10.0/Edge.Spool.Probe.dll --self-check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet ops/scale/Edge.Spool.Probe/bin/Release/net10.0/Edge.Spool.Probe.dll --synthetic 500 4 1 72 35 0 `
+            > (Join-Path $env:RUNNER_TEMP 'device-connect-edge-spool.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet ops/scale/Edge.Spool.Probe/bin/Release/net10.0/Edge.Spool.Probe.dll --capture-v2 500 4 0.02 72 35 0 --retention-hours 168 `
+            > (Join-Path $env:RUNNER_TEMP 'device-connect-edge-spool-v2.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: device-connect-windows-edge-spool
+          path: |
+            ${{ runner.temp }}/device-connect-edge-spool.json
+            ${{ runner.temp }}/device-connect-edge-spool-v2.json
+          if-no-files-found: error
+          retention-days: 14
+  windows-desktop-first-run:
+    if: inputs.selection == 'windows-desktop-first-run' || inputs.selection == 'windows-desktop-evidence' || inputs.selection == 'windows-refresh-perf'
+    uses: ./.github/workflows/windows-desktop-first-run.yml
+    with:
+      capture_screenshots: ${{ inputs.selection == 'windows-desktop-evidence' }}
+      measure_refresh_performance: ${{ inputs.selection == 'windows-refresh-perf' }}
+  windows-operators:
+    name: Native Windows service operator and ordinary-user authorization
+    if: inputs.selection == 'windows-operators'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify exact service control rights for real disposable local users
+        shell: pwsh
+        run: |
+          ./scripts/build-agent.ps1
+          ./scripts/test-windows-service-operator.ps1 -DisposableWindowsHost
+  windows-enrollment:
+    name: Windows enrollment and installed service access
+    if: inputs.selection == 'windows-enrollment'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify native CNG and DPAPI on the disposable Windows runner
+        run: dotnet run --project tests/Windows.EnrollmentProbe -c Release -p:RestoreLockedMode=true -- --synthetic
+      - name: Verify installed service enrollment trust and local operator boundary
+        shell: pwsh
+        run: ./scripts/test-windows-agent.ps1 -DisposableWindowsHost -VerifyEnrollmentChannel
+  windows-rollout:
+    name: Windows synthetic signed rollout staging
+    if: inputs.selection == 'rollout-history'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify native Windows signature and protected staging checks
+        run: dotnet run --project tests/Windows.RolloutProbe -c Release -p:RestoreLockedMode=true -- --synthetic
+  history-smoke:
+    name: PostgreSQL synthetic history reconciliation subset
+    if: inputs.selection == 'rollout-history'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Run the history probe on disposable PostgreSQL 18
+        run: |
+          docker run --rm --mount "type=bind,source=$PWD,target=/source,readonly" \
+            --entrypoint bash postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0 \
+            -euc 'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+              export DC_TEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin
+              runuser --preserve-environment -u postgres -- /source/ops/history/run.sh --synthetic 1000 250 /tmp/history-report.json
+              cat /tmp/history-report.json' | tee "$RUNNER_TEMP/device-connect-history.log"
+  history-reference:
+    name: PostgreSQL ten-million-record synthetic history
+    if: inputs.selection == 'history-reference'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Seed and reconcile the qualified disposable history fixture
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/dc-history-reference"
+          mkdir "$evidence"
+          df -Pk "$evidence" > "$evidence/runner-disk.txt"
+          docker run --rm --mount "type=bind,source=$PWD,target=/source,readonly" \
+            --mount "type=bind,source=$evidence,target=/evidence" \
+            --entrypoint bash postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0 \
+            -euc 'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+              export DC_TEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin
+              df -Pk /tmp
+              runuser --preserve-environment -u postgres -- /source/ops/history/run.sh --synthetic 10000000 25000 /tmp/history-report.json
+              cat /tmp/history-report.json > /evidence/history.json' 2>&1 | tee "$evidence/probe.log"
+          jq -e '.properties.seededRowCount == 10000000 and .counts.raw_record == 10000000
+            and .counts.receipt == 10000000 and .counts.parse_job == 10000000
+            and ([.reconciliation[]] | all)' "$evidence/history.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: device-connect-synthetic-history-reference
+          path: ${{ runner.temp }}/dc-history-reference
+          if-no-files-found: warn
+          retention-days: 14
+  history-restore:
+    name: Synthetic PostgreSQL history backup and restore
+    if: inputs.selection == 'history-restore'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Reconcile a restored historical snapshot
+        run: |
+          docker run --rm --mount "type=bind,source=$PWD,target=/source,readonly" \
+            --entrypoint bash postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0 \
+            -euc 'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+              export DC_TEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin
+              runuser --preserve-environment -u postgres -- /source/ops/history/run.sh --synthetic 10000 1250 /tmp/history-report.json --restore
+              cat /tmp/history-report.json' | tee "$RUNNER_TEMP/device-connect-history-restore.log"
+  studio-reference:
+    name: Build 05 manual Studio and signed publication browser proof
+    if: inputs.selection == 'build-05-studio-web' || inputs.selection == 'all' || startsWith(github.ref, 'refs/tags/build-05-checkpoint-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    env:
+      COMPOSE_PROJECT_NAME: device-connect-studio-smoke
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Prepare exact approved synthetic Studio fixtures
+        run: |
+          ./scripts/bootstrap-dev.sh
+          ./scripts/test-build-02.sh capture-parser-unit
+          DC_CAPTURE_PLUGIN_TEST_TRX="$PWD/artifacts/build-02/capture-plugin.trx" ./scripts/package-capture-parser.sh
+          python3 -B ops/web/setup.py --studio
+          python3 -B ops/studio/reference-setup.py
+      - name: Start the Studio and its independent identity provider
+        run: |
+          npm ci --prefix ops/browser
+          npm exec --prefix ops/browser -- playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+          studio() {
+            ./ops/compose.sh -f compose.yaml -f ops/compose.web.yaml -f ops/compose.studio.yaml \
+              -f ops/compose.studio-reference.yaml "$@"
+          }
+          studio up -d --wait postgres
+          ./scripts/migrate.sh --build-05
+          ./ops/studio/seed-reference.sh
+          studio up -d keycloak
+          if ! curl --ipv4 --fail --silent --show-error --retry 45 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem https://localhost:8543/realms/device-connect/.well-known/openid-configuration >/dev/null; then
+            studio ps -a
+            studio logs --tail 50 keycloak
+            exit 1
+          fi
+          studio up -d --build control web
+          if ! curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem https://localhost:8444/health/live >/dev/null ||
+             ! curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem https://localhost:8448/runtime-config.json >/dev/null; then
+            studio ps -a
+            studio logs --tail 50 control web
+            exit 1
+          fi
+      - name: Verify independent approval and signed publication without a model key
+        run: node ops/browser/studio-reference.mjs
+      - name: Remove the disposable Studio fixture
+        if: always()
+        run: |
+          if test -f .dev/compose.env; then
+            ./ops/compose.sh down --volumes --remove-orphans
+          fi
+  deployment-plan:
+    name: Private deployment profile and negative guard checks
+    if: inputs.selection == 'deployment-plan' || startsWith(github.ref, 'refs/tags/build-06-checkpoint-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: python3 -B ops/production/test-verify-plan.py
+      - name: Check deployed role and release evidence matching
+        run: |
+          python3 -B ops/production/test-pilot-running-images.py
+          python3 -B ops/production/test-pilot-release-evidence.py
+      - name: Rehearse direct and relay evidence queries through PostgreSQL dump and restore
+        run: |
+          if ! test -x "$(pg_config --bindir)/postgres"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql libpq-dev
+          fi
+          ./ops/production/test-pilot-restore-sql.sh
+  pilot-image-export:
+    name: Private pilot OCI export rehearsal
+    if: inputs.selection == 'pilot-image-export'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build local OCI archives and verify the revision and archive checksums
+        run: |
+          python3 -B ops/production/test-pilot-image-build.py
+          docker buildx create --name device-connect-pilot --driver docker-container
+          output="$RUNNER_TEMP/device-connect-pilot"
+          python3 -B ops/production/build-pilot-images.py --route direct --platform linux/amd64 \
+            --builder device-connect-pilot --enrollment --operator --output "$output"
+          python3 -B - "$output" "$GITHUB_SHA" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+
+          output, revision = Path(sys.argv[1]), sys.argv[2]
+          inventory = json.loads((output / "pilot-image-inventory.json").read_text())
+          if inventory["sourceRevision"] != revision or inventory["route"] != "direct" or \
+                  inventory["platform"] != "linux/amd64" or set(inventory["images"]) != {
+                      "ingress", "control", "capture_worker", "dispatcher", "enrollment", "operator"}:
+              raise SystemExit("The export inventory does not match the selected fixture and revision.")
+          for role, item in inventory["images"].items():
+              archive = output / f"{role}.oci.tar"
+              with archive.open("rb") as content:
+                  digest = hashlib.file_digest(content, "sha256").hexdigest()
+              if archive.name != item["archive"] or archive.stat().st_size != item["archiveBytes"] or \
+                      digest != item["archiveSha256"]:
+                  raise SystemExit(f"Archive inventory mismatch for {role}.")
+          print("PASS six private pilot archives matched the selected revision inventory.")
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-direct-pilot-image-inventory
+          path: ${{ runner.temp }}/device-connect-pilot/pilot-image-inventory.json
+          if-no-files-found: error
+          retention-days: 14
+  dependency-audit:
+    name: Locked source dependency audit and CycloneDX SBOMs
+    if: inputs.selection == 'dependency-audit' || startsWith(github.ref, 'refs/tags/build-06-checkpoint-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Generate and check exact source dependency evidence
+        run: |
+          dotnet tool install --tool-path "$RUNNER_TEMP/dc-audit-tools" CycloneDX --version 6.3.2
+          DC_CYCLONEDX="$RUNNER_TEMP/dc-audit-tools/dotnet-CycloneDX" \
+            ./scripts/audit-dependencies.sh "$RUNNER_TEMP/device-connect-dependency-audit"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: device-connect-source-dependency-audit
+          path: ${{ runner.temp }}/device-connect-dependency-audit/*.json
+          if-no-files-found: error
+          retention-days: 14

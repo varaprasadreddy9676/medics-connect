@@ -1,0 +1,10 @@
+{
+  "schemaVersion": "2.0",
+  "sourceVersion": "1",
+  "sourceEvidenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "issuer": "urn:dc:demo:order",
+  "identifierType": "ORDER",
+  "externalIdentifier": "TEST-ORDER-1001",
+  "issuanceId": "018f0d01-0000-4000-8000-000000000222",
+  "subjectRef": null
+}

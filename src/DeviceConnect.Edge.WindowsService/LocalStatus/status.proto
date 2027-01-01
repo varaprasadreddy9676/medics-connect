@@ -1,0 +1,40 @@
+syntax = "proto3";
+package dc.management.v1;
+option csharp_namespace = "DeviceConnect.Edge.LocalStatus";
+
+// Build 01 grants read-only status to Windows-authorized local readers.
+service LocalStatus {
+  rpc GetSnapshot(SnapshotRequest) returns (StatusSnapshot);
+}
+
+message SnapshotRequest {
+  optional string capture_checkpoint_assignment_sha256 = 1;
+}
+
+message StatusSnapshot {
+  string sampled_at_utc = 1;
+  string service_version = 2;
+  string configuration_state = 3;
+  string acquisition_state = 4;
+  string cloud_state = 5;
+  optional int64 pending_records = 6;
+  optional int64 pending_bytes = 7;
+  optional int64 oldest_pending_age_seconds = 8;
+  optional int64 available_spool_bytes = 9;
+  string last_cloud_receipt_at_utc = 10;
+  string issue_code = 11;
+  string effective_assignment_fingerprint = 12;
+  string ownership_state = 13;
+  string capture_session_id = 14;
+  string capture_command_id = 15;
+  string capture_state = 16;
+  string capture_evidence_state = 17;
+  string capture_observed_at_utc = 18;
+  int32 capture_command_version = 19;
+  string capture_issue_code = 20;
+  string effective_enrolled_certificate_sha256 = 21;
+  optional int64 unsettled_capture_commands = 22;
+  optional int64 uncertain_capture_commands = 23;
+  optional int64 held_capture_frames = 24;
+  optional string capture_journal_checkpoint_sha256 = 25;
+}

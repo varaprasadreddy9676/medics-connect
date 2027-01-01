@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "2.0",
+  "rawId": "018f0d01-0000-4000-8000-000000000001",
+  "gatewayId": "018f0d01-0000-4000-8000-000000000002",
+  "assignmentId": "018f0d01-0000-4000-8000-000000000003",
+  "generation": "1",
+  "sequence": "1",
+  "deviceId": "018f0d01-0000-4000-8000-000000000004",
+  "profileLockSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "connectionEpoch": "018f0d01-0000-4000-8000-000000000005",
+  "receivedAtUtc": "2027-01-01T03:25:05.000Z",
+  "mediaType": "application/octet-stream",
+  "byteLength": 22,
+  "artifactSha256": "8dd7a6a8270932f317348604af1bd3584789efa07246d1b5706ca6b6545e0352",
+  "sourceArtifactId": null
+}

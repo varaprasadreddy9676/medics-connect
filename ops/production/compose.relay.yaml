@@ -1,0 +1,63 @@
+services:
+  control:
+    environment:
+      DC_ENABLE_RELAY_STATUS_V2: "true"
+      DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2: "true"
+      DC_ENABLE_CAPTURE_CORRECTION_PUBLICATION_V2: "1"
+
+  relay:
+    image: "${DC_PROD_RELAY_IMAGE:?Use the approved relay OCI digest}"
+    user: "16545:16545"
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.RelayApi.dll]
+    ports: ["127.0.0.1:18445:8445"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+    stop_grace_period: 35s
+    restart: unless-stopped
+    pids_limit: 128
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      DOTNET_EnableDiagnostics: "0"
+      ASPNETCORE_ENVIRONMENT: Production
+      Logging__LogLevel__Default: Warning
+      Logging__LogLevel__Microsoft.AspNetCore: Warning
+      Logging__LogLevel__Microsoft.IdentityModel: Warning
+      Logging__LogLevel__Npgsql: Warning
+      DC_RELAY_BIND_ADDRESS: 0.0.0.0
+      DC_RELAY_PORT: "8445"
+      DC_RELAY_CLIENT_CA: /run/secrets/relay_client_ca
+      DC_RELAY_SERVER_PFX: /run/secrets/relay_tls
+      DC_RELAY_DATABASE: "Host=${DC_PROD_PG_HOST:?Set the private PostgreSQL DNS name};Database=device_connect;Username=dc_relay_login;Passfile=/run/secrets/relay_pgpass;SSL Mode=VerifyFull;Root Certificate=/run/secrets/postgres_ca;Timeout=5;Command Timeout=20;Maximum Pool Size=8;Log Parameters=false;Include Error Detail=false"
+    secrets:
+      - source: relay_settings
+        target: /app/appsettings.Production.json
+      - relay_tls
+      - relay_client_ca
+      - relay_pgpass
+      - postgres_ca
+    networks: [relay_private]
+
+networks:
+  relay_private:
+    external: true
+    name: "${DC_PROD_RELAY_NETWORK:?Set the dedicated relay network}"
+
+secrets:
+  relay_settings:
+    file: "${DC_PROD_SECRET_ROOT:?Set the external protected configuration directory}/relay/appsettings.Production.json"
+  relay_tls:
+    file: "${DC_PROD_SECRET_ROOT}/relay/server.pfx"
+  relay_client_ca:
+    file: "${DC_PROD_SECRET_ROOT}/trust/relay-client-ca.pem"
+  relay_pgpass:
+    file: "${DC_PROD_SECRET_ROOT}/relay/pgpass"

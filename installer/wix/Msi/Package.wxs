@@ -1,0 +1,86 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Device Connect" Manufacturer="Device Connect" Version="$(var.DeviceConnectVersion)"
+           UpgradeCode="43AC6F91-6D62-4C4B-8AE7-4F975E06424A" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer Device Connect installation is already present."
+                  Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="DC_EXISTING_EDGE_IMAGE">
+      <RegistrySearch Id="CheckEdgeService" Root="HKLM"
+                      Key="SYSTEM\CurrentControlSet\Services\DeviceConnectEdge" Name="ImagePath"
+                      Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR NOT DC_EXISTING_EDGE_IMAGE"
+            Message="Device Connect Edge is already registered outside this installation. Ask your administrator to reconcile it before installing." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="InstallFolder" Name="Device Connect">
+        <Directory Id="EdgeFolder" Name="Edge">
+          <Component Id="EdgeService" Guid="E4C635E1-D3A5-42CF-BA55-C663FAFDC6DE">
+            <File Id="EdgeServiceExe" Source="$(var.EdgePublish)\DeviceConnect.Edge.WindowsService.exe" KeyPath="yes" />
+            <ServiceInstall Id="RegisterEdge" Name="DeviceConnectEdge" DisplayName="Device Connect Edge"
+                            Description="Device Connect workstation acquisition and encrypted journal service"
+                            Account="NT SERVICE\DeviceConnectEdge" Type="ownProcess" Start="auto"
+                            ErrorControl="normal" Vital="yes">
+              <util:ServiceConfig FirstFailureActionType="restart" SecondFailureActionType="restart"
+                                  ThirdFailureActionType="none" ResetPeriodInDays="1" RestartServiceDelayInSeconds="10" />
+            </ServiceInstall>
+            <ServiceControl Id="ControlEdge" Name="DeviceConnectEdge"
+                            Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+          </Component>
+          <Component Id="EdgeLocalReaders" Guid="D545195B-DE61-44C6-B886-D8D9EFC22F9A">
+            <RegistryValue Root="HKLM" Key="Software\Device Connect" Name="StatusReaders" Value="1"
+                           Type="integer" KeyPath="yes" />
+            <util:Group Id="LocalReaders" Name="DeviceConnect Status Readers"
+                        Comment="Read-only local status for Device Connect Edge"
+                        CreateGroup="yes" RemoveOnUninstall="no" Vital="yes" />
+            <util:Group Id="LocalOperators" Name="DeviceConnect Service Operators"
+                        Comment="Local start, stop and status for Device Connect Edge"
+                        CreateGroup="yes" RemoveOnUninstall="no" Vital="yes" />
+            <util:EventSource Name="DeviceConnectEdge" Log="Application"
+                             EventMessageFile="[SystemFolder]EventCreate.exe"
+                             SupportsErrors="yes" SupportsWarnings="yes" SupportsInformationals="yes" />
+          </Component>
+        </Directory>
+        <Directory Id="DesktopFolder" Name="Desktop">
+          <Component Id="DesktopApplication" Guid="17F7C59B-CBCC-4061-8854-4B07DCCB1875">
+            <File Id="DesktopExe" Source="$(var.DesktopPublish)\DeviceConnect.Desktop.exe" KeyPath="yes">
+              <Shortcut Id="DeviceConnectStartMenu" Directory="ProgramMenuFolder" Name="Device Connect"
+                        WorkingDirectory="DesktopFolder" Advertise="yes" />
+            </File>
+          </Component>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="DeviceConnectWorkstation" Title="Device Connect">
+      <ComponentRef Id="EdgeService" />
+      <ComponentRef Id="EdgeLocalReaders" />
+      <ComponentRef Id="DesktopApplication" />
+      <ComponentGroupRef Id="EdgePayloadFiles" />
+      <ComponentGroupRef Id="DesktopPayloadFiles" />
+    </Feature>
+
+    <CustomAction Id="PrepareRestrictedStorage" FileRef="EdgeServiceExe" ExeCommand="--prepare-data"
+                  Execute="deferred" Impersonate="no" Return="check" />
+    <InstallExecuteSequence>
+      <Custom Action="PrepareRestrictedStorage" Before="StartServices" Condition="NOT (REMOVE = &quot;ALL&quot;)" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="EdgePayloadFiles" Directory="EdgeFolder">
+      <Files Include="$(var.EdgePublish)\**">
+        <Exclude Files="$(var.EdgePublish)\DeviceConnect.Edge.WindowsService.exe" />
+        <Exclude Files="$(var.EdgePublish)\**\*.pdb" />
+      </Files>
+    </ComponentGroup>
+    <ComponentGroup Id="DesktopPayloadFiles" Directory="DesktopFolder">
+      <Files Include="$(var.DesktopPublish)\**">
+        <Exclude Files="$(var.DesktopPublish)\DeviceConnect.Desktop.exe" />
+        <Exclude Files="$(var.DesktopPublish)\**\*.pdb" />
+      </Files>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

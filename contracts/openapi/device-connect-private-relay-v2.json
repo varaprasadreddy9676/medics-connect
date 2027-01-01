@@ -1,0 +1,1003 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Device Connect V2 private relay API",
+    "version": "2.0.0",
+    "description": "The relay initiates all requests to this HTTPS API. Route operations bind the presented mTLS certificate and requested relay ID and canonical grant epoch to the same active database grant. The authenticated grant selects the tenant, facility and destination. The relay verifies the echoed binding on successful route responses. TLS client-certificate failures prevent HTTP processing."
+  },
+  "security": [
+    {
+      "relayMtls": []
+    }
+  ],
+  "paths": {
+    "/health/live": {
+      "get": {
+        "operationId": "checkRelayLiveness",
+        "description": "Process liveness on the mTLS listener. Route grant headers are used only on scoped route operations.",
+        "responses": {
+          "204": {
+            "description": "Relay API process is live."
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/relay/routes/{routeId}/binding": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        }
+      ],
+      "get": {
+        "operationId": "readPrivateRelayBinding",
+        "description": "Read the tenant, facility, route, destination and grant identities associated with the current mTLS grant. The endpoint does not read result representations or alter relay state.",
+        "responses": {
+          "200": {
+            "description": "Exact active route binding derived from the authenticated grant. An empty feed does not change the binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayRouteBindingStatus"
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An exact relay ID and canonical grant epoch are required."
+          },
+          "404": {
+            "description": "The route and exact current grant are unavailable (RELAY_ROUTE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/relay/routes/{routeId}/recovery-coverage": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        }
+      ],
+      "get": {
+        "operationId": "readPrivateRelayRecoveryCoverage",
+        "description": "Compare the restored relay checkpoint to one cloud snapshot for the authenticated route. Feed head and durable handoff and signed application heads let operators distinguish a newer publication from a newer recorded delivery.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": true,
+            "description": "The canonical cursor from the restored relay journal.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only cloud coverage for the named journal cursor.",
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayRecoveryCoverage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An exact relay ID, grant epoch and canonical nonnegative after cursor are required."
+          },
+          "404": {
+            "description": "The route and exact current grant are unavailable (RELAY_ROUTE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/relay/routes/{routeId}/feed": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        }
+      ],
+      "get": {
+        "operationId": "readPrivateRelayFeed",
+        "description": "Read committed destination events in ascending cursor order. nextCursor is the last returned cursor or the supplied position for an empty page. To obtain bytes privately, use the representation endpoint with the eventId.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "Exclusive committed position. Supply one canonical decimal string in the range 0\u20139223372036854775807. Omit it or use 0 to start.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$",
+              "default": "0"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum events returned in one page.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 25
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Committed page for the authenticated relay grant.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "../jsonschema/canonical-capture-feed.v2.schema.json"
+                    },
+                    {
+                      "properties": {
+                        "items": {
+                          "maxItems": 50
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid grant header, cursor or page limit (RELAY_GRANT_BINDING_REQUIRED or RELAY_INVALID_CURSOR). Framework parameter decoding can also return a bare 400."
+          },
+          "404": {
+            "description": "The route and exact current grant are unavailable (RELAY_ROUTE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/relay/routes/{routeId}/events/{eventId}/representation": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        },
+        {
+          "$ref": "#/components/parameters/EventId"
+        }
+      ],
+      "get": {
+        "operationId": "readPrivateRelayRepresentation",
+        "responses": {
+          "200": {
+            "description": "Exact immutable canonical JSON bytes identified by the feed representationSha256.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/canonical-capture.v2.schema.json"
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid or missing grant headers (RELAY_GRANT_BINDING_REQUIRED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The route grant or requested event is unavailable (RELAY_ROUTE_UNAVAILABLE or RELAY_EVENT_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/relay/routes/{routeId}/events/{eventId}/handoff": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        },
+        {
+          "$ref": "#/components/parameters/EventId"
+        }
+      ],
+      "post": {
+        "operationId": "recordPrivateRelayHandoff",
+        "description": "Record durable relay inbox responsibility after the relay has committed its inbox and cursor. The exact event, result revision, cursor and representation digest must match. Application outcome has its own signed receipt.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact replay of the original durable acceptance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffAcceptance"
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "First durable acceptance, after storage commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffAcceptance"
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid grant binding or handoff JSON (RELAY_GRANT_BINDING_REQUIRED or RELAY_INVALID_HANDOFF).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The route grant or exact event revision is unavailable (RELAY_ROUTE_UNAVAILABLE or RELAY_EVENT_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The existing route event or handoff identity conflicts (RELAY_HANDOFF_CONFLICT).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds 8192 bytes (RELAY_INVALID_REQUEST or RELAY_INVALID_APPLICATION_RECEIPT).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json with an optional UTF-8 charset and without Content-Encoding (RELAY_INVALID_MEDIA_TYPE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v2/relay/routes/{routeId}/events/{eventId}/application-receipt": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        },
+        {
+          "$ref": "#/components/parameters/EventId"
+        }
+      ],
+      "post": {
+        "operationId": "recordPrivateRelayApplicationReceipt",
+        "description": "Submit the independent target\u2019s canonical signed envelope. The compact UTF-8 JSON has bodyBase64 followed by signatureBase64, using canonical standard Base64 without escaped plus signs. The envelope carries exact signed JSON and detached DER CMS with one pinned signer. The current relay grant and the prior exact handoff must match. The observation can be up to two minutes before the handoff or after the cloud receipt clock, within signer and certificate validity.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../jsonschema/relay-target-receipt.v2.schema.json#/$defs/submission"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Exact replay of the original durable acceptance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/relay-target-receipt.v2.schema.json#/$defs/acceptance"
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "First durable acceptance, after storage commit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "../jsonschema/relay-target-receipt.v2.schema.json#/$defs/acceptance"
+                }
+              }
+            },
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid grant binding or noncanonical receipt wrapper (RELAY_GRANT_BINDING_REQUIRED or RELAY_INVALID_APPLICATION_RECEIPT).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The current route grant, signed event scope or exact prior handoff is unavailable (RELAY_ROUTE_UNAVAILABLE, RELAY_EVENT_UNAVAILABLE or RELAY_APPLICATION_HANDOFF_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A different application receipt or signed evidence already occupies the scoped identity (RELAY_APPLICATION_RECEIPT_CONFLICT).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Target proof, signer authorization or signed observation time was refused (RELAY_TARGET_PROOF_REFUSED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request body exceeds 8192 bytes (RELAY_INVALID_REQUEST or RELAY_INVALID_APPLICATION_RECEIPT).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Expected application/json with an optional UTF-8 charset and without Content-Encoding (RELAY_INVALID_MEDIA_TYPE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "relayMtls": {
+        "type": "mutualTLS"
+      }
+    },
+    "parameters": {
+      "RouteId": {
+        "name": "routeId",
+        "in": "path",
+        "required": true,
+        "description": "Provisioned relay route UUID.",
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        }
+      },
+      "EventId": {
+        "name": "eventId",
+        "in": "path",
+        "required": true,
+        "description": "Event UUID from the scoped relay feed.",
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        }
+      },
+      "RelayId": {
+        "name": "X-DeviceConnect-Relay-Id",
+        "in": "header",
+        "required": true,
+        "description": "Exactly one expected relay UUID for the mTLS grant.",
+        "schema": {
+          "$ref": "#/components/schemas/Identifier"
+        }
+      },
+      "GrantEpoch": {
+        "name": "X-DeviceConnect-Grant-Epoch",
+        "in": "header",
+        "required": true,
+        "description": "Exactly one canonical positive grant epoch, at most 9223372036854775807.",
+        "schema": {
+          "$ref": "#/components/schemas/PositiveDecimal"
+        }
+      }
+    },
+    "schemas": {
+      "Identifier": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+        "not": {
+          "const": "00000000-0000-0000-0000-000000000000"
+        }
+      },
+      "PositiveDecimal": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]{0,18}$"
+      },
+      "RelayProblem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "code"
+        ],
+        "properties": {
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          }
+        }
+      },
+      "HandoffRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "handoffId",
+          "resultId",
+          "revision",
+          "representationSha256",
+          "cursor"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "handoffId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "resultId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "representationSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/PositiveDecimal"
+          }
+        }
+      },
+      "HandoffAcceptance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "state",
+          "handoffId",
+          "eventId",
+          "recordedAtUtc"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "state": {
+            "const": "RELAY_ACCEPTED"
+          },
+          "handoffId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "eventId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "recordedAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.][0-9]{3}Z$"
+          }
+        }
+      },
+      "RelayRouteBindingStatus": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "tenantId",
+          "facilityId",
+          "relayId",
+          "routeId",
+          "destinationId",
+          "grantEpoch"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "tenantId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "facilityId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "relayId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "routeId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "destinationId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "grantEpoch": {
+            "$ref": "#/components/schemas/PositiveDecimal"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RelayRecoveryCoverage": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "routeId",
+          "destinationId",
+          "afterCursor",
+          "feedHeadCursor",
+          "handoffHeadBeyondCursor",
+          "applicationHeadBeyondCursor"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "routeId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "destinationId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "afterCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "feedHeadCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "handoffHeadBeyondCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$",
+            "description": "Zero if the route has no durable handoff beyond afterCursor."
+          },
+          "applicationHeadBeyondCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$",
+            "description": "Zero if the route has no signed application outcome beyond afterCursor."
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

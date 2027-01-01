@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:enrollment-grant:v2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "tenantId", "facilityId", "gatewayId", "mode", "priorCertificateSha256"],
+  "properties": {
+    "schemaVersion": { "const": "2.0" },
+    "tenantId": { "$ref": "#/$defs/id" },
+    "facilityId": { "$ref": "#/$defs/id" },
+    "gatewayId": { "$ref": "#/$defs/id" },
+    "mode": { "enum": ["ENROLL", "RENEW"] },
+    "priorCertificateSha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" }
+  },
+  "if": { "properties": { "mode": { "const": "ENROLL" } } },
+  "then": { "properties": { "priorCertificateSha256": { "type": "null" } } },
+  "else": { "properties": { "priorCertificateSha256": { "type": "string" } } },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+  }
+}

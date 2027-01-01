@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DeviceConnect.Cloud.ControlApi/DeviceConnect.Cloud.ControlApi.csproj" />
+    <None Include="../../contracts/fixtures/raw-envelope.v1.json" Link="raw-envelope.v1.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/*.sql"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

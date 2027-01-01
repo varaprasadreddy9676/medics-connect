@@ -1,0 +1,26 @@
+services:
+  reference-relay:
+    user: "${DC_HOST_UID:-16540}:${DC_HOST_GID:-16540}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs: [/tmp]
+    init: true
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Relay
+    entrypoint: [dotnet, /app/DeviceConnect.Relay.dll, --reference, /configuration]
+    volumes:
+      - ./.dev/relay/configuration:/configuration:ro
+      - ./.dev/relay/state:/data:rw
+    networks: [relay_uplink, relay_private_target]
+
+networks:
+  relay_uplink:
+    external: true
+    name: device-connect-reference-relay-uplink
+  relay_private_target:
+    external: true
+    name: device-connect-reference-relay-target

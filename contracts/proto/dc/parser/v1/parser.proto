@@ -1,0 +1,73 @@
+syntax = "proto3";
+package dc.parser.v1;
+option csharp_namespace = "DeviceConnect.Plugin.Contracts.Parser.V1";
+
+service ParserPlugin {
+  rpc Handshake(HandshakeRequest) returns (HandshakeReply);
+  rpc Parse(ParseRequest) returns (ParseReply);
+  rpc Health(HealthRequest) returns (HealthReply);
+}
+message HandshakeRequest {
+  string contract_id = 1;        // "dc.parser.v1"
+  uint32 major = 2;              // 1
+  uint32 minor = 3;              // 0
+  string expected_plugin_id = 4;
+  string expected_package_version = 5;
+  string manifest_sha256 = 6;
+  bytes launch_nonce = 7;        // per-run random 32 bytes, no log
+}
+message HandshakeReply {
+  string contract_id = 1;
+  uint32 major = 2;
+  uint32 minor = 3;
+  string plugin_id = 4;
+  string package_version = 5;
+  string manifest_sha256 = 6;
+  bytes launch_nonce = 7;
+  repeated string capabilities = 8; // "parse"
+  bool ready = 9;
+}
+message ParseRequest {
+  string attempt_id = 1;         // opaque UUID, stable for this job attempt
+  string raw_id = 2;             // authorized opaque UUID
+  string profile_lock_sha256 = 3;
+  string payload_sha256 = 4;
+  bytes payload = 5;
+  string mapping_version = 6;    // "1.0.0"; config is already approved
+}
+enum ParseStatus {
+  PARSE_STATUS_UNSPECIFIED = 0;
+  PARSED = 1;
+  INVALID_INPUT = 2;
+  UNSUPPORTED = 3;
+  TRANSIENT = 4;
+  RESOURCE_EXHAUSTED = 5;
+  SECURITY_REJECTED = 6;
+}
+message CandidateField {
+  string source_field = 1;       // R or L for simulator
+  string original_value = 2;     // exact lexeme
+  string value_kind = 3;         // "decimal"
+  string decimal_lexeme = 4;     // exact validated string, no numeric coercion
+}
+message ParseWarning {
+  string code = 1;               // bounded enumerated reason code
+  string source_field = 2;       // optional safe field name only
+  bool blocking = 3;
+}
+message ParseReply {
+  string attempt_id = 1;
+  string raw_id = 2;
+  string payload_sha256 = 3;
+  ParseStatus status = 4;
+  string source_message_id = 5;
+  string source_context_identifier = 6; // source CTX text, not authoritative patient
+  repeated CandidateField fields = 7;
+  repeated ParseWarning warnings = 8;
+  string source_status = 9;      // "not-supplied" for reference
+}
+message HealthRequest {}
+message HealthReply {
+  bool ready = 1;
+  string status_code = 2;        // safe bounded code, no payload
+}

@@ -1,0 +1,47 @@
+services:
+  worker:
+    image: "${DC_PROD_WORKER_IMAGE:?Use the approved parser worker OCI digest}"
+    user: "16543:16543"
+    group_add: ["16530"]
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.Worker.dll]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+    stop_grace_period: 35s
+    restart: unless-stopped
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      DOTNET_EnableDiagnostics: "0"
+      DC_WORKER_TENANT_ID: "${DC_PROD_WORKER_TENANT:?Set the approved tenant ID}"
+      DC_WORKER_FACILITY_ID: "${DC_PROD_WORKER_FACILITY:?Set the approved facility ID}"
+      DC_WORKER_ACTOR_ID: "${DC_PROD_WORKER_ACTOR:?Set the approved worker actor ID}"
+      DC_WORKER_PARSERS_FILE: /ipc/deployments.json
+      DC_WORKER_POSTGRES: "Host=${DC_PROD_PG_HOST:?Set the private PostgreSQL DNS name};Database=device_connect;Username=dc_worker_login;Passfile=/run/secrets/worker_pgpass;SSL Mode=VerifyFull;Root Certificate=/run/secrets/postgres_ca;Timeout=5;Command Timeout=20;Maximum Pool Size=8;Log Parameters=false;Include Error Detail=false"
+    volumes:
+      - type: bind
+        source: "${DC_PROD_PARSER_IPC:?Set the verified parser Unix-socket directory}"
+        target: /ipc
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets: [worker_pgpass, postgres_ca]
+    networks: [worker_private]
+
+networks:
+  worker_private:
+    external: true
+    name: "${DC_PROD_WORKER_NETWORK:?Set the dedicated worker network}"
+
+secrets:
+  worker_pgpass:
+    file: "${DC_PROD_SECRET_ROOT:?Set the external protected configuration directory}/worker/pgpass"

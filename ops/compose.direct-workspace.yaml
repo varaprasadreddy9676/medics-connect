@@ -1,0 +1,7 @@
+# Use only with the disposable Build 01 direct receiver fixture.
+services:
+  consumer:
+    command: [--synthetic-workspace, /direct-workspace/consumer.json]
+    volumes:
+      - ./.dev/direct-workspace/configuration:/direct-workspace:ro
+      - ./.dev/direct-workspace/state:/direct-state:rw

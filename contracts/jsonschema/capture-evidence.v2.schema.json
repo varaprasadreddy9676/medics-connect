@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:capture:evidence:2",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "deviceSessionId",
+    "contextId",
+    "issuanceId",
+    "contextVersion",
+    "correlationSha256",
+    "rawId",
+    "assignmentId",
+    "generation",
+    "sequence",
+    "profileLockSha256",
+    "byteLength",
+    "payloadSha256",
+    "deviceId",
+    "gatewayId",
+    "receivedAtUtc",
+    "payloadBase64"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "deviceSessionId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "contextId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "issuanceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "contextVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "correlationSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "rawId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "assignmentId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "sequence": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "profileLockSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "byteLength": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4096
+    },
+    "payloadSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "deviceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "gatewayId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "receivedAtUtc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payloadBase64": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "maxLength": 5464
+    }
+  }
+}

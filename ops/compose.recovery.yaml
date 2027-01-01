@@ -1,0 +1,29 @@
+# Optional synthetic Build 02 recovery plane. Base services retain their V1 defaults.
+services:
+  keycloak:
+    volumes:
+      - ./.dev/recovery/recovery-realm.json:/opt/keycloak/data/import/recovery-realm.json:ro
+
+  recovery:
+    user: "${DC_HOST_UID:-16540}:${DC_HOST_GID:-16540}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.RecoveryApi
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.RecoveryApi.dll]
+    env_file: [./.dev/recovery/service.env]
+    volumes:
+      - ./.dev/recovery/service:/configuration:ro
+    ports: ["127.0.0.1:8446:8446"]
+    networks: [storage, access, identity]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_started

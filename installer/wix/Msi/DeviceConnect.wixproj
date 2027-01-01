@@ -1,0 +1,23 @@
+<Project Sdk="WixToolset.Sdk/7.0.1">
+  <PropertyGroup>
+    <OutputName>DeviceConnect</OutputName>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <DeviceConnectVersion Condition="'$(DeviceConnectVersion)' == ''">0.2.0</DeviceConnectVersion>
+    <DefineConstants>$(DefineConstants);DeviceConnectVersion=$(DeviceConnectVersion);EdgePublish=$(EdgePublish);DesktopPublish=$(DesktopPublish)</DefineConstants>
+    <SignOutput Condition="'$(SignerThumbprint)' != ''">true</SignOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.Util.wixext" Version="7.0.1" />
+  </ItemGroup>
+  <Target Name="ValidateDeviceConnectPayloads" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(EdgePublish)/DeviceConnect.Edge.WindowsService.exe')" Text="Build the self-contained x64 edge service payload first." />
+    <Error Condition="!Exists('$(DesktopPublish)/DeviceConnect.Desktop.exe')" Text="Build the self-contained x64 WPF payload first." />
+  </Target>
+  <Target Name="RequirePackagedAssignmentAuthority" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(EdgePublish)/approved-assignment-authority.cer')"
+           Text="Provide the approved public assignment signer in the protected Edge installer payload." />
+  </Target>
+  <Target Name="SignMsi" Condition="'$(SignOutput)' == 'true'">
+    <Exec Command="&quot;$(SigningTool)&quot; sign /fd SHA256 /sha1 $(SignerThumbprint) &quot;%(SignMsi.FullPath)&quot;" />
+  </Target>
+</Project>

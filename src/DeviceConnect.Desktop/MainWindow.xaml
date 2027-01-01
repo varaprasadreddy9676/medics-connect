@@ -1,0 +1,143 @@
+<Window x:Class="DeviceConnect.Desktop.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Device Connect" Width="920" Height="700" MinWidth="560" MinHeight="550"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI Variable Text, Segoe UI"
+        FontSize="15" Background="{StaticResource WindowBrush}">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <Grid Margin="32" MaxWidth="1040">
+            <Grid.Resources>
+                <BooleanToVisibilityConverter x:Key="CaptureVisibility" />
+            </Grid.Resources>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="Device Connect" FontSize="15" FontWeight="SemiBold"
+                               Foreground="{StaticResource AccentBrush}" />
+                    <TextBlock Text="Workstation status" FontSize="34" FontWeight="SemiBold" Margin="0,4,0,0"
+                               AutomationProperties.HeadingLevel="Level1" />
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Command="{Binding RefreshCommand}" CommandParameter="manual" Content="_Refresh" Margin="0,0,8,0"
+                            AutomationProperties.Name="Refresh workstation status"
+                            AutomationProperties.AutomationId="RefreshStatus" />
+                    <Button Command="{Binding ExportDiagnosticsCommand}" Content="Save _diagnostics"
+                            AutomationProperties.AutomationId="SaveDiagnostics" />
+                </StackPanel>
+            </Grid>
+
+            <Border Grid.Row="1" Style="{StaticResource Panel}" Margin="0,22,0,0">
+                <StackPanel>
+                    <TextBlock Text="{Binding ServiceStatus}" Style="{StaticResource Metric}"
+                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ScmStatus" />
+                    <TextBlock Text="{Binding StatusDetail}" Style="{StaticResource Label}" Margin="0,6,0,0" />
+                    <TextBlock Text="{Binding Sample}" Style="{StaticResource Label}" Margin="0,10,0,0"
+                               AutomationProperties.AutomationId="AuthenticatedStatusSample"
+                               AutomationProperties.HelpText="{Binding SampleDetails}" />
+                    <TextBlock Text="{Binding LocalResponse}" Style="{StaticResource Label}" Margin="0,4,0,0"
+                               AutomationProperties.Name="Measured local status response" />
+                </StackPanel>
+            </Border>
+
+            <Grid Grid.Row="2" Margin="0,14,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="14" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource Panel}">
+                    <StackPanel>
+                        <TextBlock Text="Capture" FontWeight="SemiBold" FontSize="18"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock Text="Assignment" Style="{StaticResource Label}" Margin="0,14,0,0" />
+                        <TextBlock Text="{Binding Configuration}" Style="{StaticResource Metric}" AutomationProperties.AutomationId="AssignmentStatus" />
+                        <TextBlock Text="Device connection" Style="{StaticResource Label}" Margin="0,14,0,0" />
+                        <TextBlock Text="{Binding Acquisition}" Style="{StaticResource Metric}" />
+                        <TextBlock Text="{Binding OwnershipStatus}" Style="{StaticResource Label}" Margin="0,4,0,0"
+                                   AutomationProperties.AutomationId="OwnershipStatus" />
+                    <TextBlock Text="{Binding BindingStatus}" Style="{StaticResource Label}" Margin="0,12,0,0"
+                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="EffectiveBinding" />
+                    <Button Content="First-run _setup" HorizontalAlignment="Left" Margin="0,10,0,0"
+                            Command="{Binding OpenProvisioningCommand}" AutomationProperties.AutomationId="OpenProvisioning" />
+                    </StackPanel>
+                </Border>
+                <Border Grid.Column="2" Style="{StaticResource Panel}">
+                    <StackPanel>
+                        <TextBlock Text="Delivery" FontWeight="SemiBold" FontSize="18"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock Text="Cloud connection" Style="{StaticResource Label}" Margin="0,14,0,0" />
+                        <TextBlock Text="{Binding Cloud}" Style="{StaticResource Metric}" />
+                        <TextBlock Text="Last cloud receipt" Style="{StaticResource Label}" Margin="0,14,0,0" />
+                        <TextBlock Text="{Binding LastReceipt}" Style="{StaticResource Metric}" />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <Border Grid.Row="3" Style="{StaticResource Panel}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Text="Encrypted journal" FontWeight="SemiBold" FontSize="18"
+                               AutomationProperties.HeadingLevel="Level2" />
+                    <UniformGrid Columns="3" Margin="0,14,0,0">
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="Records pending receipt" Style="{StaticResource Label}" />
+                            <TextBlock Text="{Binding PendingRecords}" Style="{StaticResource Metric}" />
+                        </StackPanel>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="Pending payload" Style="{StaticResource Label}" />
+                            <TextBlock Text="{Binding PendingPayload}" Style="{StaticResource Metric}" />
+                        </StackPanel>
+                        <StackPanel>
+                            <TextBlock Text="Spool capacity remaining" Style="{StaticResource Label}" />
+                            <TextBlock Text="{Binding RemainingCapacity}" Style="{StaticResource Metric}" />
+                        </StackPanel>
+                    </UniformGrid>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="4" Style="{StaticResource Panel}" Margin="0,14,0,0"
+                    Visibility="{Binding HasCaptureStatus, Converter={StaticResource CaptureVisibility}}">
+                <StackPanel>
+                    <TextBlock Text="Signed capture" FontSize="18" FontWeight="SemiBold"
+                               AutomationProperties.HeadingLevel="Level2" />
+                    <TextBlock Text="{Binding CaptureStatus}" Margin="0,8,0,0"
+                               AutomationProperties.AutomationId="CaptureState" AutomationProperties.LiveSetting="Polite" />
+                    <TextBlock Text="{Binding CaptureSession}" Style="{StaticResource Label}" Margin="0,6,0,0"
+                               AutomationProperties.AutomationId="CaptureSession" />
+                    <TextBlock Text="{Binding CaptureEvidence}" Style="{StaticResource Label}" Margin="0,6,0,0"
+                               AutomationProperties.AutomationId="CaptureEvidence" />
+                    <TextBlock Text="{Binding CaptureAttention}" TextWrapping="Wrap"
+                               Style="{StaticResource Label}" Margin="0,6,0,0"
+                               AutomationProperties.AutomationId="CaptureAttention" />
+                </StackPanel>
+            </Border>
+            <Border Grid.Row="5" Style="{StaticResource Panel}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Text="Windows service maintenance" FontWeight="SemiBold" FontSize="18"
+                               AutomationProperties.HeadingLevel="Level2" />
+                    <TextBlock Text="{Binding MaintenanceAccess}" Style="{StaticResource Label}" Margin="0,8,0,0" />
+                    <WrapPanel Margin="0,12,0,0">
+                        <Button Command="{Binding StartServiceCommand}" IsEnabled="{Binding CanStart}"
+                                AutomationProperties.AutomationId="StartService" Content="S_tart" Margin="0,0,8,8" />
+                        <Button Command="{Binding StopServiceCommand}" IsEnabled="{Binding CanStopOrRestart}"
+                                AutomationProperties.AutomationId="StopService" Content="Sto_p" Margin="0,0,8,8" />
+                        <Button Command="{Binding RestartServiceCommand}" IsEnabled="{Binding CanStopOrRestart}"
+                                AutomationProperties.AutomationId="RestartService" Content="R_estart" Margin="0,0,8,8" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding MaintenanceStatus}" Margin="0,4,0,0"
+                               AutomationProperties.AutomationId="MaintenanceStatus" AutomationProperties.LiveSetting="Polite" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </ScrollViewer>
+</Window>

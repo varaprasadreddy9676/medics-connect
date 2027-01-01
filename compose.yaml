@@ -1,0 +1,203 @@
+name: device-connect-reference
+
+x-synthetic-app: &synthetic-app
+  user: "${DC_HOST_UID:-16540}:${DC_HOST_GID:-16540}"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  read_only: true
+  tmpfs: [/tmp]
+  init: true
+
+services:
+  postgres:
+    image: postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    env_file: [./.dev/postgres/runtime.env]
+    volumes:
+      - pg-data:/var/lib/postgresql
+      - ./.dev/postgres/00-roles.sql:/docker-entrypoint-initdb.d/00-roles.sql:ro
+    networks: [storage]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -q -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 3s
+      timeout: 2s
+      retries: 25
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+    depends_on:
+      postgres:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    env_file: [./.dev/auth/runtime.env]
+    command: [start, --import-realm]
+    ports: ["127.0.0.1:8543:8543"]
+    volumes:
+      - ./.dev/auth/server.pem:/tls/server.pem:ro
+      - ./.dev/auth/server.key:/tls/server.key:ro
+      - ./.dev/auth/device-connect-realm.json:/opt/keycloak/data/import/device-connect-realm.json:ro
+    networks:
+      storage:
+      access:
+      identity:
+        ipv4_address: 172.29.230.2
+
+  ingress:
+    <<: *synthetic-app
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.Api
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.Api.dll]
+    env_file: [./.dev/ingress/runtime.env]
+    volumes:
+      - ./.dev/ingress:/configuration:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports: ["127.0.0.1:8443:8443"]
+    networks: [storage, access]
+
+  control:
+    <<: *synthetic-app
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.ControlApi
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.ControlApi.dll]
+    env_file: [./.dev/control/runtime.env]
+    volumes:
+      - ./.dev/control:/configuration:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    ports: ["127.0.0.1:8444:8444"]
+    networks:
+      storage:
+      access:
+      identity:
+      delivery:
+        ipv4_address: 172.29.231.2
+
+  plugin-init:
+    <<: *synthetic-app
+    user: "0:0"
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Plugin.Runner
+    entrypoint: [/bin/sh, /operations/init-plugin.sh]
+    env_file: [./.dev/plugin/manifest.env]
+    network_mode: none
+    volumes:
+      - ./ops/init-plugin.sh:/operations/init-plugin.sh:ro
+      - ./.dev/plugin/input:/input:ro
+      - parser-files:/packages
+      - parser-ipc:/ipc
+    restart: "no"
+
+  parser:
+    <<: *synthetic-app
+    user: "16520:16530"
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      target: runtime
+    entrypoint: [/bin/sh, /operations/run-parser.sh]
+    env_file: [./.dev/plugin/manifest.env]
+    depends_on:
+      plugin-init:
+        condition: service_completed_successfully
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 64
+    network_mode: none
+    volumes:
+      - ./ops/run-parser.sh:/operations/run-parser.sh:ro
+      - parser-files:/packages:ro
+      - parser-ipc:/ipc
+
+  worker:
+    <<: *synthetic-app
+    user: "16521:16530"
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.Worker
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.Worker.dll]
+    env_file: [./.dev/worker/runtime.env]
+    volumes:
+      - parser-ipc:/ipc:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      parser:
+        condition: service_started
+    networks: [storage]
+
+  consumer:
+    <<: *synthetic-app
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Consumer.Sample
+    entrypoint: [dotnet, /app/DeviceConnect.Consumer.Sample.dll]
+    command: [--synthetic, /configuration/consumer.json]
+    env_file: [./.dev/consumer/runtime.env]
+    volumes:
+      - ./.dev/consumer/configuration:/configuration:ro
+      - ./.dev/consumer/data:/application
+    depends_on:
+      control:
+        condition: service_started
+    networks:
+      delivery:
+        ipv4_address: 172.29.231.3
+      identity:
+
+  dispatcher:
+    <<: *synthetic-app
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.Dispatcher
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.Dispatcher.dll]
+    command: [--synthetic, /configuration/routes.json]
+    env_file: [./.dev/dispatcher/runtime.env]
+    volumes:
+      - ./.dev/dispatcher:/configuration:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      consumer:
+        condition: service_started
+    networks: [storage, delivery]
+
+networks:
+  access:
+  storage:
+    internal: true
+  identity:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.230.0/24
+  delivery:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.231.0/24
+
+volumes:
+  pg-data:
+  parser-files:
+  parser-ipc:

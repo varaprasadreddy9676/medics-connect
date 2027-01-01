@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DeviceConnect.Contracts/DeviceConnect.Contracts.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <InternalsVisibleTo Include="DeviceConnect.Enrollment.Smoke" />
+    <PackageReference Include="Npgsql" Version="10.0.4" />
+    <Compile Include="../DeviceConnect.Cloud.ControlApi/OidcBackchannel.cs" Link="OidcBackchannel.cs" />
+  </ItemGroup>
+</Project>

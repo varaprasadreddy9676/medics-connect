@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>DeviceConnect.Catalog.Tests</AssemblyName>
+  </PropertyGroup>
+  <PropertyGroup>
+    <PostgresMigrations>../../src/DeviceConnect.Infrastructure.Postgres/Migrations</PostgresMigrations>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/DeviceConnect.Cloud.Catalog/DeviceConnect.Cloud.Catalog.csproj" />
+    <Content Include="$(PostgresMigrations)/001_ingress.sql;$(PostgresMigrations)/002_parse.sql;$(PostgresMigrations)/003_review.sql;$(PostgresMigrations)/004_dispatch.sql" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+    <Content Include="$(PostgresMigrations)/013_catalog.sql" CopyToOutputDirectory="PreserveNewest" Link="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

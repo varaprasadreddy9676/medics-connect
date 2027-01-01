@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Device Connect V3 rollout typed payloads",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/plan"
+    },
+    {
+      "$ref": "#/$defs/mutation"
+    },
+    {
+      "$ref": "#/$defs/action"
+    },
+    {
+      "$ref": "#/$defs/observation"
+    }
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+      "format": "uuid"
+    },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$|[+]00:00$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "scope": {
+      "type": "object",
+      "required": [
+        "tenantId",
+        "facilityId",
+        "hostId",
+        "deviceId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tenantId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "facilityId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "hostId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "deviceId": {
+          "$ref": "#/$defs/uuid"
+        }
+      }
+    },
+    "exactLock": {
+      "type": "object",
+      "required": [
+        "packageId",
+        "packageVersion",
+        "role",
+        "hostOs",
+        "architecture",
+        "sdkMajor",
+        "sdkMinor",
+        "publisherCertificateSha256",
+        "archiveSha256",
+        "manifestSha256",
+        "profileLockSha256",
+        "dependencyLockSha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "packageId": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]{1,64}$"
+        },
+        "packageVersion": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$",
+          "maxLength": 32
+        },
+        "role": {
+          "enum": [
+            "parser",
+            "transport",
+            "destination",
+            "profile"
+          ]
+        },
+        "hostOs": {
+          "enum": [
+            "linux",
+            "windows"
+          ]
+        },
+        "architecture": {
+          "enum": [
+            "x64",
+            "arm64",
+            "x86"
+          ]
+        },
+        "sdkMajor": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "sdkMinor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "publisherCertificateSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "archiveSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "manifestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "profileLockSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "dependencyLockSha256": {
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "required": [
+        "operationId",
+        "campaignId",
+        "ring",
+        "expectedFenceGeneration",
+        "desiredLock",
+        "rollbackOf"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "campaignId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "ring": {
+          "enum": [
+            1,
+            2
+          ],
+          "description": "1 Canary. 2 Stable."
+        },
+        "expectedFenceGeneration": {
+          "$ref": "#/$defs/generation"
+        },
+        "desiredLock": {
+          "$ref": "#/$defs/exactLock"
+        },
+        "rollbackOf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "mutation": {
+      "type": "object",
+      "required": [
+        "eventId",
+        "expectedRevision",
+        "decision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "eventId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "decision": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "description": "1 RequestDrain. 2 PermitActivation. 3 Cancel. 4 Quarantine. 5 Reconcile. 6 RefreshHealth."
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [
+        "actionId",
+        "operationId",
+        "scope",
+        "expectedRevision",
+        "kind",
+        "exactLock",
+        "lockSha256",
+        "generation",
+        "priorSessionId",
+        "expectedSessionId",
+        "trustEpoch",
+        "trustEvidenceSha256",
+        "prerequisiteObservationSha256",
+        "issuedAtUtc",
+        "expiresAtUtc"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "actionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "kind": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "description": "1 Stage. 2 DrainOwner. 3 Apply. 4 VerifyHealth. 5 Quarantine."
+        },
+        "exactLock": {
+          "$ref": "#/$defs/exactLock"
+        },
+        "lockSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "generation": {
+          "$ref": "#/$defs/generation"
+        },
+        "priorSessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expectedSessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "trustEpoch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/generation"
+            },
+            {
+              "const": "0"
+            }
+          ]
+        },
+        "trustEvidenceSha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prerequisiteObservationSha256": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "issuedAtUtc": {
+          "$ref": "#/$defs/utc"
+        },
+        "expiresAtUtc": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    },
+    "observation": {
+      "type": "object",
+      "required": [
+        "evidenceId",
+        "scope",
+        "operationId",
+        "actionId",
+        "expectedRevision",
+        "fact",
+        "lockSha256",
+        "generation",
+        "sessionId",
+        "trustEpoch",
+        "observationSha256",
+        "observedAtUtc"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "evidenceId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scope": {
+          "$ref": "#/$defs/scope"
+        },
+        "operationId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "actionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expectedRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "fact": {
+          "enum": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "description": "1 BaselineObserved. 2 StageVerified. 3 DrainObserved. 4 Applied. 5 HealthVerified. 6 HealthFailed. 7 QuarantineVerified."
+        },
+        "lockSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "generation": {
+          "$ref": "#/$defs/generation"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "trustEpoch": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/generation"
+            },
+            {
+              "const": "0"
+            }
+          ]
+        },
+        "observationSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "observedAtUtc": {
+          "$ref": "#/$defs/utc"
+        }
+      }
+    }
+  }
+}

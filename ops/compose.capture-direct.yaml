@@ -1,0 +1,18 @@
+services:
+  control:
+    environment:
+      DC_CAPTURE_DIRECT_ENABLED: "1"
+
+  consumer:
+    command: [--synthetic-capture-workspace, /capture-direct/consumer.json]
+    env_file:
+      - ./.dev/consumer/runtime.env
+      - ./.dev/capture/direct/consumer/runtime.env
+    volumes:
+      - ./.dev/capture/direct/consumer:/capture-direct:ro
+      - ./.dev/capture/direct/state:/direct-state:rw
+
+  dispatcher:
+    command: [--synthetic, /capture-direct/routes.json]
+    volumes:
+      - ./.dev/capture/direct/dispatcher:/capture-direct:ro

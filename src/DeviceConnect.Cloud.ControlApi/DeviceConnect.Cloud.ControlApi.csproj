@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+    <ProjectReference Include="../DeviceConnect.Studio/DeviceConnect.Studio.csproj" />
+    <ProjectReference Include="../DeviceConnect.Domain/DeviceConnect.Domain.csproj" />
+    <ProjectReference Include="../DeviceConnect.Artifacts/DeviceConnect.Artifacts.csproj" />
+    <InternalsVisibleTo Include="DeviceConnect.ControlSmoke" />
+    <InternalsVisibleTo Include="DeviceConnect.WorkerSmoke" />
+    <InternalsVisibleTo Include="DeviceConnect.StudioRegistrySmoke" />
+    <InternalsVisibleTo Include="DeviceConnect.CaptureWorkerSmoke" />
+    <ProjectReference Include="../DeviceConnect.Infrastructure.Postgres/DeviceConnect.Infrastructure.Postgres.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+  </ItemGroup>
+</Project>

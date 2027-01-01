@@ -1,0 +1,78 @@
+syntax = "proto3";
+package dc.parser.capture.v2;
+option csharp_namespace = "DeviceConnect.Plugin.Contracts.Capture.V2";
+
+service CaptureParser {
+  rpc Handshake(HandshakeRequest) returns (HandshakeReply);
+  rpc Parse(ParseRequest) returns (ParseReply);
+  rpc Health(HealthRequest) returns (HealthReply);
+}
+
+message HandshakeRequest {
+  string contract_id = 1;
+  uint32 major = 2;
+  uint32 minor = 3;
+  string expected_plugin_id = 4;
+  string expected_package_version = 5;
+  string manifest_sha256 = 6;
+  bytes launch_nonce = 7;
+}
+
+message HandshakeReply {
+  string contract_id = 1;
+  uint32 major = 2;
+  uint32 minor = 3;
+  string plugin_id = 4;
+  string package_version = 5;
+  string manifest_sha256 = 6;
+  bytes launch_nonce = 7;
+  repeated string capabilities = 8;
+  bool ready = 9;
+}
+
+message ParseRequest {
+  string attempt_id = 1;
+  string raw_id = 2;
+  string profile_lock_sha256 = 3;
+  string payload_sha256 = 4;
+  bytes payload = 5;
+  string mapping_version = 6;
+}
+
+enum ParseOutcome {
+  PARSE_OUTCOME_UNSPECIFIED = 0;
+  PARSED = 1;
+  INVALID_INPUT = 2;
+  UNSUPPORTED = 3;
+  TRANSIENT = 4;
+  RESOURCE_EXHAUSTED = 5;
+  SECURITY_REJECTED = 6;
+}
+
+message CaptureCandidate {
+  string mode = 1;
+  string source_message_id = 2;
+  string command_id = 3;
+  string device_session_id = 4;
+  string context_id = 5;
+  string issuance_id = 6;
+  int32 context_version = 7;
+  string correlation_sha256 = 8;
+  string source_status = 9;
+  string right_lexeme = 10;
+  string left_lexeme = 11;
+}
+
+message ParseReply {
+  string attempt_id = 1;
+  string raw_id = 2;
+  string payload_sha256 = 3;
+  ParseOutcome outcome = 4;
+  CaptureCandidate candidate = 5;
+}
+
+message HealthRequest {}
+message HealthReply {
+  bool ready = 1;
+  string status_code = 2;
+}

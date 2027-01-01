@@ -1,0 +1,496 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Device Connect synthetic capture commands",
+    "version": "2.0.0",
+    "description": "Reference capture commands for a facility-granted human actor. Status and cancellation are opt-in, owner-scoped operations."
+  },
+  "security": [
+    {
+      "oidc": [
+        "capture:request"
+      ]
+    }
+  ],
+  "paths": {
+    "/api/v2/capture-commands": {
+      "post": {
+        "operationId": "requestSyntheticCapture",
+        "parameters": [
+          {
+            "name": "facilityId",
+            "in": "query",
+            "description": "Selects one permitted facility if needed.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "../jsonschema/capture-request.v2.schema.json"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Exact authorized command requested.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact replay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or facility selector."
+          },
+          "401": {
+            "description": "Identity required."
+          },
+          "403": {
+            "description": "Actor lacks facility or token permission."
+          },
+          "429": {
+            "description": "Rate limited."
+          },
+          "503": {
+            "description": "Store unavailable."
+          },
+          "409": {
+            "description": "Idempotency, immutable command version or transition conflict."
+          },
+          "415": {
+            "description": "Unsupported representation."
+          },
+          "422": {
+            "description": "Exact device, context, active session or deadline not authorized."
+          }
+        }
+      }
+    },
+    "/api/v2/capture-commands/{id}": {
+      "get": {
+        "operationId": "readOwnedCaptureCommand",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "description": "Selects one permitted facility if needed.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored state and server-observed deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommandStatus"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or facility selector."
+          },
+          "401": {
+            "description": "Identity required."
+          },
+          "403": {
+            "description": "Actor lacks facility or token permission."
+          },
+          "429": {
+            "description": "Rate limited."
+          },
+          "503": {
+            "description": "Store unavailable."
+          },
+          "404": {
+            "description": "Feature or command unavailable to the initiating actor."
+          }
+        }
+      }
+    },
+    "/api/v2/capture-commands/{id}/cancel": {
+      "post": {
+        "operationId": "cancelRequestedCapture",
+        "description": "Only a live REQUESTED command can be cancelled. A gateway acceptance and cancellation contend for the same version.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "description": "Selects one permitted facility if needed.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelCommand"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Early request cancelled.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "Exact replay.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Command"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or facility selector."
+          },
+          "401": {
+            "description": "Identity required."
+          },
+          "403": {
+            "description": "Actor lacks facility or token permission."
+          },
+          "429": {
+            "description": "Rate limited."
+          },
+          "503": {
+            "description": "Store unavailable."
+          },
+          "409": {
+            "description": "Idempotency, immutable command version or transition conflict."
+          },
+          "415": {
+            "description": "Unsupported representation."
+          },
+          "404": {
+            "description": "Feature or command unavailable to the initiating actor."
+          }
+        }
+      }
+    },
+    "/api/v2/capture-commands/{id}/result": {
+      "get": {
+        "operationId": "readOwnedEligibleCaptureResult",
+        "description": "Returns the original observations from the exact technically eligible published capture. Requires the initiating human, a completed command, the current active issuance and an enabled destination. This route does not record receiving-system Save or application delivery.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "description": "Selects one permitted facility if needed.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact immutable published representation reference and its original observations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EligibleOperatorResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or facility selector."
+          },
+          "401": {
+            "description": "Identity required."
+          },
+          "403": {
+            "description": "Actor lacks facility or token permission."
+          },
+          "429": {
+            "description": "Rate limited."
+          },
+          "503": {
+            "description": "Store unavailable."
+          },
+          "404": {
+            "description": "Command or eligible result is not available to this initiating human."
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "oidc": {
+        "type": "openIdConnect",
+        "openIdConnectUrl": "https://localhost:8543/realms/device-connect/.well-known/openid-configuration"
+      }
+    },
+    "schemas": {
+      "Identifier": {
+        "type": "string",
+        "format": "uuid",
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+      },
+      "Command": {
+        "type": "object",
+        "required": [
+          "commandId",
+          "version",
+          "state",
+          "deadlineUtc"
+        ],
+        "properties": {
+          "commandId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "REQUESTED",
+              "ACCEPTED",
+              "ARMED",
+              "EXECUTING",
+              "COMPLETED",
+              "EXPIRED",
+              "FAILED",
+              "UNCERTAIN",
+              "CANCELLED"
+            ]
+          },
+          "deadlineUtc": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommandStatus": {
+        "type": "object",
+        "required": [
+          "commandId",
+          "version",
+          "state",
+          "deadlineUtc",
+          "deadlineElapsed"
+        ],
+        "properties": {
+          "commandId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "REQUESTED",
+              "ACCEPTED",
+              "ARMED",
+              "EXECUTING",
+              "COMPLETED",
+              "EXPIRED",
+              "FAILED",
+              "UNCERTAIN",
+              "CANCELLED"
+            ]
+          },
+          "deadlineUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deadlineElapsed": {
+            "type": "boolean",
+            "description": "Observed at read time by the server. Does not establish physical execution or a persisted transition."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CancelCommand": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "expectedVersion"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647
+          }
+        },
+        "additionalProperties": false
+      },
+      "EligibleOperatorResult": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "commandId",
+          "resultId",
+          "revision",
+          "representationSha256",
+          "observations",
+          "sourceObservedAtUtc"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "commandId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "resultId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "revision": {
+            "type": "integer",
+            "const": 1
+          },
+          "representationSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "observations": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/OriginalObservation"
+            }
+          },
+          "sourceObservedAtUtc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Persisted device-asserted timestamp, when present."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OriginalObservation": {
+        "type": "object",
+        "required": [
+          "position",
+          "sourceField",
+          "laterality",
+          "valueOriginal",
+          "unitProfileDeclared"
+        ],
+        "properties": {
+          "position": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "sourceField": {
+            "enum": [
+              "R",
+              "L"
+            ]
+          },
+          "laterality": {
+            "enum": [
+              "RIGHT",
+              "LEFT"
+            ]
+          },
+          "valueOriginal": {
+            "type": "string"
+          },
+          "unitProfileDeclared": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

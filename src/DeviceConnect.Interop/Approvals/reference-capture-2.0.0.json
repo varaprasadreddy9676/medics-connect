@@ -1,0 +1,25 @@
+{
+  "approvalId": "DC-SYNTHETIC-CAPTURE-EXPORT-1",
+  "schemaVersion": "2.0",
+  "recordType": "SYNTHETIC_CAPTURE",
+  "mappingVersion": "2.0.0",
+  "panelCode": "REFERENCE_CAPTURE",
+  "orderIssuer": "urn:dc:demo:order",
+  "subjectIssuer": "urn:dc:demo:patient",
+  "sourceStatus": "FINAL",
+  "fhirStatus": "final",
+  "hl7Status": "F",
+  "fhirNamespace": "https://device-connect.example.invalid/fhir",
+  "fhirCodeSystem": "https://device-connect.example.invalid/codes/reference-capture",
+  "hl7CodeSystem": "99DEVICECONNECT",
+  "hl7OrderNamespace": "DC-DEMO-ORDER",
+  "hl7Sender": "DEVICECONNECT",
+  "hl7Receiver": "REFERENCE-HIS",
+  "hl7ProcessingId": "T",
+  "exportPanelCode": "DC-REF-CAPTURE",
+  "exportPanelDisplay": "Synthetic reference capture panel",
+  "measurements": [
+    { "position": 1, "sourceField": "R", "laterality": "RIGHT", "exportCode": "DC-REF-R", "display": "Synthetic right-side value" },
+    { "position": 2, "sourceField": "L", "laterality": "LEFT", "exportCode": "DC-REF-L", "display": "Synthetic left-side value" }
+  ]
+}

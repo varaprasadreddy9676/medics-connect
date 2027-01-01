@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DeviceConnect.Edge.Core/DeviceConnect.Edge.Core.csproj" />
+    <Compile Include="../DeviceConnect.Edge.WindowsService/SyntheticProvisioningPackage.cs" Link="SyntheticProvisioningPackage.cs" />
+    <ProjectReference Include="../DeviceConnect.Edge.WindowsService/LocalStatus/DeviceConnect.Edge.LocalStatus.csproj" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.16" />
+  </ItemGroup>
+</Project>

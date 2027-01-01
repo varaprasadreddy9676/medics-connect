@@ -1,0 +1,25 @@
+services:
+  catalog:
+    user: "${DC_HOST_UID:-16540}:${DC_HOST_GID:-16540}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=768m
+    init: true
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.Cloud.Catalog
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.Catalog.dll]
+    env_file: [./.dev/catalog/runtime.env]
+    volumes:
+      - ./.dev/catalog:/configuration:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+    ports: ["127.0.0.1:8453:8453"]
+    networks: [storage, access, identity]

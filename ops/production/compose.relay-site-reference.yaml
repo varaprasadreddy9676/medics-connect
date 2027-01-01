@@ -1,0 +1,44 @@
+services:
+  relay_site_reference:
+    image: "${DC_SITE_RELAY_IMAGE:?Use the approved synthetic reference relay OCI digest}"
+    user: "16546:16546"
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Relay.dll]
+    command: ["--reference", "/configuration"]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+    stop_grace_period: 35s
+    restart: unless-stopped
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    volumes:
+      - type: bind
+        source: "${DC_SITE_RELAY_CONFIGURATION:?Set private reference relay configuration directory}"
+        target: /configuration
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: "${DC_SITE_RELAY_DATA:?Set private reference relay data directory}"
+        target: /data
+        read_only: false
+        bind:
+          create_host_path: false
+    networks: [relay_uplink, relay_target]
+
+networks:
+  relay_uplink:
+    external: true
+    name: "${DC_SITE_RELAY_UPLINK_NETWORK:?Set the pre-approved private uplink network}"
+  relay_target:
+    external: true
+    name: "${DC_SITE_RELAY_TARGET_NETWORK:?Set the pre-approved private target network}"

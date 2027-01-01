@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "deviceconnect.contracts": {
+        "type": "Project"
+      },
+      "deviceconnect.delivery.core": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:enrollment-replies:v2",
+  "oneOf": [
+    { "$ref": "#/$defs/grant" },
+    { "$ref": "#/$defs/certificate" }
+  ],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+    "utc": { "type": "string", "format": "date-time" },
+    "grant": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "grantId", "code", "nonce", "expiresAtUtc"],
+      "properties": {
+        "schemaVersion": { "const": "2.0" },
+        "grantId": { "$ref": "#/$defs/id" },
+        "code": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "nonce": { "type": "string", "pattern": "^[A-Za-z0-9_-]{43}$" },
+        "expiresAtUtc": { "$ref": "#/$defs/utc" }
+      }
+    },
+    "certificate": {
+      "type": "object", "additionalProperties": false,
+      "required": ["schemaVersion", "grantId", "tenantId", "facilityId", "gatewayId", "certificateDerBase64", "certificateSha256", "validUntilUtc", "priorOverlapUntilUtc"],
+      "properties": {
+        "schemaVersion": { "const": "2.0" },
+        "grantId": { "$ref": "#/$defs/id" },
+        "tenantId": { "$ref": "#/$defs/id" },
+        "facilityId": { "$ref": "#/$defs/id" },
+        "gatewayId": { "$ref": "#/$defs/id" },
+        "certificateDerBase64": { "type": "string", "contentEncoding": "base64", "maxLength": 5464 },
+        "certificateSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "validUntilUtc": { "$ref": "#/$defs/utc" },
+        "priorOverlapUntilUtc": { "oneOf": [{ "$ref": "#/$defs/utc" }, { "type": "null" }] }
+      }
+    }
+  }
+}

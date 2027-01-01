@@ -1,0 +1,7 @@
+services:
+  control:
+    environment:
+      DC_ENABLE_STUDIO_SYNTHETIC: "true"
+      DC_STUDIO_APPROVED_FIXTURES_FILE: /studio/approved-fixtures.txt
+    volumes:
+      - ./.dev/studio/approved-fixtures.txt:/studio/approved-fixtures.txt:ro

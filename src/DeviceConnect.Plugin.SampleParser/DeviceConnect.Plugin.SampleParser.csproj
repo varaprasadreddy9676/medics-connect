@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Version Condition="'$(ParserPackageVersion)' != ''">$(ParserPackageVersion)</Version>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Grpc.AspNetCore.Server" Version="2.85.0" />
+    <ProjectReference Include="../DeviceConnect.Plugin.Sdk/DeviceConnect.Plugin.Sdk.csproj" />
+  </ItemGroup>
+</Project>
