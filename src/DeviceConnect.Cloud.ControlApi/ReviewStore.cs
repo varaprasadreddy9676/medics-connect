@@ -42,22 +42,29 @@ internal sealed partial class ReviewStore(NpgsqlDataSource dataSource)
 
         var parameters = Scope(p, ("actor", p.Actor), ("operation", operation), ("idempotency", key));
         var existing = (await Rows(tx, """
-            SELECT body_digest, response FROM dc.mutation
+            SELECT body_digest, response, response_status, response_code FROM dc.mutation
             WHERE tenant_id = @tenant AND facility_id = @facility AND actor_id = @actor
                 AND operation = @operation AND idempotency_key = @idempotency
-            """, r => (Digest: r.GetString(0), Response: r.GetString(1)), ct, parameters)).SingleOrDefault();
+            """, r => (Digest: r.GetString(0), Response: r.GetString(1), Status: r.GetInt32(2), Code: Text(r, 3)), ct, parameters)).SingleOrDefault();
         if (existing.Digest is not null)
-            return existing.Digest == fingerprint
-                ? Reply.Body(200, JsonSerializer.Deserialize<JsonElement>(existing.Response))
-                : Reply.Error(409, "IDEMPOTENCY_CONFLICT");
+        {
+            if (existing.Digest != fingerprint)
+                return Reply.Error(409, "IDEMPOTENCY_CONFLICT");
+            return existing.Code is { } previousError
+                ? Reply.Error(existing.Status, previousError)
+                : Reply.Body(200, JsonSerializer.Deserialize<JsonElement>(existing.Response));
+        }
 
         var result = await apply();
-        if (result is { Status: >= 200 and < 300, Payload: { } body })
+        if (result.Status is >= 200 and < 500)
         {
             await Execute(tx, """
-                INSERT INTO dc.mutation (tenant_id, facility_id, actor_id, operation, idempotency_key, body_digest, response)
-                VALUES (@tenant, @facility, @actor, @operation, @idempotency, @digest, CAST(@response AS jsonb))
-                """, ct, [.. parameters, ("digest", fingerprint), ("response", body.GetRawText())]);
+                INSERT INTO dc.mutation (tenant_id, facility_id, actor_id, operation, idempotency_key, body_digest,
+                    response, response_status, response_code)
+                VALUES (@tenant, @facility, @actor, @operation, @idempotency, @digest, CAST(@response AS jsonb),
+                    @status, NULLIF(@code, ''))
+                """, ct, [.. parameters, ("digest", fingerprint), ("response", result.Payload?.GetRawText() ?? "null"),
+                    ("status", result.Status), ("code", result.Code ?? "")]);
         }
         return result;
     }

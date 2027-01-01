@@ -101,7 +101,7 @@ GRANT INSERT ON dc.audit TO dc_dispatcher;
 
 GRANT SELECT ON dc.delivery_attempt, dc.delivery_attempt_outcome TO dc_control;
 GRANT SELECT, INSERT ON dc.delivery_retry_request TO dc_control;
-GRANT UPDATE (attempt_limit, due_at, deadline_at, last_error) ON dc.delivery TO dc_control;
+GRANT UPDATE (attempt_limit, due_at, deadline_at, last_error, ambiguous_attempt) ON dc.delivery TO dc_control;
 
 CREATE FUNCTION dc.request_delivery_retry(
     scope_tenant uuid, scope_facility uuid, route_id uuid, target_event uuid,
@@ -133,6 +133,7 @@ BEGIN
 
     UPDATE dc.delivery AS delivery
     SET state = 'PENDING', lease_token = NULL, lease_expires_at = NULL, last_error = NULL,
+        ambiguous_attempt = delivery.ambiguous_attempt OR delivery.state IN ('TRANSPORT_ACCEPTED', 'UNCERTAIN'),
         due_at = clock_timestamp(), deadline_at = clock_timestamp() + interval '15 minutes',
         attempt_limit = delivery.attempt_count + 5
     FROM dc.destination AS destination

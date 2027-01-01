@@ -188,6 +188,9 @@ CREATE TABLE dc.mutation (
     idempotency_key text NOT NULL CHECK (char_length(idempotency_key) BETWEEN 1 AND 128),
     body_digest text NOT NULL CHECK (body_digest ~ '^[0-9a-f]{64}$'),
     response jsonb NOT NULL,
+    response_status integer NOT NULL CHECK (response_status BETWEEN 200 AND 499),
+    response_code text,
+    CHECK ((response_status < 300) = (response_code IS NULL)),
     PRIMARY KEY (tenant_id, facility_id, actor_id, operation, idempotency_key),
     FOREIGN KEY (tenant_id, facility_id) REFERENCES dc.facility
 );

@@ -65,7 +65,7 @@ internal sealed class ReviewFixture(string adminDsn)
             INSERT INTO dc.control_principal (issuer, subject, tenant_id, facility_id, actor_id, actor_kind,
                 allowed_scopes, destination_id)
             VALUES
-                (@issuer, @human, @tenant, @facility, gen_random_uuid(), 'HUMAN', ARRAY['technical:approve'], NULL),
+                (@issuer, @human, @tenant, @facility, gen_random_uuid(), 'HUMAN', ARRAY['technical:approve','technical:review'], NULL),
                 (@issuer, @context, @tenant, @facility, gen_random_uuid(), 'CONTEXT_CLIENT', ARRAY['context:write'], NULL),
                 (@issuer, @consumer, @tenant, @facility, gen_random_uuid(), 'DESTINATION_CLIENT',
                     ARRAY['results:read','receipts:write'], @destination)
@@ -102,6 +102,16 @@ internal sealed class ReviewFixture(string adminDsn)
             throw new InvalidOperationException("Technical decision, revision, event and delivery are inconsistent.");
     }
 
+    internal async Task AssertAmbiguousAsync(Guid eventId, bool expected)
+    {
+        await using var connection = new NpgsqlConnection(adminDsn);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand("SELECT ambiguous_attempt FROM dc.delivery WHERE event_id = @event", connection);
+        command.Parameters.AddWithValue("event", eventId);
+        if ((bool?)await command.ExecuteScalarAsync() != expected)
+            throw new InvalidOperationException("Delivery ambiguity does not match the recorded application evidence.");
+    }
+
     private async Task ExecuteAsync(string sql, params (string Name, object Value)[] parameters)
     {
         await using var connection = new NpgsqlConnection(adminDsn);
@@ -119,7 +129,7 @@ internal sealed record Site(Guid Tenant, Guid Facility, Guid Raw, Guid Gateway, 
     Guid Destination, TokenActor HumanActor, TokenActor ContextActor, TokenActor DestinationActor)
 {
     internal static Site Create(string prefix) => new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
-        Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ReviewFixture.Actor($"{prefix}-human", "technical:approve"),
+        Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), ReviewFixture.Actor($"{prefix}-human", "technical:approve", "technical:review"),
         ReviewFixture.Actor($"{prefix}-context", "context:write"),
         ReviewFixture.Actor($"{prefix}-destination", "results:read", "receipts:write", "technical:approve"));
 }

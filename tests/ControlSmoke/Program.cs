@@ -11,6 +11,9 @@ await using var runtime = NpgsqlDataSource.Create(fixture.RuntimeConnectionStrin
 var store = new ReviewStore(runtime);
 var primary = fixture.SiteA;
 var foreign = fixture.SiteB;
+var missingContext = await Detail(primary);
+Expect(missingContext, 200);
+ExpectReason(missingContext, "CONTEXT_UNMATCHED");
 var matching = new Identifier("urn:dc:demo:order", "TEST-ORDER-1001");
 var context = new ContextRequest("1.0", primary.Facility.ToString(), matching, null, "1", "ACTIVE");
 var written = await WriteContext(primary, context, "ctx-1");
@@ -23,12 +26,14 @@ Expect(await WriteContext(foreign, context, "foreign"), 403);
 var approval = new ApproveRequest("1.0", 1, contextId, 1, "Synthetic source evidence verified.");
 Expect(await Approve(foreign, primary.Raw, approval, "foreign-approve"), 404);
 Expect(await Approve(primary, primary.Raw, approval with { ContextId = Guid.NewGuid().ToString() }, "wrong-context"), 422);
+Expect(await Approve(primary, primary.Raw, approval, "wrong-context"), 409);
 Expect(await Approve(primary, primary.Raw, approval with { ExpectedVersion = 2 }, "stale"), 409);
 Expect(await store.ScopedAsync(primary.DestinationActor, "technical:approve", "HUMAN",
     (tx, p) => ReviewStore.ApproveAsync(tx, p, primary.Raw, approval, "forbidden", default), default), 403);
 
 Expect(await WriteContext(primary, context with { State = "CANCELLED", SourceVersion = "2" }, "cancel"), 201);
 Expect(await Approve(primary, primary.Raw, approval, "invalid-after-cancel"), 422);
+ExpectReason(await Detail(primary), "CONTEXT_CANCELLED");
 Expect(await WriteContext(primary, context with { SourceVersion = "3" }, "reactivate"), 201);
 approval = approval with { ContextVersion = 3 };
 
@@ -64,7 +69,11 @@ if (observations[1].GetProperty("valueOriginal").GetString() != "16.00" ||
 var receipt = new ConsumerReceiptRequest("1.0", eventId.ToString(), resultId.ToString(), 1,
     Guid.NewGuid().ToString(), "APPLICATION_CONFIRMED", "synthetic-commit", WireJson.Utc(DateTimeOffset.UtcNow));
 Expect(await ReportReceipt(foreign, receipt), 404);
+var unknown = receipt with { ReceiptId = Guid.NewGuid().ToString(), Outcome = "UNCERTAIN", ExternalCommitRef = null };
+Expect(await ReportReceipt(primary, unknown), 201);
+await fixture.AssertAmbiguousAsync(eventId, expected: true);
 Expect(await ReportReceipt(primary, receipt), 201);
+await fixture.AssertAmbiguousAsync(eventId, expected: false);
 Expect(await ReportReceipt(primary, receipt), 200);
 Expect(await ReportReceipt(primary, receipt with { ExternalCommitRef = "conflicting-ref" }), 409);
 Expect(await ReportReceipt(primary, receipt with { ReceiptId = Guid.NewGuid().ToString() }), 409);
@@ -76,12 +85,23 @@ Task<Reply> WriteContext(Site site, ContextRequest request, string key) =>
 Task<Reply> Approve(Site site, Guid id, ApproveRequest request, string key) =>
     store.ScopedAsync(site.HumanActor, "technical:approve", "HUMAN",
         (tx, p) => ReviewStore.ApproveAsync(tx, p, id, request, key, default), default);
+Task<Reply> Detail(Site site) =>
+    store.ScopedAsync(site.HumanActor, "technical:review", "HUMAN",
+        (tx, p) => ReviewStore.DetailAsync(tx, p, site.Raw, default), default);
 Task<Reply> ReadResult(Site site, Guid id) =>
     store.ScopedAsync(site.DestinationActor, "results:read", "DESTINATION_CLIENT",
         (tx, p) => ReviewStore.ResultAsync(tx, p, id, 1, default), default);
 Task<Reply> ReportReceipt(Site site, ConsumerReceiptRequest request) =>
     store.ScopedAsync(site.DestinationActor, "receipts:write", "DESTINATION_CLIENT",
         (tx, p) => ReviewStore.RecordReceiptAsync(tx, p, request, default), default);
+
+static void ExpectReason(Reply reply, string reason)
+{
+    var payload = reply.Payload ?? throw new InvalidOperationException("Review detail unavailable.");
+    if (payload.GetProperty("state").GetString() != "HELD" ||
+        payload.GetProperty("reason").GetString() != reason)
+        throw new InvalidOperationException("Review does not show the exact context hold.");
+}
 
 static void Expect(Reply reply, int status)
 {

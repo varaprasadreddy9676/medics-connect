@@ -34,6 +34,6 @@ public sealed record SendObservation(SendOutcome Outcome, int? HttpStatus = null
         _ => throw new InvalidOperationException("Unknown webhook observation."),
     };
 
-    public bool Ambiguous => Outcome is SendOutcome.RemoteFailure or SendOutcome.NoResponse;
-    public bool Retryable => Ambiguous || Outcome == SendOutcome.RateLimited;
+    public bool MayHaveApplied => Outcome is SendOutcome.TransportAccepted or SendOutcome.RemoteFailure or SendOutcome.NoResponse;
+    public bool Retryable => Outcome is SendOutcome.RemoteFailure or SendOutcome.NoResponse or SendOutcome.RateLimited;
 }

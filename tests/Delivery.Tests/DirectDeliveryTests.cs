@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using DeviceConnect.Cloud.Dispatcher;
 using DeviceConnect.Consumer.Sample;
 using DeviceConnect.Contracts;
@@ -61,6 +62,45 @@ public sealed class DirectDeliveryTests : IDisposable
         Assert.False(DirectDelivery.IsExactEligibleRevision(RevisionBody(expected.Data.ResultId, 1, "HELD"), expected.Data));
     }
 
+    [Fact]
+    public void SyntheticConsumerRefusesIncompleteOrAlteredCanonicalEvidenceBeforeCommit()
+    {
+        var notice = DirectDelivery.ReadEvent(VectorBody);
+        var journal = NewJournal();
+        var valid = Revision(ResultId, 1);
+        var requiredFieldMissing = JsonSerializer.SerializeToNode(valid, WireJson.Options)!.AsObject();
+        requiredFieldMissing["provenance"]!.AsObject().Remove("receiptId");
+        var numericOriginal = JsonSerializer.SerializeToNode(valid, WireJson.Options)!.AsObject();
+        numericOriginal["observations"]![0]!["valueOriginal"] = 15.0m;
+        var right = valid.Observations[0];
+        var left = valid.Observations[1];
+
+        byte[][] rejected =
+        [
+            JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = "1.0", resultId = ResultId, revision = 1, technicalStatus = "ELIGIBLE" }),
+            JsonSerializer.SerializeToUtf8Bytes(requiredFieldMissing, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(numericOriginal, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(valid with { Context = valid.Context with { Match = "AMBIGUOUS" } }, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(valid with { Context = valid.Context with { ContextVersion = 0 } }, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(valid with { Observations = [right with { ValueDecimal = "15" }, left] }, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(valid with { Observations = [right, left with { UnitOriginal = "mmHg" }] }, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(valid with { Observations = [right, right] }, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(valid with { Provenance = valid.Provenance with { RawPayloadSha256 = "" } }, WireJson.Options),
+            JsonSerializer.SerializeToUtf8Bytes(valid with { Provenance = valid.Provenance with { SourceObservedAt = valid.Provenance.CloudReceivedAtUtc } }, WireJson.Options),
+        ];
+
+        var digest = WireJson.Sha256(VectorBody);
+        foreach (var body in rejected)
+        {
+            Assert.False(DirectDelivery.IsExactEligibleRevision(body, notice.Data));
+            Assert.Equal(ConsumerDisposition.Conflict, journal.Record(notice, digest, AttemptId, body));
+            Assert.Null(journal.TakeReceipt());
+        }
+
+        Assert.Equal(ConsumerDisposition.Committed,
+            journal.Record(notice, digest, AttemptId, JsonSerializer.SerializeToUtf8Bytes(valid, WireJson.Options)));
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.NoContent, SendOutcome.TransportAccepted)]
     [InlineData(HttpStatusCode.TooManyRequests, SendOutcome.RateLimited)]
@@ -93,6 +133,8 @@ public sealed class DirectDeliveryTests : IDisposable
         var outcome = await sender.SendAsync(CreateLease(), CancellationToken.None);
         Assert.Equal(expected, outcome.Outcome);
         Assert.Equal(1, requests);
+        Assert.Equal(expected is SendOutcome.TransportAccepted or SendOutcome.RemoteFailure, outcome.MayHaveApplied);
+        Assert.Equal(expected is SendOutcome.RateLimited or SendOutcome.RemoteFailure, outcome.Retryable);
         if (status == HttpStatusCode.TooManyRequests)
         {
             Assert.Equal(TimeSpan.FromSeconds(9), outcome.RetryAfter);
@@ -258,7 +300,23 @@ public sealed class DirectDeliveryTests : IDisposable
     }
 
     private static byte[] RevisionBody(string resultId, int revision, string status = "ELIGIBLE") =>
-        JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = "1.0", resultId, revision, technicalStatus = status });
+        JsonSerializer.SerializeToUtf8Bytes(Revision(resultId, revision) with { TechnicalStatus = status }, WireJson.Options);
+
+    private static EligibleResultV1 Revision(string resultId, int revision)
+    {
+        const string captured = "2027-01-01T03:25:05.000Z";
+        const string approved = "2027-01-01T03:25:30.000Z";
+        const string id = "018f0d01-0000-4000-8000-000000000121";
+        var digest = new string('1', 64);
+        return new EligibleResultV1("1.0", resultId, revision, "ELIGIBLE", "not-supplied",
+            new VerifiedResultContextV1(id, 1, "urn:dc:demo:order", "TEST-ORDER-1001", "EXACT_VERIFIED"),
+            [
+                new ResultObservationV1("iop.right", "right", "R", "15.0", "15.0", null, "mmHg"),
+                new ResultObservationV1("iop.left", "left", "L", "16.00", "16.00", null, "mmHg"),
+            ],
+            new ResultProvenanceV1(id, id, digest, digest, "1.0.0", null, "device-time-not-provided",
+                captured, captured, id, id, id, id, approved, digest));
+    }
 
     private static HttpResponseMessage Json<T>(HttpStatusCode status, T document) => new(status)
     {

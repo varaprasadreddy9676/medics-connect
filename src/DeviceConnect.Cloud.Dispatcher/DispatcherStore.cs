@@ -105,19 +105,21 @@ public sealed class DispatcherStore(NpgsqlDataSource dataSource)
                 return false;
             }
 
-            var ambiguous = lease.AlreadyAmbiguous || observation.Ambiguous;
+            var ambiguous = lease.AlreadyAmbiguous || observation.MayHaveApplied;
             var nextState = observation.Outcome == SendOutcome.TransportAccepted
                 ? beforeDeadline ? "TRANSPORT_ACCEPTED" : "UNCERTAIN"
                 : observation.Retryable && lease.Idempotent && lease.Attempt < lease.AttemptLimit && beforeDeadline
                     ? "PENDING"
                     : ambiguous ? "UNCERTAIN" : "DEAD_LETTER";
             var delay = nextState == "PENDING" ? RetryDelay(lease.Attempt, observation.RetryAfter) : TimeSpan.Zero;
-            var error = nextState == "TRANSPORT_ACCEPTED" ? null : observation.Code;
+            var error = observation.Outcome == SendOutcome.TransportAccepted
+                ? beforeDeadline ? null : "APPLICATION_RECEIPT_TIMEOUT"
+                : observation.Code;
             var changed = await SetStateAsync(transaction, lease.Scope, lease.EventId, nextState, error, ambiguous,
                 lease.AttemptId, delay, cancellationToken);
-            if (changed && nextState is "UNCERTAIN" or "DEAD_LETTER")
+            if (changed && nextState is ("UNCERTAIN" or "DEAD_LETTER") && error is not null)
             {
-                await WriteAuditAsync(transaction, lease.Scope, lease.EventId, observation.Code, cancellationToken);
+                await WriteAuditAsync(transaction, lease.Scope, lease.EventId, error, cancellationToken);
             }
 
             return changed;
@@ -135,7 +137,7 @@ public sealed class DispatcherStore(NpgsqlDataSource dataSource)
     {
         await using var update = Command(transaction, """
             UPDATE dc.delivery SET state = @state, last_error = @error, due_at = clock_timestamp() + @delay,
-                ambiguous_attempt = @ambiguity, lease_token = NULL, lease_expires_at = NULL
+                ambiguous_attempt = ambiguous_attempt OR @ambiguity, lease_token = NULL, lease_expires_at = NULL
             WHERE tenant_id = @tenant AND facility_id = @facility AND destination_id = @destination
                 AND event_id = @event AND (@fence IS NULL OR
                     (state = 'LEASED' AND lease_token = @fence AND lease_expires_at > clock_timestamp()))

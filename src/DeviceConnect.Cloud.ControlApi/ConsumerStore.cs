@@ -59,7 +59,8 @@ internal sealed partial class ReviewStore
                 external_commit_ref, reported_at, received_at, body_digest)
             VALUES (@tenant, @facility, @destination, @event, @receipt, @outcome,
                 NULLIF(@reference, ''), CAST(@reported AS timestamptz), CAST(@received AS timestamptz), @digest);
-            UPDATE dc.delivery SET state = @outcome, lease_token = NULL, lease_expires_at = NULL
+            UPDATE dc.delivery SET state = @outcome, lease_token = NULL, lease_expires_at = NULL,
+                ambiguous_attempt = (@outcome = 'UNCERTAIN')
             WHERE tenant_id = @tenant AND facility_id = @facility AND event_id = @event AND destination_id = @destination
             """, ct, [.. deliveryKey, ("receipt", receiptId), ("outcome", receipt.Outcome),
             ("reference", receipt.ExternalCommitRef ?? ""), ("reported", receipt.CommittedAtUtc),

@@ -44,12 +44,14 @@ public static class DirectDelivery
             return false;
         }
 
-        using var document = JsonDocument.Parse(body.ToArray(), new JsonDocumentOptions { AllowDuplicateProperties = false });
-        var result = document.RootElement;
-        return result.ValueKind == JsonValueKind.Object && ReadString(result, "schemaVersion") == "1.0" &&
-            ReadString(result, "resultId") == expected.ResultId && ReadString(result, "technicalStatus") == "ELIGIBLE" &&
-            result.TryGetProperty("revision", out var revision) && revision.ValueKind == JsonValueKind.Number &&
-            revision.TryGetInt32(out var number) && number == expected.Revision;
+        try
+        {
+            return JsonSerializer.Deserialize<EligibleResultV1>(body, WireJson.Options)?.Matches(expected) == true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     public static string? ReadString(JsonElement value, string name) =>

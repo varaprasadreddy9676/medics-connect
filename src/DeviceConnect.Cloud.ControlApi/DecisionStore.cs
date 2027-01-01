@@ -7,12 +7,22 @@ internal sealed partial class ReviewStore
     internal static async Task<Reply> ListAsync(NpgsqlTransaction tx, Principal p, Guid after, int limit, CancellationToken ct)
     {
         var items = await Rows(tx, """
-            SELECT j.raw_id, j.state, j.outcome_code, j.attempt_count, d.state
-            FROM dc.parse_job AS j LEFT JOIN dc.technical_decision AS d USING (tenant_id, facility_id, raw_id)
+            SELECT j.raw_id, j.state, j.outcome_code, j.attempt_count, d.state, v.state
+            FROM dc.parse_job AS j
+            LEFT JOIN dc.technical_decision AS d USING (tenant_id, facility_id, raw_id)
+            LEFT JOIN dc.parse_candidate AS c ON (c.tenant_id, c.facility_id, c.raw_id, c.attempt_id) =
+                (j.tenant_id, j.facility_id, j.raw_id, j.candidate_attempt_id)
+            LEFT JOIN dc.context_ref AS ref ON (ref.tenant_id, ref.facility_id, ref.issuer, ref.identifier) =
+                (c.tenant_id, c.facility_id, c.context_issuer, c.context_identifier)
+            LEFT JOIN dc.context_version AS v ON (v.tenant_id, v.facility_id, v.context_id, v.version) =
+                (ref.tenant_id, ref.facility_id, ref.context_id, ref.current_version)
             WHERE j.tenant_id = @tenant AND j.facility_id = @facility AND j.raw_id > @after
             ORDER BY j.raw_id LIMIT @limit
-            """, r => new ReviewSummary(r.GetGuid(0), r.IsDBNull(4) ? r.GetString(1) : r.GetString(4),
-            r.IsDBNull(2) ? null : r.GetString(2), r.GetInt32(3)), ct,
+            """, r =>
+            {
+                var state = ContextState(r.GetString(1), Text(r, 2), Text(r, 4), Text(r, 5));
+                return new ReviewSummary(r.GetGuid(0), state.Status, state.Reason, r.GetInt32(3));
+            }, ct,
             Scope(p, ("after", after), ("limit", limit + 1)));
         return Reply.Body(200, new
         {
@@ -28,11 +38,12 @@ internal sealed partial class ReviewStore
             return Reply.Error(404, "NOT_FOUND");
 
         var context = await ExactContextAsync(tx, p, row, false, ct);
+        var state = ContextState(row.JobState, row.Reason, row.Decision, context?.State);
         await AuditAsync(tx, p, id, "REVIEW_EVIDENCE_ACCESSED", ct);
         return Reply.Body(200, new
         {
-            reviewId = id, state = row.Decision ?? row.JobState,
-            expectedVersion = row.Version, reason = row.Reason, context,
+            reviewId = id, state = state.Status,
+            expectedVersion = row.Version, reason = state.Reason, context,
             evidence = new
             {
                 rawId = id, row.ReceiptId, row.AttemptId, row.Envelope.PayloadSha256,
@@ -183,6 +194,16 @@ internal sealed partial class ReviewStore
         code = $"iop.{side}", laterality = side, sourceField, valueOriginal = exactValue,
         valueDecimal = exactValue, unitOriginal = (string?)null, unitProfileDeclared = "mmHg"
     };
+
+    private static (string Status, string? Reason) ContextState(string jobState, string? jobReason, string? decision,
+        string? contextState)
+    {
+        if (decision is not null)
+            return (decision, jobReason);
+        if (jobState == "DONE" && jobReason == "AWAITING_REVIEW" && contextState != "ACTIVE")
+            return ("HELD", contextState == "CANCELLED" ? "CONTEXT_CANCELLED" : "CONTEXT_UNMATCHED");
+        return (jobState, jobReason);
+    }
 
     private static string? Text(System.Data.Common.DbDataReader row, int index) =>
         row.IsDBNull(index) ? null : row.GetString(index);

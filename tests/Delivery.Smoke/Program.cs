@@ -42,13 +42,48 @@ var one = contenders.OfType<DeliveryLease>().Single();
 Require(one.EventId == acceptedEvent && one.Attempt == 1, "Parallel claim was not exclusive.");
 Require(await worker.CompleteAsync(one, new SendObservation(SendOutcome.TransportAccepted, 204), cancellation),
     "2xx transport acceptance failed.");
-Require(await retryWorker.StateAsync(acceptedEvent, cancellation) == "TRANSPORT_ACCEPTED",
-    "HTTP 2xx was confused with application commit.");
+Require(await retryWorker.StateAsync(acceptedEvent, cancellation) == "TRANSPORT_ACCEPTED" &&
+    await retryWorker.HasUnresolvedApplicationAsync(acceptedEvent, cancellation),
+    "HTTP 2xx was confused with application commit or lost its unresolved evidence.");
 await retryWorker.SetDeadlineExpiredAsync(acceptedEvent, cancellation);
 Require(await worker.ClaimAsync(retryWorker.Scope, cancellation) is null &&
     await retryWorker.StateAsync(acceptedEvent, cancellation) == "UNCERTAIN",
     "An expired receipt wait did not become uncertain.");
 Console.WriteLine("PASS exclusive claims and transport acceptance wait, followed by uncertainty without a durable app receipt.");
+
+var lateAcceptedEvent = await retryWorker.AddEventAsync(cancellation);
+var lateAccepted = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
+    throw new InvalidOperationException("Expected a lease that completes after its deadline.");
+await retryWorker.SetDeadlineExpiredAsync(lateAcceptedEvent, cancellation);
+Require(await worker.CompleteAsync(lateAccepted, new SendObservation(SendOutcome.TransportAccepted, 200), cancellation) &&
+    await retryWorker.StateAsync(lateAcceptedEvent, cancellation) == "UNCERTAIN" &&
+    await retryWorker.HasUnresolvedApplicationAsync(lateAcceptedEvent, cancellation),
+    "2xx after delivery deadline lost its unresolved evidence.");
+var lateRetry = await retryWorker.SafeRetryAsync(control, lateAcceptedEvent, Guid.NewGuid(), cancellation);
+Require(lateRetry == "REQUEUED", "A documented idempotent route could not retry its unresolved event.");
+var lateRepeat = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
+    throw new InvalidOperationException("Expected an explicitly authorized late retry.");
+Require(lateRepeat.EventId == lateAcceptedEvent &&
+    await worker.CompleteAsync(lateRepeat, new SendObservation(SendOutcome.Rejected, 403), cancellation) &&
+    await retryWorker.StateAsync(lateAcceptedEvent, cancellation) == "UNCERTAIN",
+    "A later HTTP rejection incorrectly erased earlier unknown application evidence.");
+
+var legacyAcceptedEvent = await retryWorker.AddEventAsync(cancellation);
+var legacyAccepted = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
+    throw new InvalidOperationException("Expected a transport-only acceptance fixture.");
+Require(await worker.CompleteAsync(legacyAccepted, new SendObservation(SendOutcome.TransportAccepted, 204), cancellation),
+    "Transport fixture could not record acceptance.");
+await retryWorker.SimulateLegacyAmbiguityFlagAsync(legacyAcceptedEvent, cancellation);
+Require(await retryWorker.SafeRetryAsync(control, legacyAcceptedEvent, Guid.NewGuid(), cancellation) == "REQUEUED" &&
+    await retryWorker.HasUnresolvedApplicationAsync(legacyAcceptedEvent, cancellation),
+    "Requeue discarded transport acceptance evidence from a pre-existing row.");
+var legacyRepeat = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
+    throw new InvalidOperationException("Expected the requeued transport-only event.");
+Require(legacyRepeat.EventId == legacyAcceptedEvent &&
+    await worker.CompleteAsync(legacyRepeat, new SendObservation(SendOutcome.Rejected, 403), cancellation) &&
+    await retryWorker.StateAsync(legacyAcceptedEvent, cancellation) == "UNCERTAIN",
+    "A retry failed to preserve earlier transport-only evidence.");
+Console.WriteLine("PASS post-deadline 2xx and requeued earlier acceptance retain unknown application evidence.");
 
 var expiringEvent = await retryWorker.AddEventAsync(cancellation);
 var initial = await worker.ClaimAsync(retryWorker.Scope, cancellation) ??
@@ -190,6 +225,7 @@ internal sealed class FixtureAsync(NpgsqlDataSource admin, RouteScope scope, Gui
             var decisionId = Guid.NewGuid();
             var resultId = Guid.NewGuid();
             var eventId = Guid.NewGuid();
+            var receiptId = Guid.NewGuid();
             var contextIdentifier = $"TEST-CTX-{contextId:N}";
             var fixtureBytes = Encoding.ASCII.GetBytes($"DC1|MID=FIXTURE|CTX={contextIdentifier}|R=1.0|L=2.00\n");
             var raw = new RawEnvelope("1.0", rawId.ToString("D"), gatewayId.ToString("D"), assignmentId.ToString("D"),
@@ -199,6 +235,14 @@ internal sealed class FixtureAsync(NpgsqlDataSource admin, RouteScope scope, Gui
             var reference = new DirectEvent("1.0", eventId.ToString("D"), DirectDelivery.ReferenceSource,
                 DirectDelivery.EligibleEventType, $"results/{resultId:D}", WireJson.Utc(DateTimeOffset.UtcNow), "application/json",
                 new EventData(resultId.ToString("D"), 1, DirectDelivery.ResultPath(resultId.ToString("D"), 1)));
+            var represented = new EligibleResultV1("1.0", resultId.ToString("D"), 1, "ELIGIBLE", "not-supplied",
+                new VerifiedResultContextV1(contextId.ToString("D"), 1, "urn:dc:demo:order", contextIdentifier, "EXACT_VERIFIED"),
+                [
+                    new ResultObservationV1("iop.right", "right", "R", "1.0", "1.0", null, "mmHg"),
+                    new ResultObservationV1("iop.left", "left", "L", "2.00", "2.00", null, "mmHg"),
+                ], new ResultProvenanceV1(raw.RawId, receiptId.ToString("D"), ProfileLock, ProfileLock, "1.0.0", null,
+                    "device-time-not-provided", raw.ReceivedAtUtc, raw.ReceivedAtUtc, raw.GatewayId, raw.DeviceId,
+                    attemptId.ToString("D"), decisionId.ToString("D"), reference.Time, raw.PayloadSha256));
             await using var seed = Command(transaction, """
                 INSERT INTO dc.gateway_identity (tenant_id,facility_id,gateway_id,fingerprint)
                 VALUES (@tenant,@facility,@gateway,@fingerprint);
@@ -231,12 +275,9 @@ internal sealed class FixtureAsync(NpgsqlDataSource admin, RouteScope scope, Gui
                 """, ("gateway", gatewayId), ("fingerprint", WireJson.Sha256(gatewayId.ToByteArray())),
                 ("assignment", assignmentId), ("device", deviceId), ("profile", ProfileLock), ("raw", rawId),
                 ("envelope", JsonSerializer.Serialize(raw, WireJson.Options)), ("payload", fixtureBytes),
-                ("receipt", Guid.NewGuid()), ("context", contextId), ("context_identifier", contextIdentifier),
+                ("receipt", receiptId), ("context", contextId), ("context_identifier", contextIdentifier),
                 ("attempt", attemptId), ("decision", decisionId), ("actor", operatorId), ("result", resultId),
-                ("representation", JsonSerializer.Serialize(new
-                {
-                    schemaVersion = "1.0", resultId, revision = 1, technicalStatus = "ELIGIBLE",
-                })), ("event", eventId), ("event_type", DirectDelivery.EligibleEventType),
+                ("representation", JsonSerializer.Serialize(represented, WireJson.Options)), ("event", eventId), ("event_type", DirectDelivery.EligibleEventType),
                 ("event_body", JsonSerializer.SerializeToUtf8Bytes(reference, WireJson.Options)), ("attempt_limit", attemptLimit));
             await seed.ExecuteNonQueryAsync(cancellationToken);
             return eventId;
@@ -254,6 +295,18 @@ internal sealed class FixtureAsync(NpgsqlDataSource admin, RouteScope scope, Gui
             FROM dc.delivery WHERE tenant_id=@tenant AND facility_id=@facility
                 AND destination_id=@destination AND event_id=@event
             """, eventId, cancellationToken, ("seconds", seconds));
+
+    public Task<bool> HasUnresolvedApplicationAsync(Guid eventId, CancellationToken cancellationToken) =>
+        ScalarAsync<bool>(admin, """
+            SELECT ambiguous_attempt FROM dc.delivery WHERE tenant_id=@tenant AND facility_id=@facility
+                AND destination_id=@destination AND event_id=@event
+            """, eventId, cancellationToken);
+
+    public Task SimulateLegacyAmbiguityFlagAsync(Guid eventId, CancellationToken cancellationToken) =>
+        ExecuteAsync(admin, """
+            UPDATE dc.delivery SET ambiguous_attempt=false WHERE tenant_id=@tenant AND facility_id=@facility
+                AND destination_id=@destination AND event_id=@event
+            """, eventId, cancellationToken);
 
     public Task SetDeadlineExpiredAsync(Guid eventId, CancellationToken cancellationToken) =>
         ExecuteAsync(admin, """
