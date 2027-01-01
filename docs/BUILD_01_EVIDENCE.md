@@ -8,6 +8,7 @@
 | macOS 26.2 ARM64 and PostgreSQL 18, `3f7cc22` | 34 automated tests passed, including separately published parser 1.0.0 and 1.0.1. V1 contract, authenticated ingress, exact context and approval, and dispatcher smokes passed. |
 | macOS 26.2 ARM64 and PostgreSQL 18, `3a0ce61` test harness | The worker smoke passed with the explicitly pinned parser 1.0.0, including lease expiry and fencing, parser lock, MID collision holds, and retry recovery. |
 | GitHub Ubuntu, Windows and macOS, `122fa97` | Portable V1 contracts passed on all three platforms. [Hosted checks](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53116232242) |
+| GitHub Windows Server 2025 x64, `eac4dab` | Native service installation, signed configuration, offline ACK, journal retention across restart/uninstall, scoped local gRPC, denied restricted SCM access, and DPAPI passed. The COM adapter compiled with the service. Hardware COM and interactive Windows remain unverified. [Native job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53117671551/job/164485556078) |
 
 Reproduce with the [local phase batch](../scripts/test-build-01.sh) and
 [phase workflow](../.github/workflows/verify.yml). The real delayed and lost
