@@ -34,7 +34,7 @@ try {
     }
 
     if (-not (Get-LocalGroup -Name $OperatorGroup -ErrorAction SilentlyContinue)) {
-        New-LocalGroup -Name $OperatorGroup -Description 'Local start, stop and status for Device Connect Edge' | Out-Null
+        New-LocalGroup -Name $OperatorGroup -Description 'Device Connect Edge service control' | Out-Null
     }
     New-ProtectedDirectory $BinaryRoot $serviceSid ReadAndExecute
 
