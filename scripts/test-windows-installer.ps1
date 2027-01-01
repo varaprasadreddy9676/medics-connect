@@ -100,7 +100,14 @@ function Get-AuthorizedSetup {
     elseif ($ExpectedSignerThumbprint) {
         Confirm-ArtifactSignature -Path $fullPath | Out-Null
     }
-    return [pscustomobject]@{ Path = $fullPath; Version = $Version; SourceRevision = $revision; Artifacts = $artifacts }
+    $setupDigest = if ($RequireCandidateManifest) {
+        ($artifacts | Where-Object { $_.file -ceq 'DeviceConnectSetup.exe' }).sha256
+    } else {
+        (Get-FileHash -LiteralPath $fullPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    return [pscustomobject]@{
+        Path = $fullPath; Version = $Version; SourceRevision = $revision; Artifacts = $artifacts; SetupSha256 = $setupDigest
+    }
 }
 
 if ($RequireCandidateManifest -and (-not $ExpectedVersion -or -not $ExpectedSignerThumbprint)) {
@@ -134,9 +141,7 @@ if ($UpgradeSetup -or $UpgradeVersion) {
     }
     $upgrade = Get-AuthorizedSetup -Path $UpgradeSetup -Version $UpgradeVersion -ExpectedRevision $UpgradeSourceRevision
     $upgradePath = $upgrade.Path
-    if ($upgradePath -ieq $setupPath -or
-        (Get-FileHash -LiteralPath $upgradePath -Algorithm SHA256).Hash -eq
-        (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash) {
+    if ($upgradePath -ieq $setupPath -or $upgrade.SetupSha256 -ceq $baseline.SetupSha256) {
         throw 'Upgrade validation requires two distinct Setup artifacts.'
     }
 }
@@ -177,15 +182,34 @@ function Invoke-SetupButton {
     throw "The graphical setup did not expose its $Name action before the deadline."
 }
 
+function Open-VerifiedSetup {
+    param([Parameter(Mandatory)]$Candidate)
+
+    $stream = [IO.File]::Open($Candidate.Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant()
+        if ($digest -cne $Candidate.SetupSha256) { throw 'Setup changed after its candidate was validated.' }
+        if ($ExpectedSignerThumbprint) { Confirm-ArtifactSignature -Path $Candidate.Path | Out-Null }
+        return $stream
+    }
+    catch {
+        $stream.Dispose()
+        throw
+    }
+}
+
 function Invoke-Setup {
-    param([Parameter(Mandatory)][string]$Path, [string]$Operation)
+    param([Parameter(Mandatory)]$Candidate, [string]$Operation)
     $arguments = @('/norestart')
     if (-not $Interactive) {
         $arguments += '/quiet'
         if ($Operation) { $arguments += $Operation }
     }
-    $result = Start-Process -FilePath $Path -ArgumentList $arguments -PassThru
+    # Keep the confirmed bytes open without write or delete sharing through the Burn operation.
+    $setupLock = Open-VerifiedSetup -Candidate $Candidate
+    $result = $null
     try {
+        $result = Start-Process -FilePath $Candidate.Path -ArgumentList $arguments -PassThru
         if ($Interactive) {
             $action = switch ($Operation) {
                 '/repair' { 'Repair' }
@@ -198,7 +222,10 @@ function Invoke-Setup {
         if (-not $result.WaitForExit(300000)) { throw 'Windows Installer did not return a result within five minutes.' }
         if ($result.ExitCode -ne 0) { throw "Burn operation returned exit code $($result.ExitCode)." }
     }
-    finally { $result.Dispose() }
+    finally {
+        if ($result) { $result.Dispose() }
+        $setupLock.Dispose()
+    }
 }
 
 function Confirm-BootstrapInstalled {
@@ -276,7 +303,7 @@ function Write-InstallerEvidence {
     }
 }
 
-$activeSetup = $setupPath
+$activeCandidate = $baseline
 $activeVersion = $ExpectedVersion
 $activeRevision = $baseline.SourceRevision
 $verifiedRevisions = [Collections.Generic.HashSet[string]]::new()
@@ -289,7 +316,7 @@ $failedStage = $null
 $cleanup = 'not-required'
 $stage = 'install'
 try {
-    Invoke-Setup -Path $activeSetup
+    Invoke-Setup -Candidate $activeCandidate
     Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
     [IO.File]::WriteAllText($marker, 'Device Connect synthetic installer retention probe')
     $markerDigest = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
@@ -297,8 +324,8 @@ try {
 
     if ($upgradePath) {
         $stage = 'upgrade'
-        Invoke-Setup -Path $upgradePath
-        $activeSetup = $upgradePath
+        Invoke-Setup -Candidate $upgrade
+        $activeCandidate = $upgrade
         $activeVersion = $UpgradeVersion
         $activeRevision = $upgrade.SourceRevision
         Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
@@ -308,19 +335,19 @@ try {
     }
 
     $stage = 'repair'
-    Invoke-Setup -Path $activeSetup -Operation '/repair'
+    Invoke-Setup -Candidate $activeCandidate -Operation '/repair'
     Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
     Confirm-Retention
     $completed.Add($stage)
 
     $stage = 'uninstall'
-    Invoke-Setup -Path $activeSetup -Operation '/uninstall'
+    Invoke-Setup -Candidate $activeCandidate -Operation '/uninstall'
     Confirm-Uninstalled
     Confirm-Retention
     $completed.Add($stage)
 
     $stage = 'reinstall'
-    Invoke-Setup -Path $activeSetup
+    Invoke-Setup -Candidate $activeCandidate
     Confirm-BootstrapInstalled -Version $activeVersion -SourceRevision $activeRevision
     Confirm-Retention
     $completed.Add($stage)
@@ -333,7 +360,7 @@ finally {
     try {
         if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
             $cleanup = 'failed'
-            Invoke-Setup -Path $activeSetup -Operation '/uninstall'
+            Invoke-Setup -Candidate $activeCandidate -Operation '/uninstall'
             Confirm-Uninstalled
             if ($markerDigest) { Confirm-Retention }
             $cleanup = 'passed'

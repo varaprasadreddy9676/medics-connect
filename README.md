@@ -82,7 +82,9 @@ signed original and a newer signed build to exercise upgrade, repair,
 uninstall and reinstall with an exact synthetic retention marker. Keep
 each EXE in its release folder with the MSI and manifest. The check compares
 both artifacts with the manifest and independently verifies their trusted
-signatures before starting either installer.
+signatures before starting either installer. Every Setup launch rechecks the
+selected EXE and keeps it open without write or delete sharing for the
+duration of the operation.
 
 ```powershell
 ./scripts/test-windows-installer.ps1 -DisposableWindowsHost -Interactive -RequireCandidateManifest `
