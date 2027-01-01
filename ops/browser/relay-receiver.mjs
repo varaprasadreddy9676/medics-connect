@@ -36,7 +36,7 @@ try {
     args: ['--disable-background-networking', '--disable-component-update'],
   });
   await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
-  const page = context.pages()[0];
+  let page = context.pages()[0];
   page.setDefaultTimeout(10000);
   const shown = await page.goto(origin + '/workspace', { waitUntil: 'domcontentloaded' });
   assert.equal(shown.status(), 200);
@@ -89,7 +89,12 @@ try {
     await Promise.all([page.waitForEvent('requestfailed', isSave), save.click({ noWaitAfter: true })])
       .catch(() => { throw Error('The synthetic browser did not lose the selected Save response.'); });
     assert.ok(upstreamCommitted, 'The real receiver did not commit the selected Save before the response was lost.');
-    const recovered = await page.goto(origin + '/workspace', { waitUntil: 'domcontentloaded' });
+    // Chromium can still be navigating to its error page after requestfailed.
+    const recoveryPage = await context.newPage();
+    const recovered = await recoveryPage.goto(origin + '/workspace', { waitUntil: 'domcontentloaded' });
+    await page.close();
+    page = recoveryPage;
+    page.setDefaultTimeout(10000);
     assert.equal(recovered.status(), 200);
   } else {
     const saved = page.waitForResponse(response => isSave(response.request()));
