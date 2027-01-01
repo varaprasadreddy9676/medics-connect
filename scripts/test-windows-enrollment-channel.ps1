@@ -8,11 +8,16 @@ param(
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string]$ExpectedActivatedCertificateSha256,
     [DateTimeOffset]$CloudReceiptAfterUtc,
-    [switch]$ExpectIngressTlsRefusal
+    [switch]$ExpectIngressTlsRefusal,
+    [ValidateRange(1, 2147483647)]
+    [int]$ExpectedPendingCaptureCount
 )
 
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
+if ($PSBoundParameters.ContainsKey('ExpectedPendingCaptureCount') -and -not $ExpectIngressTlsRefusal) {
+    throw 'Use the pending capture count check only for the isolated ingress refusal rehearsal.'
+}
 Wait-DeviceConnectServiceState Running
 $service = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
 $image = if ($service.PathName -match '^"([^"]+)"$') { $Matches[1] } else { $service.PathName }
@@ -110,6 +115,14 @@ if ($ExpectIngressTlsRefusal) {
         if (-not $refused) { Start-Sleep -Milliseconds 500 }
     } until ($refused -or [DateTimeOffset]::UtcNow -ge $deadline)
     if (-not $refused) { throw 'The isolated ownership lane did not report the expected ingress TLS refusal.' }
+    if ($PSBoundParameters.ContainsKey('ExpectedPendingCaptureCount')) {
+        if ('pendingRecords' -notin $observed.Keys -or 'pendingBytes' -notin $observed.Keys -or
+            [long]$observed.pendingRecords -ne $ExpectedPendingCaptureCount -or [long]$observed.pendingBytes -le 0) {
+            throw 'The V2 journal did not report the expected retained pending count during ingress refusal.'
+        }
+        Write-Host 'The local service reported the expected retained V2 capture count during ingress refusal.'
+    }
+
     Write-Host 'The isolated ownership lane reported private ingress TLS refusal.'
 }
 

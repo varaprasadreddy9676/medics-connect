@@ -253,5 +253,10 @@ fixtures. Exercise enrollment, signed activation, freshness, capture and
 exact application receipt through the private ingress. Run the same bench
 script with a mismatched pin in a separately signed disposable assignment and
 `-ExpectIngressTlsRefusal`. Confirm the ownership lane reports a TLS refusal
-and the isolated cloud has no receipt for that attempt. Site instrument qualification
-uses the approved instrument's protocol and physical-identity evidence.
+and the isolated cloud has no receipt for that attempt. If the same disposable
+assignment lane already holds a known number of pending V2 captures, add
+`-ExpectedPendingCaptureCount N` to verify the local admin probe still reports
+that count and a positive byte count during ingress refusal. This checks
+already-retained evidence while acquisition is held. Site instrument
+qualification uses the approved instrument's protocol and physical-identity
+evidence.

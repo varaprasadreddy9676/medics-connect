@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using DeviceConnect.Edge.Capture;
 using DeviceConnect.Edge.Core;
 using DeviceConnect.Edge.Core.Transport;
 using DeviceConnect.Edge.LocalStatus;
@@ -17,6 +18,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
 {
     private readonly object journalAccess = new();
     private EdgeJournal? journal;
+    private SyntheticCaptureJournal? captureJournal;
     private volatile string effectiveAssignmentFingerprint = "";
     private volatile string effectiveEnrolledCertificateSha256 = "";
     private volatile string configurationState = "CHECKING";
@@ -36,15 +38,17 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         var (assignment, active) = prepared;
         effectiveEnrolledCertificateSha256 = assignment.FacilityId is not null ? assignment.GatewayCertificateSha256 : "";
         configurationState = "BOUND";
-        lock (journalAccess)
-            journal = active;
-
         using var lease = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         var remaining = assignment.ExpiresAtUtc - DateTimeOffset.UtcNow;
         lease.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
         try
         {
             var capture = WindowsCaptureWorkflow.IsConfigured(assignment);
+            if (!capture)
+            {
+                lock (journalAccess)
+                    journal = active;
+            }
             if (assignment.ReadyFile is not null && (capture || !WindowsOwnershipBinding.IsRequired))
             {
                 ownershipState = "HELD";
@@ -65,12 +69,26 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                     captureStatus = WindowsCaptureObservation.Held("CAPTURE_V1_HISTORY_REQUIRES_NEW_GENERATION");
                     return;
                 }
-                await AcquireWithOwnershipAsync(assignment, active, lease.Token, capture: true);
+                SyntheticCaptureJournal localCapture;
+                try
+                {
+                    localCapture = WindowsCaptureWorkflow.OpenJournal(assignment);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                    CryptographicException or SqliteException or InvalidDataException)
+                {
+                    ownershipState = "HELD";
+                    captureStatus = WindowsCaptureObservation.Held("CAPTURE_JOURNAL_UNAVAILABLE");
+                    return;
+                }
+                lock (journalAccess)
+                    captureJournal = localCapture;
+                await AcquireWithOwnershipAsync(assignment, active, lease.Token, localCapture);
             }
             else
             {
                 await Task.WhenAll(WindowsOwnershipBinding.IsRequired
-                        ? AcquireWithOwnershipAsync(assignment, active, lease.Token, capture: false)
+                        ? AcquireWithOwnershipAsync(assignment, active, lease.Token)
                         : AcquireAsync(assignment, active, lease.Token),
                     UploadAsync(assignment, active, lease.Token));
             }
@@ -83,6 +101,8 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
             lock (journalAccess)
             {
                 journal = null;
+                captureJournal?.Dispose();
+                captureJournal = null;
                 active.Dispose();
             }
             if (!shutdown.IsCancellationRequested && lease.IsCancellationRequested)
@@ -343,8 +363,9 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
     }
 
     private async Task AcquireWithOwnershipAsync(Assignment assignment, EdgeJournal journal,
-        CancellationToken shutdown, bool capture)
+        CancellationToken shutdown, SyntheticCaptureJournal? localCapture = null)
     {
+        var capture = localCapture is not null;
         ownershipState = "WAITING_FOR_FRESHNESS";
         while (!shutdown.IsCancellationRequested)
         {
@@ -369,9 +390,9 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                     var monitor = WatchLeaseAsync(sessionLifetime.Token);
                     try
                     {
-                        if (capture)
+                        if (localCapture is not null)
                         {
-                            await WindowsCaptureWorkflow.RunAsync(assignment, binding, ownership, stream!, http,
+                            await WindowsCaptureWorkflow.RunAsync(assignment, binding, ownership, localCapture, stream!, http,
                                 update => captureStatus = update, sessionLifetime.Token);
                         }
                         else if (inbox is not null && assignment.ReadyFile is { } ready)
@@ -585,8 +606,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         {
             try
             {
-                if (journal is not null)
-                    measurements = journal.GetStatus();
+                measurements = captureJournal?.GetStatus() ?? journal?.GetStatus();
             }
             catch (Exception error) when (error is SqliteException or IOException)
             {
@@ -595,8 +615,6 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         }
 
         var observation = captureStatus;
-        if (observation is not null)
-            measurements = observation.Journal;
         var snapshot = new StatusSnapshot
         {
             SampledAtUtc = DateTimeOffset.UtcNow.ToString("O"),
