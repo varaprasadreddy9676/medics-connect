@@ -21,6 +21,8 @@ if (args is ["--install-enrollment-trust", var bundleDirectory])
     return WindowsEnrollmentTrustInstaller.Install(bundleDirectory);
 if (args is ["--enrollment-status"])
     return await WindowsEnrollmentPipe.RunClientAsync(redeem: false);
+if (args is ["--maintenance-readiness", var expectedAssignment])
+    return await WindowsMaintenanceReadiness.PrintAsync(expectedAssignment);
 if (args is ["--redeem-enrollment"])
     return await WindowsEnrollmentPipe.RunClientAsync(redeem: true);
 if (args.Length != 0)

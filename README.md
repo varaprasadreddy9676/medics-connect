@@ -108,6 +108,9 @@ For a pilot that uses a USB serial adapter on Windows, the
 records Windows enumeration, driver version and COM port before and after
 reattachment. Add this report to the actual instrument and HIS qualification.
 
+For site maintenance on an enrolled gateway, use the
+[V2 drain observation](docs/build-02/OFFLINE_OWNERSHIP_AND_RECOVERY.md#check-v2-drain-before-windows-maintenance).
+
 On the intended Windows gateway, run the
 [V2 spool sizing probe](docs/build-06/EDGE_SPOOL_SIZING.md#measure-the-v2-pilot-journal)
 with the site's observed capture rate and approved backlog window.

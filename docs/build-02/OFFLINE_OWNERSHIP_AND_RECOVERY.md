@@ -74,6 +74,26 @@ proof includes the challenge, gateway, grant digest, trust epoch,
 database-observed UTC time and bounded expiration. Gateway code verifies
 the distinct freshness signer and the nonce before using this proof.
 
+## Check V2 drain before Windows maintenance
+
+After the site stops new capture requests and releases the device through its
+approved procedure, run the read-only command on the assigned gateway. Use
+the installed service executable and the exact SHA-256 of the approved
+effective assignment package.
+
+```powershell
+& "$env:ProgramFiles\Device Connect\Edge\DeviceConnect.Edge.WindowsService.exe" `
+  --maintenance-readiness $ExpectedAssignmentSha256
+```
+
+The command reads current counts through the authenticated local status pipe.
+`DRAIN_OBSERVED` means the same assignment had no pending cloud receipts,
+unsettled commands, held frames, uncertain outcomes or active capture session
+at the sample time. Other outcomes identify work, review, an active session
+or unavailable evidence. Keep capture paused during maintenance. This
+command observes the current state and leaves service and device control with
+the authorized site operator.
+
 ## Windows USB serial attachment check
 
 Use the selected Windows x64 bench with the approved instrument and adapter,

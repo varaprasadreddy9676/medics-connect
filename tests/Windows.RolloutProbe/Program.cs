@@ -67,6 +67,26 @@ Require(WindowsRolloutStage.Observe(missingJournal, action, oldArchive, now) is 
 var changedOwner = status.Clone();
 changedOwner.CaptureSessionId = Guid.NewGuid().ToString("D");
 Require(WindowsRolloutStage.Observe(changedOwner, action, oldArchive, now) is null, "new session is held");
+var drain = status.Clone();
+drain.UnsettledCaptureCommands = 0;
+drain.UncertainCaptureCommands = 0;
+drain.HeldCaptureFrames = 0;
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "CAPTURE_WORK_PENDING", "pending receipts prevent a drain observation");
+drain.PendingRecords = 0;
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "CAPTURE_SESSION_ACTIVE", "an open capture session is explicit");
+drain.CaptureSessionId = "";
+drain.AcquisitionState = "RECONNECT_WAIT";
+drain.UncertainCaptureCommands = 1;
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "CAPTURE_REVIEW_REQUIRED", "uncertain outcomes remain visible");
+drain.UncertainCaptureCommands = 0;
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "DRAIN_OBSERVED", "known empty and inactive V2 journal");
+Require(WindowsMaintenanceReadiness.Observe(drain, WireJson.Sha256("other assignment"u8), now).Outcome ==
+    "CAPTURE_STATUS_UNVERIFIED", "drain belongs to the approved assignment");
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now.AddSeconds(6)).Outcome ==
+    "CAPTURE_STATUS_UNVERIFIED", "stale drain observation cannot pass");
+drain.ClearHeldCaptureFrames();
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "CAPTURE_STATUS_UNVERIFIED",
+    "a missing journal counter is not a measured zero");
 Console.WriteLine("PASS Windows synthetic rollout signer, exact profile bytes, stale generation and owner evidence gates.");
 
 static X509Certificate2 Certificate(string name, DateTimeOffset now)
