@@ -59,7 +59,7 @@ internal static class DirectConsumerWorkspace
                 return Results.StatusCode(403);
             http.Response.Headers.ContentSecurityPolicy =
                 "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
-            http.Response.Headers["Referrer-Policy"] = "no-referrer";
+            http.Response.Headers["Referrer-Policy"] = "same-origin";
             http.Response.Headers["X-Content-Type-Options"] = "nosniff";
             try
             {

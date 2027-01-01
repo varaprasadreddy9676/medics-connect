@@ -67,7 +67,11 @@ try {
     const saved = page.waitForResponse(response => response.url() === origin + '/workspace/save' &&
       response.request().method() === 'POST');
     await page.getByRole('button', { name: 'Save result', exact: true }).click();
-    assert.equal((await saved).status(), 303);
+    const saveResponse = await saved;
+    assert.equal(saveResponse.status(), 303, JSON.stringify({
+      originMatches: (await saveResponse.request().headerValue('origin')) === origin,
+      sameOriginRequest: (await saveResponse.request().headerValue('sec-fetch-site')) === 'same-origin',
+    }));
     await evidence.getByText('Result committed', { exact: true }).waitFor();
     const receipt = await evidence.locator('code').innerText();
     assert.match(receipt, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
