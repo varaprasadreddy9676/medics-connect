@@ -108,6 +108,15 @@ internal static class ProtectedRelayFiles
         return bytes;
     }
 
+    internal static byte[] ReadInboxKey(string folder)
+    {
+        var key = Read(folder, "inbox.key", 32);
+        if (key.Length == 32)
+            return key;
+        CryptographicOperations.ZeroMemory(key);
+        throw new InvalidDataException("The relay journal key must be exactly 32 bytes.");
+    }
+
     internal static X509Certificate2 Certificate(string folder, string name) =>
         X509CertificateLoader.LoadCertificate(Read(folder, name, 8192));
 

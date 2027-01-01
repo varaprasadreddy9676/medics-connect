@@ -117,7 +117,18 @@ receiver_ready() {
 }
 step=receiver-readiness
 receiver_ready
-timeout 600 "${compose[@]}" up -d --build --no-deps relay-fixture-runner
+step=relay-configuration-preflight
+timeout 600 "${compose[@]}" up --build --no-start --no-deps relay-fixture-runner
+runner=$("${compose[@]}" ps -a -q relay-fixture-runner)
+[[ -n "$runner" ]]
+runner_image=$(docker inspect -f '{{.Image}}' "$runner")
+timeout 20 docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+    --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
+    --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly" \
+    --mount "type=bind,src=$scratch/relay-state,dst=/data,readonly" --entrypoint dotnet "$runner_image" \
+    /app/DeviceConnect.Relay.dll --check-config /configuration | grep -Fqx RELAY_REFERENCE_CONFIGURATION_VALID
+[[ -z "$(find "$scratch/relay-state" -mindepth 1 -print -quit)" ]]
+timeout 25 "${compose[@]}" start relay-fixture-runner
 
 
 wait_for_sqlite() {

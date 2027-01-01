@@ -10,9 +10,11 @@ using DeviceConnect.Relay.Receipts;
 using Microsoft.Data.Sqlite;
 
 var reconcileOnly = args is ["--reference", _, "--reconcile-only"];
-if ((!reconcileOnly && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
+var checkConfig = args is ["--check-config", _];
+if ((!reconcileOnly && !checkConfig && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
 {
     Console.Error.WriteLine("Usage on Linux: DeviceConnect.Relay --reference <protected-config-directory> [--reconcile-only]");
+    Console.Error.WriteLine("                 DeviceConnect.Relay --check-config <protected-config-directory>");
     return 2;
 }
 var folder = args[1];
@@ -33,6 +35,30 @@ try
     var clock = TimeProvider.System;
     var options = ProtectedRelayFiles.Load(folder, clock.GetUtcNow());
     ProtectedRelayFiles.CheckStateFiles(options.StateDirectory);
+    using var cloudIssuer = ProtectedRelayFiles.Certificate(folder, "cloud-ca.cer");
+    using var targetIssuer = ProtectedRelayFiles.Certificate(folder, "target-ca.cer");
+    if (cloudIssuer.RawData.AsSpan().SequenceEqual(targetIssuer.RawData) ||
+        RelayTargetProof.PublicKeySha256(cloudIssuer) == RelayTargetProof.PublicKeySha256(targetIssuer))
+        throw new CryptographicException("The reference relay requires independent cloud and target trust roots.");
+    using var cloudIdentity = ProtectedRelayFiles.ClientCertificate(folder, "cloud", options.CloudCertificateSha256);
+    using var targetIdentity = ProtectedRelayFiles.ClientCertificate(folder, "target", options.TargetCertificateSha256);
+    if (RelayTargetProof.PublicKeySha256(cloudIdentity) == RelayTargetProof.PublicKeySha256(targetIdentity))
+        throw new CryptographicException("The reference relay requires independent cloud and target client keys.");
+
+    if (checkConfig)
+    {
+        if (options.TargetReceiptSignerSha256 is null)
+            throw new InvalidDataException("The receiving application requires a pinned receipt signer.");
+        var now = clock.GetUtcNow().UtcDateTime;
+        foreach (var identity in new[] { cloudIssuer, targetIssuer, cloudIdentity, targetIdentity })
+            if (identity.NotBefore.ToUniversalTime() > now || identity.NotAfter.ToUniversalTime() <= now)
+                throw new CryptographicException("A configured relay certificate is outside its validity window.");
+        var candidateKey = ProtectedRelayFiles.ReadInboxKey(folder);
+        CryptographicOperations.ZeroMemory(candidateKey);
+        Console.WriteLine("RELAY_REFERENCE_CONFIGURATION_VALID");
+        return 0;
+    }
+
     var format = new FileStreamOptions
     {
         Mode = FileMode.OpenOrCreate, Access = FileAccess.ReadWrite, Share = FileShare.None,
@@ -51,16 +77,6 @@ try
         database.Flush(flushToDisk: true);
     }
 
-    using var cloudIssuer = ProtectedRelayFiles.Certificate(folder, "cloud-ca.cer");
-    using var targetIssuer = ProtectedRelayFiles.Certificate(folder, "target-ca.cer");
-    if (cloudIssuer.RawData.AsSpan().SequenceEqual(targetIssuer.RawData) ||
-        RelayTargetProof.PublicKeySha256(cloudIssuer) == RelayTargetProof.PublicKeySha256(targetIssuer))
-        throw new CryptographicException("The reference relay requires independent cloud and target trust roots.");
-    using var cloudIdentity = ProtectedRelayFiles.ClientCertificate(folder, "cloud", options.CloudCertificateSha256);
-    using var targetIdentity = ProtectedRelayFiles.ClientCertificate(folder, "target", options.TargetCertificateSha256);
-    if (RelayTargetProof.PublicKeySha256(cloudIdentity) == RelayTargetProof.PublicKeySha256(targetIdentity))
-        throw new CryptographicException("The reference relay requires independent cloud and target client keys.");
-
     using var cloudHttp = RelayHttps.Create(options.CloudOrigin, cloudIssuer, cloudIdentity);
     using var targetHttp = RelayHttps.Create(options.TargetEndpoint, targetIssuer, targetIdentity,
         IPAddress.Parse(options.TargetAddress), options.TargetServerSha256);
@@ -69,7 +85,7 @@ try
     RelayInbox? journal = null;
     var verifier = new ReferenceApplicationVerifier(options.TargetReceiptSignerSha256, RelayTargetProof.PublicKeySha256(cloudIdentity),
         clock, id => journal?.ReadCloudAcceptedHandoff(id));
-    var key = ProtectedRelayFiles.Read(folder, "inbox.key", 32);
+    var key = ProtectedRelayFiles.ReadInboxKey(folder);
     try
     {
         journal = new RelayInbox(dbPath, options.Binding, key, clock, verifier);

@@ -178,6 +178,57 @@ def validate_worker_mount(service, secret_root, name):
             "Worker IPC must reference a dedicated parser directory.")
 
 
+def validate_runtime(service, name, uid, assembly, command, pids_limit):
+    require(re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", service["image"]), f"{name} image requires an immutable digest.")
+    require(set(service) <= SERVICE_KEYS and service["user"] == f"{uid}:{uid}"
+            and service.get("read_only") is True and service.get("cap_drop") == ["ALL"]
+            and service.get("security_opt") == ["no-new-privileges:true"]
+            and service.get("tmpfs") == ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+            and service.get("logging") == {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}
+            and service.get("entrypoint") == ["dotnet", f"/app/{assembly}.dll"]
+            and (service.get("command") or []) == command and service.get("working_dir") == "/app",
+            f"{name} runtime privileges or executable differ from the private baseline.")
+    require(service.get("init") is True and service.get("restart") == "unless-stopped"
+            and service.get("stop_grace_period") == "35s" and service.get("cpus") == 1
+            and str(service.get("mem_limit")) == "536870912"
+            and service.get("pids_limit") == pids_limit,
+            f"{name} resource limits or lifecycle differ from the private baseline.")
+
+
+def validate_site_relay_reference(plan):
+    require(set(plan) <= {"name", "services", "networks"} and set(plan["services"]) == {"relay_site_reference"},
+            "The site reference relay must run in a standalone project.")
+    service = plan["services"]["relay_site_reference"]
+    validate_runtime(service, "Site reference relay", 16546, "DeviceConnect.Relay", ["--reference", "/configuration"], 96)
+    require(not any(service.get(key) for key in ("environment", "ports", "secrets", "group_add")),
+            "The site reference relay must have no ports, environment overrides, or extra privileges.")
+
+    networks = plan["networks"]
+    required_networks = {"relay_uplink", "relay_target"}
+    require(set(networks) == required_networks and set(service["networks"]) == required_networks
+            and not any(service["networks"].values())
+            and all(network.get("external") is True and set(network) <= {"name", "external", "ipam"}
+                    and not network.get("ipam") and network.get("name") for network in networks.values())
+            and len({network["name"] for network in networks.values()}) == 2,
+            "The relay uplink and receiving networks must be distinct external networks.")
+
+    mounts = service["volumes"]
+    require(len(mounts) == 2 and {mount.get("target") for mount in mounts} == {"/configuration", "/data"},
+            "The site reference relay requires exactly its configuration and data mounts.")
+    sources = {}
+    for mount in mounts:
+        target = mount["target"]
+        require(set(mount) <= {"type", "source", "target", "read_only", "bind"} and mount["type"] == "bind"
+                and mount.get("read_only", False) is (target == "/configuration")
+                and mount.get("bind") in ({}, {"create_host_path": False}),
+                "The site relay requires an existing read-only configuration and writable data bind.")
+        sources[target] = mounted_path(mount["source"])
+    configuration, data = sources["/configuration"], sources["/data"]
+    require(configuration != data and configuration not in data.parents and data not in configuration.parents
+            and all(len(path.parts) >= 4 for path in sources.values()),
+            "The configuration and data mounts must be dedicated nonoverlapping directories.")
+
+
 def validate(plan):
     services = plan["services"]
     networks = plan["networks"]
@@ -208,21 +259,8 @@ def validate(plan):
     require(len(roots) == 1 and PurePosixPath("/") not in roots, "Use one dedicated external secret root.")
 
     for name, service in services.items():
-        require(re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", service["image"]), f"{name} image requires an immutable digest.")
         uid = {"ingress": 16541, "control": 16542, "worker": 16543, "capture_worker": 16544, "relay": 16545}[name]
-        require(set(service) <= SERVICE_KEYS and service["user"] == f"{uid}:{uid}"
-                and service.get("read_only") is True and service.get("cap_drop") == ["ALL"]
-                and service.get("security_opt") == ["no-new-privileges:true"]
-                and service.get("tmpfs") == ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
-                and service.get("logging") == {"driver": "local", "options": {"max-size": "10m", "max-file": "3"}}
-                and service.get("entrypoint") == ["dotnet", f"/app/{IMAGES[name]}.dll"]
-                and not service.get("command") and service.get("working_dir") == "/app",
-                f"{name} runtime privileges or executable differ from the private baseline.")
-        require(service.get("init") is True and service.get("restart") == "unless-stopped"
-                and service.get("stop_grace_period") == "35s" and service.get("cpus") == 1
-                and str(service.get("mem_limit")) == "536870912"
-                and service.get("pids_limit") == (96 if name in WORKER_GROUPS else 128),
-                f"{name} resource limits or lifecycle differ from the private baseline.")
+        validate_runtime(service, name, uid, IMAGES[name], [], 96 if name in WORKER_GROUPS else 128)
         require(set(service["networks"]) == {f"{name}_private"} and not any(service["networks"].values()),
                 f"{name} must use its own private network without overrides.")
         expected = {source: "/app/appsettings.Production.json" if source.endswith("_settings") else f"/run/secrets/{source}"
@@ -246,7 +284,14 @@ def validate(plan):
 
 if __name__ == "__main__":
     try:
-        validate(json.load(sys.stdin))
+        options = sys.argv[1:]
+        require(options in ([], ["--site-relay-reference"]), "Use --site-relay-reference for the standalone model.")
+        model = json.load(sys.stdin)
+        if options:
+            validate_site_relay_reference(model)
+            print("PASS standalone site relay reference model: separate networks and protected mount layout.")
+        else:
+            validate(model)
+            print("PASS private deployment model: pinned images, loopback listeners, separated roles, networks and file-based secrets.")
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         raise SystemExit("Invalid private deployment plan. Supply the resolved JSON Compose model.") from None
-    print("PASS private deployment model: pinned images, loopback listeners, separated roles, networks and file-based secrets.")

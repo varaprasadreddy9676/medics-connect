@@ -246,6 +246,42 @@ describes the synthetic Save and recovery evidence. Qualify the site's
 actual receiving adapter, signed application receipt and ambiguity
 workflow independently before sending live results.
 
+## Stage the site-side reference relay
+
+Use `ops/production/compose.relay-site-reference.yaml` as a separate
+deployment on an authorized Linux site host. It runs the existing
+synthetic reference relay. Set the digest and distinct uplink and receiving
+network names using `ops/production/relay-site-reference.env.example`.
+Apply the site's outbound allowlists to both networks and keep them
+separate from the cloud API deployment network.
+
+Prepare a protected configuration directory and a separate private
+journal directory before rendering. Give the relay identity, UID 16546, mode 0700 access to both directories. Place the exact `relay.json`,
+the separate cloud and target CA and client credential bundles, and the
+32-byte journal key in the configuration directory with access only for
+that identity. Keep the receiving application's signing key exclusively
+with the receiving application. Configure `stateDirectory` as `/data`
+inside the container and pin the approved target certificate and
+application receipt signer in the relay configuration. Keep the journal
+key and retained journal available for approved restore and reconciliation.
+
+```bash
+set -euo pipefail
+site=/etc/device-connect/site-relay-reference.env
+relay=(docker compose --env-file "$site" -f ops/production/compose.relay-site-reference.yaml)
+"${relay[@]}" config --format json | python3 ops/production/verify-plan.py --site-relay-reference
+"${relay[@]}" run --rm --no-deps relay_site_reference --check-config /configuration
+```
+
+The offline preflight reads the protected files, checks the configured
+scope, pins and certificate validity, and returns before opening the SQLite
+journal or connecting to either endpoint. The cloud grant, remote
+certificate chains and a signed receiving outcome require the separate
+[private reference journey](../build-04/RELAY_PRIVATE_REFERENCE.md).
+The reference relay accepts only synthetic configuration and the reference
+HTTPS target contract. Qualify a site adapter against the approved HIS
+contract before routing actual pilot results.
+
 ## Backups, recovery and operational data
 
 The site DBA owns encrypted PostgreSQL base backups and protected WAL

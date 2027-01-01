@@ -9,7 +9,10 @@ GNU timeout:
 ```
 
 The launcher builds the existing cloud relay API, Linux relay, and independent
-`DeviceConnect.Consumer.RelayReference` receiving application. It creates a
+`DeviceConnect.Consumer.RelayReference` receiving application. Before the
+runner starts, the launcher checks its protected configuration with both
+mounts read-only and container networking disabled. It verifies the state
+directory is still empty before starting the normal runner. It creates a
 disposable PostgreSQL database and scopes one synthetic event to one enrolled
 relay, destination and exact route epoch. It creates separate cloud and target
 CAs, distinct relay client certificates for each side, one operator certificate

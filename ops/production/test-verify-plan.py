@@ -22,7 +22,10 @@ def resolved_plan(compose, environment, env_file, *overlays):
 
 
 def verify(plan):
-    return subprocess.run([sys.executable, str(HERE / "verify-plan.py")], input=json.dumps(plan),
+    args = [sys.executable, str(HERE / "verify-plan.py")]
+    if "relay_site_reference" in plan["services"]:
+        args.append("--site-relay-reference")
+    return subprocess.run(args, input=json.dumps(plan),
                           text=True, capture_output=True, timeout=10)
 
 
@@ -61,9 +64,15 @@ def main():
         worker = resolved_plan(compose, environment, env_file, "worker")
         capture = resolved_plan(compose, environment, env_file, "capture")
         relay = resolved_plan(compose, environment, env_file, "capture", "relay")
+        site_env = root / "site-relay.env"
+        site_env.write_text((HERE / "relay-site-reference.env.example").read_text().replace(
+            "DC_SITE_RELAY_IMAGE=\n", f"DC_SITE_RELAY_IMAGE=example.invalid/reference@sha256:{DUMMY_DIGEST}\n"))
+        site_relay = json.loads(subprocess.check_output(
+            [*compose, "--env-file", str(site_env), "-f", str(HERE / "compose.relay-site-reference.yaml"),
+             "config", "--format", "json"], env=environment, timeout=20))
     for label, model in (("ingress/control", base), ("ingress/control and scoped worker", worker),
                          ("ingress/control and scoped capture worker", capture),
-                         ("capture and private relay", relay)):
+                         ("capture and private relay", relay), ("standalone site reference relay", site_relay)):
         result = verify(model)
         if result.returncode or not result.stdout.startswith("PASS"):
             raise AssertionError(f"Checked-in {label} profile did not pass. {result.stderr}")
@@ -132,6 +141,12 @@ def main():
          relay["secrets"]["gateway_ca"]["file"], "role-specific paths"),
         ("relay without correction intake", relay, control + ("environment", "DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2"),
          "false", "environment differs"),
+        ("merged site reference networks", site_relay, ("networks", "relay_target", "name"),
+         site_relay["networks"]["relay_uplink"]["name"], "distinct external networks"),
+        ("site reference exposed port", site_relay, ("services", "relay_site_reference", "ports"),
+         ["8445:8445"], "must have no ports"),
+        ("site reference writable configuration", site_relay,
+         ("services", "relay_site_reference", "volumes", 0, "read_only"), False, "read-only configuration"),
     ]
     key = "DC_INGRESS_DATABASE"
     dsn = base["services"]["ingress"]["environment"][key]
