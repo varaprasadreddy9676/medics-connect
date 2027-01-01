@@ -34,7 +34,11 @@ fi
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/dc-direct-capture.XXXXXX")
 browser_image="dc-direct-capture-browser:${scratch##*.}"
+restored_database=
 cleanup() {
+    if [[ -n $restored_database ]]; then
+        "${caller[@]}" exec -T postgres dropdb --if-exists -U dc_migrator "$restored_database" >/dev/null 2>&1 || true
+    fi
     docker image rm "$browser_image" >/dev/null 2>&1 || true
     rm -rf -- "$scratch"
 }
@@ -62,5 +66,24 @@ export DC_TEST_HIS_CAPTURE_PUBLICATION_FILE="$scratch/publication.json"
 receipt=$(browser "$decision")
 python3 -B ops/capture/verify-direct-receipt.py "$scratch/publication.json" "$receipt" "$decision" -- "${caller[@]}"
 route=$(python3 -B -c 'import json; print(json.load(open(".dev/capture/direct/fixture.json"))["routeId"])')
-python3 -B ops/capture/check-pilot-evidence-fixture.py direct "$scratch/publication.json" "$route" "$decision" "$receipt" -- \
-    "${caller[@]}" exec -T postgres psql -X -qAt -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect
+evidence=(python3 -B ops/capture/check-pilot-evidence-fixture.py direct "$scratch/publication.json" "$route" "$decision" "$receipt")
+postgres=("${caller[@]}" exec -T postgres)
+psql=(psql -X -qAt -v ON_ERROR_STOP=1 -U dc_migrator)
+if [[ $decision == save ]]; then
+    "${evidence[@]}" --snapshot "$scratch/original.json" -- "${postgres[@]}" "${psql[@]}" -d device_connect
+    "${postgres[@]}" pg_dump -U dc_migrator -d device_connect --format=custom --lock-wait-timeout=10s > "$scratch/pilot.dump"
+    target=$(python3 -B -c 'from uuid import uuid4; print("dc_direct_restore_" + uuid4().hex)')
+    "${postgres[@]}" createdb -U dc_migrator "$target"
+    restored_database=$target
+    "${postgres[@]}" pg_restore -U dc_migrator -d "$restored_database" --single-transaction --exit-on-error < "$scratch/pilot.dump"
+    "${evidence[@]}" --snapshot "$scratch/restored.json" -- "${postgres[@]}" "${psql[@]}" -d "$restored_database"
+    cmp -s "$scratch/original.json" "$scratch/restored.json" || {
+        echo 'Restored PostgreSQL receipt evidence or pending work differs from the source.' >&2
+        exit 1
+    }
+    "${postgres[@]}" dropdb -U dc_migrator "$restored_database"
+    restored_database=
+    printf 'PASS direct PostgreSQL restore preserved the exact signed receipt and scoped pending work.\n'
+else
+    "${evidence[@]}" -- "${postgres[@]}" "${psql[@]}" -d device_connect
+fi

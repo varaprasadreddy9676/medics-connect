@@ -40,13 +40,22 @@ def canonical_id(value):
 
 
 def main():
-    require(len(sys.argv) >= 8 and sys.argv[6] == "--" and
+    require(len(sys.argv) >= 8 and
             os.environ.get("COMPOSE_PROJECT_NAME") == "device-connect-capture-smoke",
             "Use the protected evidence checker only from the disposable capture stack.")
     route, manifest_path, route_id, decision, receipt_id = sys.argv[1:6]
     require(route in ("direct", "relay") and decision in ("save", "reject") and
             os.environ.get(f"DC_HIS_CAPTURE_{route.upper()}_FIXTURE") == "1" and
             (route == "direct" or decision == "save"), "Use an opted-in fixture and its expected outcome.")
+    command_start = 6
+    snapshot = None
+    if sys.argv[command_start] == "--snapshot":
+        require(route == "direct" and decision == "save" and len(sys.argv) >= 10,
+                "Only a confirmed disposable direct capture can produce a restore comparison.")
+        snapshot = Path(sys.argv[7])
+        command_start += 2
+    require(sys.argv[command_start] == "--" and len(sys.argv) > command_start + 1,
+            "Supply the disposable PostgreSQL command.")
     receipt = canonical_id(receipt_id)
     with Path(manifest_path).open("rb") as source:
         data = source.read(4097)
@@ -59,7 +68,7 @@ def main():
                  "raw": raw, "event": event, "route_kind": route}
 
     def query(sql, bindings):
-        command = sys.argv[7:]
+        command = sys.argv[command_start + 1:]
         for key, value in bindings.items():
             command += ["-v", f"{key}={value}"]
         result = subprocess.run(command, input=sql, text=True, capture_output=True, timeout=15)
@@ -72,7 +81,13 @@ def main():
     window = json.loads(query(WINDOW, variables))
     measurement = json.loads(query(pilot.route_query("pilot-load.sql", route), {**variables, **window}))
     receipt_sql = pilot.route_query("pilot-restore-evidence.sql", route)
-    receipt_evidence = query(receipt_sql + "\nROLLBACK;\n", variables).strip()
+    pending_sql = pilot.route_query("pilot-restore-pending.sql", route) if snapshot is not None else ""
+    rows = query(receipt_sql + "\n" + pending_sql + "\nROLLBACK;\n", variables).splitlines()
+    if snapshot is not None:
+        require(len(rows) == 2, "A restore comparison requires one confirmed receipt and one pending-work summary.")
+    else:
+        require(len(rows) <= 1, "The exact receipt query returned multiple rows.")
+    receipt_evidence = rows[0] if rows else ""
     confirmed = decision == "save"
     require(measurement["routeEnabled"] is True and measurement["windowEnded"] is True and
             measurement["capturedCount"] == 1 and measurement["confirmedCount"] == int(confirmed) and
@@ -88,6 +103,10 @@ def main():
     else:
         require(not receipt_evidence and all(value is None for value in latencies),
                 "A rejected receipt must not become confirmed recovery or load evidence.")
+    if snapshot is not None:
+        pending = json.loads(rows[1])
+        with snapshot.open("x", encoding="utf-8") as output:
+            json.dump({"receipt": evidence, "pending": pending}, output, sort_keys=True)
     print(f"PASS {route} production evidence queries classified the exact disposable {decision}.")
 
 
