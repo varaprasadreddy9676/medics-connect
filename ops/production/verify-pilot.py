@@ -155,8 +155,24 @@ def check_restore_evidence(args):
     else:
         with args.compare_evidence.open("rb") as original:
             reference = original.read(8193)
-        if len(reference) > 8192 or json.loads(reference) != evidence:
+        if len(reference) > 8192:
+            raise CheckFailed("The saved recovery evidence exceeds its allowed size.")
+        saved = json.loads(reference)
+        if not isinstance(saved, dict):
+            raise CheckFailed("The saved recovery evidence is invalid.")
+        observed_receipt = {name: value for name, value in evidence.items() if name != "pendingWork"}
+        saved_pending = saved.pop("pendingWork", None)
+        if saved != observed_receipt:
             raise CheckFailed("The restored event or receipt evidence differs from the saved reference.")
+        if args.pending_work != (saved_pending is not None):
+            raise CheckFailed("Use the same pending-work mode as the saved reference.")
+        if args.pending_work:
+            if not isinstance(saved_pending, dict) or saved_pending.keys() != pending.keys():
+                raise CheckFailed("The saved pending-work groups are incomplete.")
+            changed = sorted(group for group in pending if pending[group] != saved_pending[group])
+            if changed:
+                raise CheckFailed("Restored pending-work evidence differs in " + ", ".join(changed) + ".")
+            print("PASS all scoped pending-work groups match the saved reference.")
         print("PASS the selected restored capture and exact application receipt match the saved reference.")
 
 

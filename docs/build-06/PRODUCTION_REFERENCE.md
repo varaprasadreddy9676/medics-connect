@@ -613,3 +613,13 @@ before starting services on the restored database so lease transitions
 and fresh delivery do not change the baseline. Review any differences
 against the chosen recovery point and independent HIS records before
 authorizing replay.
+
+The verifier names any pending-work groups that differ without printing their
+rows. The separate `bash ops/production/test-pilot-restore-sql.sh` rehearsal
+creates a disposable local PostgreSQL 18 cluster, applies the direct and relay
+migration profiles, and exercises the checked-in SQL across a dump and restore.
+It checks that a missing capture yields no receipt, a foreign tenant sees no
+assignment fence, and changing the restored sequence changes the fingerprint.
+Set `DC_TEST_POSTGRES_BIN` to the PostgreSQL 18 binary directory if needed.
+Use the site procedure above for a confirmed receipt and production recovery
+evidence.

@@ -1,6 +1,7 @@
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SET LOCAL statement_timeout = '8s';
 SET LOCAL TIME ZONE 'UTC';
+SET LOCAL bytea_output = 'hex';
 SELECT set_config('dc.tenant_id', :'tenant', true) AS tenant_scope,
        set_config('dc.facility_id', :'facility', true) AS facility_scope
 \gset
