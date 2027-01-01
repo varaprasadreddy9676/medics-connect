@@ -71,14 +71,46 @@ HTTP surface. Keep each process's object credentials distinct. ClamAV runs separ
 and an accessible local Unix socket. Its stream size and processing limits
 must cover the configured application cap or affected objects remain held.
 
-The Build 02 smoke runner expects a disposable private versioned SSE-S3
-bucket named `dc-artifact-smoke` and the approved local S3 variables from the
-reference template. It creates its own socket-only PostgreSQL cluster and
-requires an isolated ClamAV socket in `DC_ARTIFACT_TEST_CLAMD_SOCKET` for the
-full scan cases. Without the scanner, it prints the unverified cases and
-returns an incomplete result. For narrow PostgreSQL-only evidence without
-an object backend, the smoke launcher accepts `--postgres-only` and labels
-the deterministic object fixture explicitly. After restoring a PostgreSQL snapshot and
-object versions in an isolated environment, the worker's `reconcile` command
-checks an explicitly approved tenant, facility and raw ID. A missing object
-is retained as unresolved evidence and held from download.
+## Hosted artifact smoke test
+
+Run `./scripts/test-artifact-reference.sh` on a disposable non-root Linux
+runner with the repo's .NET SDK, PostgreSQL server binaries, local Docker
+Engine, AWS CLI v2, OpenSSL, curl with `--aws-sigv4`, Python 3 and GNU `timeout`.
+Set `DC_TEST_POSTGRES_BIN` if `pg_config --bindir` points outside the server
+installation. The runner pulls public digest-pinned Docker Hub images and
+FreshClam can contact the official signature CDN. Allow about 20 minutes for
+downloads, scanner startup and the smoke suite.
+
+The launcher builds `tests/Artifact.Smoke` with its locked dependencies and
+starts RustFS 1.0.7 with a loopback-only HTTPS port and a temporary local CA.
+It creates a fresh local KMS master secret and wrapping key, enables bucket
+versioning and SSE-S3, and verifies encrypted exact-version readback before
+running the application probe. AWS CLI and curl administer only this
+disposable endpoint using generated credentials. The application's S3 client
+uses the generated CA and its existing loopback IP pin. Keep a local KMS
+fixture separate from a production encryption deployment.
+[RustFS SSE-S3](https://docs.rustfs.com/en/security-compliance/encryption/sse-s)
+[RustFS KMS](https://docs.rustfs.com/en/security-compliance/encryption/kms)
+[RustFS TLS](https://docs.rustfs.com/en/integration/tls-configured)
+
+The launcher loads official ClamAV signatures from the pinned 1.5.4 image and
+attempts a one-shot FreshClam refresh. ClamD runs without a network and listens
+on a private Unix socket. It refuses a signature database older than seven
+days. The launcher requires the live scanner to report its database revision
+before running the clean and unsafe-content cases.
+[Official ClamAV Docker images](https://docs.clamav.net/manual/Installing/Docker.html)
+
+The existing smoke suite creates a socket-only PostgreSQL cluster and uses
+one generated object credential for its isolated process. It exercises
+multipart resume, versioned assembly, receipts, reconciliation, the scanner,
+and authorized exact-byte download. This fixture covers the object-store and
+scanner runtime behind the application services. Production account separation
+and the cloud HTTP surface have separate verification paths. The launcher
+removes its own containers, anonymous volumes, network and temporary secrets.
+
+For PostgreSQL-only evidence, invoke `tests/Artifact.Smoke/run.sh --postgres-only`
+after a Release build. It labels the deterministic object fixture explicitly.
+After restoring a PostgreSQL snapshot and object versions in an isolated
+environment, the worker's `reconcile` command checks an explicitly approved
+tenant, facility and raw ID. A missing object remains unresolved evidence and
+held from download.

@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, reference, load, build-02-reference, remaining]
+        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, remaining]
 permissions:
   contents: read
 jobs:
@@ -148,7 +148,7 @@ jobs:
         run: ./ops/compose.sh down --volumes --remove-orphans
   capture-reference:
     name: Build 02 HTTPS capture and isolated parser
-    if: inputs.selection == 'build-02-reference'
+    if: inputs.selection == 'build-02-reference' || inputs.selection == 'build-03-web'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -168,6 +168,9 @@ jobs:
           ./scripts/test-build-02.sh capture-parser-unit
           DC_CAPTURE_PLUGIN_TEST_TRX="$PWD/artifacts/build-02/capture-plugin.trx" ./scripts/package-capture-parser.sh
           python3 -B ops/capture/setup.py
+      - name: Prepare the browser client for real authorization code login
+        if: inputs.selection == 'build-03-web'
+        run: python3 -B ops/web/setup.py --capture-review
       - name: Start the disposable authenticated capture stack
         run: |
           npm ci --prefix ops/browser
@@ -184,6 +187,14 @@ jobs:
             https://localhost:8443/health/live >/dev/null
       - name: Verify original capture bytes and scoped receipt
         run: ./scripts/test-capture-reference.sh
+      - name: Verify the real web console against the captured evidence
+        if: inputs.selection == 'build-03-web'
+        run: |
+          ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
+            -f ops/compose.web.yaml up -d --build web
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 \
+            --cacert .dev/pki/tls-ca.pem https://localhost:8448/runtime-config.json >/dev/null
+          node ops/browser/web-console.mjs --v2
       - name: Remove the disposable capture stack
         if: always()
         run: |
@@ -191,3 +202,25 @@ jobs:
             ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
               down --volumes --remove-orphans
           fi
+  artifact-reference:
+    name: Build 02 versioned S3 and isolated ClamAV
+    if: inputs.selection == 'build-02-artifacts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify versioned SSE-S3 objects and official antivirus signatures
+        run: |
+          if ! test -x "$(pg_config --bindir)/postgres"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql
+          fi
+          ./scripts/test-artifact-reference.sh

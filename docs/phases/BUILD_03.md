@@ -44,3 +44,8 @@ reference runner with Chromium, `certutil`, the web overlay, and a V1
 synthetic acquisition in facility A. It uses both synthetic operators and
 checks the real authorization request, evidence visibility, responsive
 layout, theme switch, lookup validation and session removal.
+
+The workflow selection `build-03-web` uses the independently parsed V2
+capture as its evidence fixture. Run the browser probe with `--v2` to use
+the capture queue and exercise the default policy hold without deployment
+or synthetic review overrides.

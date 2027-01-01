@@ -11,6 +11,9 @@ const consoleOrigin = 'https://localhost:8448';
 const authority = 'https://localhost:8543';
 const realm = '/realms/device-connect/';
 const allowedOrigins = new Set([consoleOrigin, authority]);
+const v2 = process.argv[2] === '--v2';
+if (process.argv.slice(2).some(arg => arg !== '--v2')) throw Error('Only the optional --v2 fixture switch is supported.');
+const view = v2 ? 'Capture review' : 'Technical review';
 if (process.platform !== 'linux') throw Error('The web console proof requires the isolated Linux browser runner.');
 
 async function withOperator(label, viewport, task) {
@@ -60,13 +63,17 @@ async function withOperator(label, viewport, task) {
 
 let reviewId;
 await withOperator('a', { width: 1440, height: 950 }, async page => {
-  await page.getByRole('link', { name: 'Technical review', exact: true }).click();
+  await page.getByRole('link', { name: view, exact: true }).click();
   const record = page.locator('.selector-list button').first();
   await record.waitFor();
   reviewId = await record.locator('small').textContent();
   assert.match(reviewId, /^[0-9a-f-]{36}$/);
   await record.click();
   await page.getByText('Payload SHA-256', { exact: true }).waitFor();
+  if (v2) {
+    await page.getByRole('button', { name: 'Evaluate policy', exact: true }).click();
+    await page.getByText('No approved policy', { exact: true }).waitFor();
+  }
   await page.getByRole('button', { name: 'Switch to dark theme' }).click();
   assert.equal(await page.locator('.workspace').getAttribute('data-theme'), 'dark');
 
@@ -82,8 +89,8 @@ await withOperator('b', { width: 390, height: 844 }, async page => {
   assert.ok(health && health.width <= 390);
   const viewportFits = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   assert.equal(viewportFits, true, 'The mobile workspace must fit its viewport.');
-  await page.getByRole('link', { name: 'Technical review', exact: true }).click();
-  await page.getByText('No acquisitions to review.', { exact: true }).waitFor();
+  await page.getByRole('link', { name: view, exact: true }).click();
+  await page.getByText(v2 ? 'No capture evidence recorded.' : 'No acquisitions to review.', { exact: true }).waitFor();
   assert.equal(await page.getByText(reviewId, { exact: true }).count(), 0);
 });
 console.log('PASS real PKCE browser login, facility isolation, desktop and mobile operations, evidence, theme, validation, and sign-out');
