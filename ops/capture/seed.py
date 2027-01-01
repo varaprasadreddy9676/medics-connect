@@ -45,7 +45,7 @@ INSERT INTO dc.profile_lock (tenant_id,facility_id,profile_lock,plugin_id,packag
 VALUES ({tenant},{facility},{profile},'dc.parser.sim-capture','{version}',{manifest},{package},'2.0.0','urn:dc:demo:order')
 ON CONFLICT DO NOTHING;
 INSERT INTO dc.capture_parse_profile (tenant_id,facility_id,profile_lock,plugin_id,package_version,
-    manifest_sha256,parser_package_sha256,mapping_version,context_issuer)
+    parser_manifest_sha256,parser_package_sha256,mapping_version,context_issuer)
 VALUES ({tenant},{facility},{profile},'dc.parser.sim-capture','{version}',{manifest},{package},'2.0.0','urn:dc:demo:order')
 ON CONFLICT DO NOTHING;
 INSERT INTO dc.assignment (tenant_id,facility_id,assignment_id,generation,gateway_id,device_id,profile_lock,active)
