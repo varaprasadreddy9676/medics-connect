@@ -396,8 +396,10 @@ Use the site validation procedure to exercise any approval or delivery write.
 Operations shows alerts for held acquisition, stopped or uncertain delivery,
 recorded application rejection, and uncertain capture where the corresponding
 counts are available. These are current facility console observations. Use
-`--max-pending-age-seconds` with the approved pilot threshold if the oldest
-working V1 acquisition should warn. Verify with a synthetic hold and stalled
+`--max-pending-age-seconds` with the approved pilot threshold to warn when
+the oldest pending or processing V1 acquisition or V2 capture reaches that
+age. The V2 parser summary shows pending, processing and held records
+separately, without counting completed history. Verify with a synthetic hold and stalled
 delivery, confirm the console updates within its refresh interval, and verify
 that unavailable source counts are shown as unavailable. An uncertain outcome
 requires reconciliation with the receiving application before any retry.

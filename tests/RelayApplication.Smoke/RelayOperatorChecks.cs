@@ -31,6 +31,11 @@ internal sealed class RelayOperatorChecks(NpgsqlDataSource dataSource, Guid faci
         var reply = await control.ScopedAsync(operational, "ops:read", "HUMAN", (tx, p) => ReviewStore.OperationalHealthAsync(tx, p, ct), ct);
         Verify(reply.Status == 200 && reply.Payload is not null, "operational snapshot");
         var payload = reply.Payload!.Value;
+        var acquisition = payload.GetProperty("captureAcquisition");
+        Verify(acquisition.GetProperty("availability").GetString() == "AVAILABLE" &&
+            acquisition.GetProperty("pending").GetInt64() == 1 && acquisition.GetProperty("leased").GetInt64() == 0 &&
+            acquisition.GetProperty("held").GetInt64() == 0 && acquisition.GetProperty("oldestPendingAgeSeconds").GetInt64() >= 120,
+            "exact scoped capture parser queue and age");
         AssertCount("captureCommands", "REQUESTED");
         AssertCount("capturePolicy", "HELD");
         AssertCount("relayOutcomes", relayState);

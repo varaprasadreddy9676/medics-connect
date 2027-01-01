@@ -47,3 +47,17 @@ test('direct transport acceptance does not imply application confirmation or rej
   data.directDelivery.availability = 'LIMIT_EXCEEDED'
   assert.deepEqual(operationAlerts(data), [])
 })
+
+test('reports V2 parser backlog and holds independently of V1 and hides unavailable counts', () => {
+  const data = {
+    acquisition: { pending: 0, leased: 0, held: 0, oldestPendingAgeSeconds: null, lastReceiptAtUtc: null },
+    delivery: [],
+    captureAcquisition: { availability: 'AVAILABLE', pending: 1, leased: 1, held: 2, oldestPendingAgeSeconds: 300 },
+  }
+  assert.deepEqual(operationAlerts(data, 300).map(({ id, count }) => [id, count]), [
+    ['capture-parser-backlog', 300], ['capture-parser-hold', 2],
+  ])
+  assert.deepEqual(operationAlerts(data, 301).map(({ id }) => id), ['capture-parser-hold'])
+  data.captureAcquisition.availability = 'LIMIT_EXCEEDED'
+  assert.deepEqual(operationAlerts(data, 300), [])
+})

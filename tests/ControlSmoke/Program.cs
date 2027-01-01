@@ -29,6 +29,11 @@ foreach (var group in new[] { "captureCommands", "capturePolicy", "relayOutcomes
     if (optional.GetProperty("availability").GetString() != "UNAVAILABLE" || optional.GetProperty("counts").GetArrayLength() != 0)
         throw new InvalidOperationException("A missing evidence source must be unavailable rather than an observed zero.");
 }
+var captureAcquisition = health.GetProperty("captureAcquisition");
+if (captureAcquisition.GetProperty("availability").GetString() != "UNAVAILABLE" ||
+    new[] { "pending", "leased", "held", "oldestPendingAgeSeconds" }.Any(name =>
+        captureAcquisition.GetProperty(name).ValueKind != JsonValueKind.Null))
+    throw new InvalidOperationException("An unavailable V2 parse journal must not publish observed counts.");
 var missingContext = await Detail(primary);
 Expect(missingContext, 200);
 ExpectReason(missingContext, "CONTEXT_UNMATCHED");

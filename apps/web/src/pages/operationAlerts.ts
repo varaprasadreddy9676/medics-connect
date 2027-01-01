@@ -4,6 +4,8 @@ const count = (items: FacilityHealth['delivery'], state: string) =>
   items.find(item => item.state === state)?.count ?? 0
 
 export function operationAlerts(snapshot: FacilityHealth, maxPendingAgeSeconds?: number) {
+  const captureAcquisition = snapshot.captureAcquisition?.availability === 'AVAILABLE' ? snapshot.captureAcquisition : null
+  const captureAge = captureAcquisition?.oldestPendingAgeSeconds ?? null
   const capture = snapshot.captureCommands
   const relay = snapshot.relayOutcomes
   const direct = snapshot.directDelivery
@@ -21,6 +23,11 @@ export function operationAlerts(snapshot: FacilityHealth, maxPendingAgeSeconds?:
       message: 'V1 delivery outcomes are uncertain. Reconcile the receiving application before any retry.' },
     { id: 'delivery-rejected', severity: 'warning', count: count(snapshot.delivery, 'APPLICATION_REJECTED'),
       message: 'V1 application rejections are recorded. Review the receiving application outcome.' },
+    { id: 'capture-parser-backlog', severity: 'warning', count: captureAge !== null &&
+      maxPendingAgeSeconds !== undefined && captureAge >= maxPendingAgeSeconds ? captureAge : 0,
+      message: 'Seconds since the oldest pending V2 capture. Check the capture parser and worker.' },
+    { id: 'capture-parser-hold', severity: 'warning', count: captureAcquisition?.held ?? 0,
+      message: 'V2 capture records are held by the parser. Review the scoped capture evidence.' },
     { id: 'capture-uncertain', severity: 'error', count: capture?.availability === 'AVAILABLE'
       ? count(capture.counts, 'UNCERTAIN') : 0,
       message: 'V2 capture outcomes are uncertain. Verify the instrument and HIS session before requesting capture again.' },

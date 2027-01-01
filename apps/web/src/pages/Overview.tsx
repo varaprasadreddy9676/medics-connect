@@ -60,6 +60,7 @@ export default function Overview({ api, maxPendingAgeSeconds, directDeliveryExpe
         </section>
       </div>
       <div className="split">
+        <CaptureAcquisitionSection acquisition={snapshot.captureAcquisition} />
         <CountSection title="V2 capture commands" group={snapshot.captureCommands} empty="No active commands or uncertain outcomes recorded." />
         <CountSection title="V2 capture policy" group={snapshot.capturePolicy} empty="No capture holds or pending reviews recorded." />
         <CountSection title="Relay outcomes" group={snapshot.relayOutcomes} empty="No events on enabled relay routes." />
@@ -68,6 +69,23 @@ export default function Overview({ api, maxPendingAgeSeconds, directDeliveryExpe
       </div>
     </>}
   </>
+}
+
+function CaptureAcquisitionSection({ acquisition }: { acquisition?: FacilityHealth['captureAcquisition'] }) {
+  return <section className="panel section">
+    <h2>V2 capture parser</h2>
+    {acquisition?.availability === 'AVAILABLE' ? <>
+      <ul className="status-list">
+        <li><span>Pending</span><strong>{numbers.format(acquisition.pending)}</strong></li>
+        <li><span>Processing</span><strong>{numbers.format(acquisition.leased)}</strong></li>
+        <li><span>Held</span><strong>{numbers.format(acquisition.held)}</strong></li>
+      </ul>
+      {acquisition.oldestPendingAgeSeconds !== null &&
+        <p>Oldest in process · {numbers.format(acquisition.oldestPendingAgeSeconds)} seconds</p>}
+    </> : acquisition?.availability === 'LIMIT_EXCEEDED' ?
+      <p>Too many active records for an exact count in this summary.</p> :
+      <p>Counts unavailable for this facility.</p>}
+  </section>
 }
 
 function CountSection({ title, group, empty }: { title: string; group?: OperationsCountGroup; empty: string }) {

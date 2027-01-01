@@ -30,6 +30,8 @@ internal sealed partial class ReviewStore
             GROUP BY outcome_code ORDER BY count(*) DESC, outcome_code LIMIT 20
             """, row => new { code = row.GetString(0), count = row.GetInt64(1) }, ct, Scope(p));
 
+        var captureAcquisition = await CaptureAcquisitionHealthAsync(tx, p, ct);
+
         var captureCommands = await ScopedCountsAsync(tx, p, """
             SELECT CASE WHEN state IN ('REQUESTED','ACCEPTED','ARMED','EXECUTING','UNCERTAIN') THEN state END AS state
             FROM (SELECT state FROM dc.capture_command WHERE tenant_id=@tenant AND facility_id=@facility LIMIT 10001) command
@@ -83,15 +85,39 @@ internal sealed partial class ReviewStore
             facilityId = p.Facility, observedAtUtc = observedAt,
             acquisition = new { ingest.Pending, ingest.Leased, ingest.Held, oldestPendingAgeSeconds = oldestAge,
                 lastReceiptAtUtc = ingest.LastReceipt is { } receipt ? WireJson.Utc(receipt) : null },
-            delivery, holdCodes, captureCommands, capturePolicy, relayOutcomes, directDelivery
+            delivery, holdCodes, captureAcquisition, captureCommands, capturePolicy, relayOutcomes, directDelivery
         });
     }
 
-    private static async Task<OperationalCountGroup> ScopedCountsAsync(NpgsqlTransaction tx, Principal principal,
-        string sourceSql, (string Table, string Columns)[] sources, CancellationToken ct)
+    private static async Task<CaptureAcquisitionHealth> CaptureAcquisitionHealthAsync(NpgsqlTransaction tx,
+        Principal principal, CancellationToken ct)
+    {
+        if (!await CanReadOperationSourcesAsync(tx, [("dc.capture_parse_job", "tenant_id facility_id state created_at")], ct))
+            return new("UNAVAILABLE", null, null, null, null);
+
+        var snapshot = (await Rows(tx, """
+            WITH bounded AS MATERIALIZED (
+                SELECT state,created_at FROM dc.capture_parse_job
+                WHERE tenant_id=@tenant AND facility_id=@facility AND state IN ('PENDING','LEASED','HELD')
+                LIMIT 10001
+            )
+            SELECT count(*),count(*) FILTER (WHERE state='PENDING'),count(*) FILTER (WHERE state='LEASED'),
+                count(*) FILTER (WHERE state='HELD'),
+                floor(extract(epoch FROM
+                    (statement_timestamp()-min(created_at) FILTER (WHERE state IN ('PENDING','LEASED')))))::bigint
+            FROM bounded
+            """, row => (Count: row.GetInt64(0), Pending: row.GetInt64(1), Leased: row.GetInt64(2),
+                Held: row.GetInt64(3), Age: row.IsDBNull(4) ? (long?)null : Math.Max(0, row.GetInt64(4))), ct, Scope(principal))).Single();
+        return snapshot.Count > 10_000
+            ? new("LIMIT_EXCEEDED", null, null, null, null)
+            : new("AVAILABLE", snapshot.Pending, snapshot.Leased, snapshot.Held, snapshot.Age);
+    }
+
+    private static async Task<bool> CanReadOperationSourcesAsync(NpgsqlTransaction tx,
+        (string Table, string Columns)[] sources, CancellationToken ct)
     {
         var required = sources.SelectMany(source => source.Columns.Split(' ').Select(column => (source.Table, Column: column))).ToArray();
-        var permitted = (await Rows(tx, """
+        return (await Rows(tx, """
             SELECT bool_and(COALESCE(
                 row_security_active(attribute.attrelid) AND
                 has_column_privilege(attribute.attrelid,attribute.attnum,'SELECT'),false))
@@ -100,7 +126,12 @@ internal sealed partial class ReviewStore
                 AND attribute.attname=wanted.column_name AND attribute.attnum>0 AND NOT attribute.attisdropped
             """, row => row.GetBoolean(0), ct, ("tables", required.Select(entry => entry.Table).ToArray()),
             ("columns", required.Select(entry => entry.Column).ToArray()))).Single();
-        if (!permitted)
+    }
+
+    private static async Task<OperationalCountGroup> ScopedCountsAsync(NpgsqlTransaction tx, Principal principal,
+        string sourceSql, (string Table, string Columns)[] sources, CancellationToken ct)
+    {
+        if (!await CanReadOperationSourcesAsync(tx, sources, ct))
             return new("UNAVAILABLE", []);
 
         // The SQL source is an internal fixed query, never user input. An incomplete group is never reported as a count.
@@ -116,6 +147,8 @@ internal sealed partial class ReviewStore
             new("AVAILABLE", rows.Select(row => row.Count).OfType<OperationalStateCount>().ToArray());
     }
 
+    private sealed record CaptureAcquisitionHealth(string Availability, long? Pending, long? Leased,
+        long? Held, long? OldestPendingAgeSeconds);
     private sealed record OperationalCountGroup(string Availability, OperationalStateCount[] Counts);
     private sealed record OperationalStateCount(string State, long Count);
 }

@@ -30,6 +30,8 @@ VALUES (@tenant,@facility,@raw,@assignment,1,1,@gateway,@device,@profile,'CAPTUR
 INSERT INTO dc.captured_raw (tenant_id,facility_id,raw_id,session_id,context_id,context_version,source_message_id,
     envelope,payload,receipt_id)
 VALUES (@tenant,@facility,@raw,@session,@context,1,'TEST-MID','{}',decode('aa','hex'),@raw_receipt);
+INSERT INTO dc.capture_parse_job (tenant_id,facility_id,raw_id,state,created_at)
+VALUES (@tenant,@facility,@raw,'PENDING',clock_timestamp()-interval '2 minutes');
 INSERT INTO dc.capture_parse_attempt (tenant_id,facility_id,raw_id,attempt_id,attempt_number,profile_lock,
     parser_manifest_sha256,parser_package_sha256,mapping_version,parser_package_version,status,reason,started_at)
 VALUES (@tenant,@facility,@raw,@parse_attempt,1,@profile,@manifest,@package,'2.0.0','2.0.0',

@@ -58,6 +58,9 @@ export type FacilityHealth = {
   acquisition: { pending: number; leased: number; held: number; oldestPendingAgeSeconds: number | null; lastReceiptAtUtc: string | null }
   delivery: { state: string; count: number }[]
   holdCodes: { code: string; count: number }[]
+  captureAcquisition?:
+    | { availability: 'AVAILABLE'; pending: number; leased: number; held: number; oldestPendingAgeSeconds: number | null }
+    | { availability: 'UNAVAILABLE' | 'LIMIT_EXCEEDED'; pending: null; leased: null; held: null; oldestPendingAgeSeconds: null }
   captureCommands?: OperationsCountGroup
   capturePolicy?: OperationsCountGroup
   relayOutcomes?: OperationsCountGroup
