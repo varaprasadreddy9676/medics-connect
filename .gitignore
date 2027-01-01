@@ -1,0 +1,15 @@
+**/bin/
+**/obj/
+**/TestResults/
+.env
+.env.*
+!.env.example
+.dev/
+.local/
+artifacts/
+packages/
+*.pfx
+*.p12
+*.key
+*.sqlite*
+*.db*

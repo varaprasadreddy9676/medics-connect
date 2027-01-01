@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:edge:raw:1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "rawId",
+    "gatewayId",
+    "assignmentId",
+    "generation",
+    "sequence",
+    "deviceId",
+    "profileLockSha256",
+    "connectionEpoch",
+    "receivedAtUtc",
+    "protocol",
+    "mediaType",
+    "sourceMessageId",
+    "byteLength",
+    "payloadSha256",
+    "payloadBase64"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "1.0"
+    },
+    "rawId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "gatewayId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "assignmentId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "generation": {
+      "$ref": "#/$defs/laneInt"
+    },
+    "sequence": {
+      "$ref": "#/$defs/laneInt"
+    },
+    "deviceId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "profileLockSha256": {
+      "$ref": "#/$defs/sha"
+    },
+    "connectionEpoch": {
+      "$ref": "#/$defs/uuid"
+    },
+    "receivedAtUtc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "protocol": {
+      "const": "dc.sim.line.v1"
+    },
+    "mediaType": {
+      "const": "text/plain"
+    },
+    "sourceMessageId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64,
+      "pattern": "^[A-Z0-9._-]+$"
+    },
+    "byteLength": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65536
+    },
+    "payloadSha256": {
+      "$ref": "#/$defs/sha"
+    },
+    "payloadBase64": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 87384,
+      "contentEncoding": "base64",
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "laneInt": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    }
+  }
+}

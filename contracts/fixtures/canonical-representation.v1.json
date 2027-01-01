@@ -1,0 +1,42 @@
+{
+  "schemaVersion": "1.0",
+  "resultId": "018f0d01-0000-4000-8000-000000000111",
+  "revision": 1,
+  "technicalStatus": "ELIGIBLE",
+  "sourceStatus": "not-supplied",
+  "context": {
+    "system": "urn:dc:demo:order",
+    "value": "TEST-ORDER-1001",
+    "match": "EXACT_VERIFIED"
+  },
+  "observations": [
+    {
+      "code": "iop.right",
+      "laterality": "right",
+      "sourceField": "R",
+      "valueOriginal": "15.0",
+      "valueDecimal": "15.0",
+      "unitOriginal": null,
+      "unitProfileDeclared": "mmHg"
+    },
+    {
+      "code": "iop.left",
+      "laterality": "left",
+      "sourceField": "L",
+      "valueOriginal": "16.00",
+      "valueDecimal": "16.00",
+      "unitOriginal": null,
+      "unitProfileDeclared": "mmHg"
+    }
+  ],
+  "provenance": {
+    "rawId": "018f0d01-0000-4000-8000-000000000001",
+    "profileLockSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "parserPackageSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "mappingVersion": "1.0.0",
+    "sourceObservedAt": null,
+    "timeQuality": "device-time-not-provided",
+    "gatewayReceivedAtUtc": "2027-01-01T03:25:05.000Z",
+    "technicalApprovedAtUtc": "2027-01-01T03:25:30.000Z"
+  }
+}

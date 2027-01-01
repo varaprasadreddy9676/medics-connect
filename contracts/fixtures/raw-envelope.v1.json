@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "1.0",
+  "rawId": "018f0d01-0000-4000-8000-000000000001",
+  "gatewayId": "018f0d01-0000-4000-8000-000000000002",
+  "assignmentId": "018f0d01-0000-4000-8000-000000000003",
+  "generation": "1",
+  "sequence": "1",
+  "deviceId": "018f0d01-0000-4000-8000-000000000004",
+  "profileLockSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "connectionEpoch": "018f0d01-0000-4000-8000-000000000005",
+  "receivedAtUtc": "2027-01-01T03:25:05.000Z",
+  "protocol": "dc.sim.line.v1",
+  "mediaType": "text/plain",
+  "sourceMessageId": "SIM-0001",
+  "byteLength": 52,
+  "payloadSha256": "b8e946039384de9f74754ed30757d0469a6f9a4487308939f8ea11f1542f3e83",
+  "payloadBase64": "REMxfE1JRD1TSU0tMDAwMXxDVFg9VEVTVC1PUkRFUi0xMDAxfFI9MTUuMHxMPTE2LjAwCg=="
+}
