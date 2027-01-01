@@ -81,6 +81,11 @@ cleanup outcome. It excludes the workstation name, file paths and signing
 credentials. A refusal before an installer launches is reported in the
 console.
 
+For a pilot that uses a USB serial adapter on Windows, the
+[attachment bench check](docs/build-02/OFFLINE_OWNERSHIP_AND_RECOVERY.md#windows-usb-serial-attachment-check)
+records Windows enumeration, driver version and COM port before and after
+reattachment. Add this report to the actual instrument and HIS qualification.
+
 On the disposable Linux reference stack, the
 [direct receiver runbook](docs/build-04/DIRECT_RECEIVING_WORKSPACE.md) describes
 `./scripts/test-capture-direct-reference.sh`. It uses real browser Save and

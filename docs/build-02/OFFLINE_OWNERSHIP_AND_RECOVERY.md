@@ -73,3 +73,33 @@ returns signed UTF-8 JSON as Base64 content and detachedCms. The new
 proof includes the challenge, gateway, grant digest, trust epoch,
 database-observed UTC time and bounded expiration. Gateway code verifies
 the distinct freshness signer and the nonce before using this proof.
+
+## Windows USB serial attachment check
+
+Use the selected Windows x64 bench with the approved instrument and adapter,
+a synthetic HIS session, and PowerShell 7.4 or later. Have the site operator
+drain the lane before disconnecting bench hardware. Use the USB vendor and
+product IDs, expected driver version, and COM assignments from the approved
+setup. A re-map case can use a different expected return port.
+
+```powershell
+./scripts/test-windows-instrument-attachment.ps1 -AuthorizedBench `
+  -InitialPort $InitialPort -ExpectedReturnPort $ExpectedReturnPort `
+  -UsbVendorId $ApprovedVid -UsbProductId $ApprovedPid `
+  -ExpectedDriverVersion $ApprovedDriverVersion `
+  -EvidenceFile ./instrument-attachment-evidence.json
+```
+
+The script observes Windows Plug and Play before the disconnect, while the
+port is absent, and when it returns. It leaves the COM handle available to
+Device Connect. The report saves Windows status, expected family/driver
+matches, and whether the Windows device instance matched. Keep the report
+with the restricted site evidence. The instance ID remains in memory only.
+A changed instance requires site review even when the family and driver match.
+[Windows PnP commands](https://learn.microsoft.com/powershell/module/pnpdevice/)
+
+Use the bench report as the OS attachment evidence. Record the physical model,
+firmware, exact signed profile lock and operator verification in the site
+record. Separately exercise Device Connect's approved acquisition after
+reattachment, busy-port and unauthorized replacement holds, and exact HIS
+application receipt using the synthetic session.
