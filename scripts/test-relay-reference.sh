@@ -175,7 +175,8 @@ if "$restore"; then
     [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
 
     step=recover-existing-application-evidence
-    timeout 25 "${compose[@]}" start relay-fixture-runner
+    timeout 75 "${compose[@]}" run --rm --no-deps -T relay-fixture-runner --reconcile-only > "$scratch/recovery.log"
+    grep -Fqx 'RELAY_REFERENCE_LOCAL_RECONCILIATION_COMPLETE' "$scratch/recovery.log"
     wait_for_sqlite recovered
     [[ "$cloud_receipt" == "$(cat "$scratch/assertion")" ]]
     [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]

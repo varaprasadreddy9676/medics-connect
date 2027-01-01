@@ -25,6 +25,41 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
     private readonly RelayRouteBinding binding = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1);
     private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecoveryOnlyLeavesRestoredUnsentWorkForManualReconciliation(bool acceptedHandoff)
+    {
+        var (eventItem, representation) = Example();
+        var page = JsonSerializer.SerializeToUtf8Bytes(
+            new CanonicalCaptureFeedV2("2.0", [eventItem], "1", false), WireJson.Options);
+        var verifier = new ReferenceApplicationVerifier(null, new string('a', 64), TimeProvider.System, _ => null);
+        using var inbox = Open(verifier);
+        var commit = inbox.CommitFeed(binding, "0", page, [new RelayFetchedRevision(eventItem.EventId, representation)]);
+        Assert.Equal(RelayFeedDisposition.Committed, commit.Disposition);
+        if (acceptedHandoff)
+        {
+            var handoff = Assert.Single(commit.Handoffs);
+            Assert.True(inbox.ConfirmCloudHandoff(binding,
+                new("2.0", "RELAY_ACCEPTED", handoff.HandoffId, eventItem.EventId, eventItem.CreatedAtUtc)));
+        }
+
+        using var network = new HttpClient(new TestHandler((request, _) =>
+            throw new InvalidOperationException($"Unexpected recovery request: {request.Method} {request.RequestUri?.AbsolutePath}")));
+        var cloud = new ReferenceCloudRelay(network, Options());
+        var target = new ReferenceRestTarget(network, Options());
+        var observed = new List<string>();
+        var runner = new ReferenceRelayRunner(Options(), inbox, cloud, target,
+            new ReferenceApplicationReconciliation(target, cloud, verifier), TimeProvider.System, observed.Add);
+
+        Assert.Equal(1, await runner.RunReconciliationOnlyAsync(CancellationToken.None));
+        Assert.Equal(["RELAY_REFERENCE_MANUAL_RECONCILIATION_REQUIRED"], observed);
+        Assert.Equal("1", inbox.ReadCursor());
+        var status = Assert.IsType<RelayEventStatus>(inbox.ReadStatus(eventItem.EventId));
+        Assert.Equal(acceptedHandoff ? RelayEventState.Ready : RelayEventState.InboxDurable, status.State);
+        Assert.Equal(0, status.Attempts);
+    }
+
     [Fact]
     public async Task CloudHandoffMustCommitBeforeTargetSendAndAmbiguousTargetIsNeverReposted()
     {
@@ -107,10 +142,15 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
         byte[]? signedEvidence = null;
         var cloudReports = 0;
         var targetPosts = 0;
+        var targetReads = 0;
+        var recoveryOnly = false;
 
         using var cloudClient = new HttpClient(new TestHandler(async (http, token) =>
         {
             var path = http.RequestUri!.AbsolutePath;
+            if (recoveryOnly)
+                Assert.True(path.EndsWith("/representation", StringComparison.Ordinal) ||
+                    path.EndsWith("/application-receipt", StringComparison.Ordinal));
             if (path.EndsWith("/feed", StringComparison.Ordinal))
             {
                 var initial = http.RequestUri.Query.Contains("after=0&", StringComparison.Ordinal);
@@ -141,10 +181,12 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
         {
             if (http.Method == HttpMethod.Get)
             {
+                targetReads++;
                 Assert.Equal($"/api/v2/reference-relay/receipts/{eventItem.EventId:D}", http.RequestUri!.AbsolutePath);
                 return signedEvidence is null ? new HttpResponseMessage(HttpStatusCode.NotFound) : JsonBytes(signedEvidence);
             }
 
+            Assert.False(recoveryOnly, "Recovery-only must not POST to the private target.");
             targetPosts++;
             sentAttempt = Guid.Parse(Header(http, "X-DeviceConnect-Attempt"));
             sentKey = Header(http, "Idempotency-Key");
@@ -178,7 +220,10 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
             Assert.True(await runner.RunCycleAsync(deadline.Token));
             Assert.Equal(0, cloudReports);
             signedEvidence = Sign(evidence, signer);
-            Assert.True(await runner.RunCycleAsync(deadline.Token));
+            var readsBeforeRecovery = targetReads;
+            recoveryOnly = true;
+            Assert.Equal(0, await runner.RunReconciliationOnlyAsync(deadline.Token));
+            Assert.Equal(readsBeforeRecovery + 1, targetReads);
             Assert.Equal(RelayEventState.ApplicationConfirmed, journal.ReadStatus(eventItem.EventId)?.State);
             Assert.Empty(journal.ReadPendingApplicationNotices());
             Assert.Equal(1, cloudReports);

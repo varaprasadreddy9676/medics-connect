@@ -65,3 +65,17 @@ the existing signed evidence is allowed. The older inbox still carries the
 exact attempt and handoff identity. Recovery from an earlier checkpoint
 without that attempt evidence requires separate verification and site
 reconciliation.
+
+For a real reference recovery, keep the normal relay process stopped and
+inspect the restored relay with the same protected binding and keys:
+
+```sh
+dotnet /app/DeviceConnect.Relay.dll --reference /configuration --reconcile-only
+```
+
+The one-shot mode checks preserved attempts and submits exact signed outcomes
+for those attempts. It makes no target delivery POST and advances no feed
+cursor. Exit zero means the events observable in that local inbox are settled.
+It cannot establish that an older backup contains every event known to the
+cloud. Keep normal sending stopped until the site's cloud handoff and receiver
+records have been reconciled with the restored inbox.

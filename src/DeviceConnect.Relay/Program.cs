@@ -9,11 +9,13 @@ using DeviceConnect.Relay.Core;
 using DeviceConnect.Relay.Receipts;
 using Microsoft.Data.Sqlite;
 
-if (args is not ["--reference", var folder] || !OperatingSystem.IsLinux())
+var reconcileOnly = args is ["--reference", _, "--reconcile-only"];
+if ((!reconcileOnly && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
 {
-    Console.Error.WriteLine("Usage on Linux: DeviceConnect.Relay --reference <protected-config-directory>");
+    Console.Error.WriteLine("Usage on Linux: DeviceConnect.Relay --reference <protected-config-directory> [--reconcile-only]");
     return 2;
 }
+var folder = args[1];
 
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, signal) =>
@@ -38,8 +40,14 @@ try
     };
     using var instance = new FileStream(Path.Combine(options.StateDirectory, "relay.lock"), format);
     var dbPath = Path.Combine(options.StateDirectory, "relay.sqlite");
-    using (var database = new FileStream(dbPath, format))
+    if (reconcileOnly && (!File.Exists(dbPath) || new FileInfo(dbPath).Length == 0))
     {
+        Console.Error.WriteLine("RELAY_REFERENCE_MANUAL_RECONCILIATION_REQUIRED");
+        return 1;
+    }
+    if (!reconcileOnly)
+    {
+        using var database = new FileStream(dbPath, format);
         database.Flush(flushToDisk: true);
     }
 
@@ -75,12 +83,14 @@ try
         var reconciliation = options.TargetReceiptSignerSha256 is null ? null :
             new ReferenceApplicationReconciliation(target, cloud, verifier);
         var runner = new ReferenceRelayRunner(options, journal, cloud, target, reconciliation, clock, Console.WriteLine);
-        return await runner.RunAsync(stop.Token);
+        return reconcileOnly ? await runner.RunReconciliationOnlyAsync(stop.Token) : await runner.RunAsync(stop.Token);
     }
 }
 catch (OperationCanceledException) when (stop.IsCancellationRequested)
 {
-    return 0;
+    if (reconcileOnly)
+        Console.Error.WriteLine("RELAY_REFERENCE_MANUAL_RECONCILIATION_REQUIRED");
+    return reconcileOnly ? 1 : 0;
 }
 catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or
     CryptographicException or JsonException or FormatException or ArgumentException or SqliteException)

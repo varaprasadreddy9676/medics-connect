@@ -110,6 +110,39 @@ internal sealed class ReferenceRelayRunner(ReferenceRelayOptions options, RelayI
         return hasCapacity;
     }
 
+    internal async Task<int> RunReconciliationOnlyAsync(CancellationToken stop)
+    {
+        var available = options.ExpiresAt - clock.GetUtcNow();
+        if (available <= TimeSpan.Zero)
+        {
+            observe("RELAY_REFERENCE_GRANT_EXPIRED");
+            return 1;
+        }
+
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        budget.CancelAfter(available < TimeSpan.FromMinutes(1) ? available : TimeSpan.FromMinutes(1));
+        try
+        {
+            // Expired durable send intents can enter the existing read-only reconciliation path.
+            inbox.RecoverExpiredClaims();
+            if (reconciliation is not null)
+                await ReconcileAsync(budget.Token);
+            stop.ThrowIfCancellationRequested();
+            if (inbox.ReadCursor() != "0" && inbox.ReadQueueState() == RelayQueueState.Settled)
+            {
+                observe("RELAY_REFERENCE_LOCAL_RECONCILIATION_COMPLETE");
+                return 0;
+            }
+        }
+        catch (Exception error) when (!stop.IsCancellationRequested &&
+            error is RelayCloudRefusal or HttpRequestException or OperationCanceledException)
+        {
+            observe("RELAY_REFERENCE_APPLICATION_RECONCILIATION_UNAVAILABLE");
+        }
+        observe("RELAY_REFERENCE_MANUAL_RECONCILIATION_REQUIRED");
+        return 1;
+    }
+
     private async Task ReportHandoffsAsync(CancellationToken ct)
     {
         foreach (var pending in inbox.ReadPendingHandoffs(limit: 16))
