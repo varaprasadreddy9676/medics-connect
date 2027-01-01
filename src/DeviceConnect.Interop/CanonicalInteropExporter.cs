@@ -48,7 +48,7 @@ public static partial class CanonicalInteropExporter
         if (messageControlId is not { Length: > 0 and <= 20 } || !ControlIdPattern().IsMatch(messageControlId))
             return new InteropExport.Held(InteropHold.InvalidHl7ControlId);
         var evaluatedAt = DateTimeOffset.ParseExact(capture.Decision.EvaluatedAtUtc, WireJson.UtcFormat,
-            CultureInfo.InvariantCulture);
+            CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
         if (messageCreatedAt < evaluatedAt || messageCreatedAt.Ticks % TimeSpan.TicksPerMillisecond != 0)
             return new InteropExport.Held(InteropHold.InvalidHl7MessageTime);
         return Hl7CaptureExport.Build(capture, Approval, messageControlId, messageCreatedAt);

@@ -48,7 +48,7 @@ internal static class Hl7CaptureExport
     private static string Number(int value) => value.ToString(CultureInfo.InvariantCulture);
 
     private static string Timestamp(string value) =>
-        Timestamp(DateTimeOffset.ParseExact(value, WireJson.UtcFormat, CultureInfo.InvariantCulture));
+        Timestamp(DateTimeOffset.ParseExact(value, WireJson.UtcFormat, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal));
 
     private static string Timestamp(DateTimeOffset value) =>
         value.ToUniversalTime().ToString("yyyyMMddHHmmss.fff'+0000'", CultureInfo.InvariantCulture);
