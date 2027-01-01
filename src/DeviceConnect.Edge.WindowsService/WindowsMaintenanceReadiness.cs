@@ -60,7 +60,8 @@ internal static class WindowsMaintenanceReadiness
                 ? "CAPTURE_REVIEW_REQUIRED"
                 : status.CaptureSessionId.Length > 0 || status.AcquisitionState == "SESSION_OPEN"
                     ? "CAPTURE_SESSION_ACTIVE"
-                    : "DRAIN_OBSERVED";
+                    : status.CaptureState == "MAINTENANCE_HELD" && status.CaptureIssueCode == "CAPTURE_MAINTENANCE_HOLD"
+                        ? "DRAIN_OBSERVED" : "CAPTURE_ADMISSION_UNVERIFIED";
         return new(outcome, WireJson.Utc(sampled), status.PendingRecords, status.UnsettledCaptureCommands,
             status.UncertainCaptureCommands, status.HeldCaptureFrames);
     }

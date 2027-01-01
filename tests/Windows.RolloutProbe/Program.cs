@@ -79,7 +79,16 @@ drain.AcquisitionState = "RECONNECT_WAIT";
 drain.UncertainCaptureCommands = 1;
 Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "CAPTURE_REVIEW_REQUIRED", "uncertain outcomes remain visible");
 drain.UncertainCaptureCommands = 0;
-Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "DRAIN_OBSERVED", "known empty and inactive V2 journal");
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "CAPTURE_ADMISSION_UNVERIFIED",
+    "an idle snapshot does not prove that maintenance stopped new admissions");
+drain.CaptureState = "MAINTENANCE_HELD";
+drain.CaptureIssueCode = "CAPTURE_MAINTENANCE_HOLD";
+Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now).Outcome == "DRAIN_OBSERVED",
+    "known empty V2 journal under an active hold");
+Require(WindowsCaptureMaintenance.Parse(System.Text.Encoding.ASCII.GetBytes(oldArchive), oldArchive) == CaptureMaintenanceState.Held &&
+    WindowsCaptureMaintenance.Parse("malformed"u8, oldArchive) == CaptureMaintenanceState.Invalid &&
+    WindowsCaptureMaintenance.Parse(System.Text.Encoding.ASCII.GetBytes(oldArchive), WireJson.Sha256("other binding"u8)) ==
+        CaptureMaintenanceState.Invalid, "a maintenance hold must bind the exact approved assignment");
 Require(WindowsMaintenanceReadiness.Observe(drain, WireJson.Sha256("other assignment"u8), now).Outcome ==
     "CAPTURE_STATUS_UNVERIFIED", "drain belongs to the approved assignment");
 Require(WindowsMaintenanceReadiness.Observe(drain, oldArchive, now.AddSeconds(6)).Outcome ==

@@ -76,23 +76,27 @@ the distinct freshness signer and the nonce before using this proof.
 
 ## Check V2 drain before Windows maintenance
 
-After the site stops new capture requests and releases the device through its
-approved procedure, run the read-only command on the assigned gateway. Use
-the installed service executable and the exact SHA-256 of the approved
-effective assignment package.
+Stop new requests in the site's workflow. From elevated PowerShell on the
+assigned gateway, place a maintenance hold with the SHA-256 of the approved
+effective assignment package. The gateway can finish in-flight work and
+drain retained evidence. The hold survives service restart.
 
 ```powershell
-& "$env:ProgramFiles\Device Connect\Edge\DeviceConnect.Edge.WindowsService.exe" `
-  --maintenance-readiness $ExpectedAssignmentSha256
+$edge = "$env:ProgramFiles\Device Connect\Edge\DeviceConnect.Edge.WindowsService.exe"
+& $edge --hold-capture-for-maintenance $ExpectedAssignmentSha256
+& $edge --maintenance-readiness $ExpectedAssignmentSha256
 ```
 
-The command reads current counts through the authenticated local status pipe.
-`DRAIN_OBSERVED` means the same assignment had no pending cloud receipts,
-unsettled commands, held frames, uncertain outcomes or active capture session
-at the sample time. Other outcomes identify work, review, an active session
-or unavailable evidence. Keep capture paused during maintenance. This
-command observes the current state and leaves service and device control with
-the authorized site operator.
+`DRAIN_OBSERVED` means the hold was active for the same assignment and the
+journal had no pending cloud receipts, unsettled commands, held frames or
+uncertain outcomes. It also confirms the capture session was closed at the
+sample time. A hold for a different assignment or an invalid protected hold
+blocks acquisition and requires operator review. The readiness command reads
+the authenticated local status pipe.
+
+After maintenance, use `--release-capture-maintenance $ExpectedAssignmentSha256`
+on the installed service executable when the site has authorized acquisition
+to resume.
 
 ## Windows USB serial attachment check
 

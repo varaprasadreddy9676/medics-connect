@@ -21,6 +21,10 @@ if (args is ["--install-enrollment-trust", var bundleDirectory])
     return WindowsEnrollmentTrustInstaller.Install(bundleDirectory);
 if (args is ["--enrollment-status"])
     return await WindowsEnrollmentPipe.RunClientAsync(redeem: false);
+if (args is ["--hold-capture-for-maintenance", var heldAssignment])
+    return WindowsCaptureMaintenance.Set(heldAssignment, hold: true);
+if (args is ["--release-capture-maintenance", var resumedAssignment])
+    return WindowsCaptureMaintenance.Set(resumedAssignment, hold: false);
 if (args is ["--maintenance-readiness", var expectedAssignment])
     return await WindowsMaintenanceReadiness.PrintAsync(expectedAssignment);
 if (args is ["--redeem-enrollment"])

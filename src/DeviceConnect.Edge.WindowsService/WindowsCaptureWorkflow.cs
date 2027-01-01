@@ -46,7 +46,7 @@ internal static class WindowsCaptureWorkflow
 
     internal static async Task RunAsync(Assignment assignment, WindowsOwnershipBinding binding,
         AuthorizedOwnership ownership, SyntheticCaptureJournal journal, Stream transport, HttpClient http,
-        Action<WindowsCaptureObservation> observe, CancellationToken shutdown)
+        Func<CaptureMaintenanceState> readMaintenance, Action<WindowsCaptureObservation> observe, CancellationToken shutdown)
     {
         var status = WindowsCaptureObservation.Held("CAPTURE_PREFLIGHT") with { State = "VERIFYING_SESSION" };
         observe(status);
@@ -83,7 +83,24 @@ internal static class WindowsCaptureWorkflow
 
                 await DrainAsync(network.Token);
                 await ReconcileAsync(network.Token);
+                if (readMaintenance() != CaptureMaintenanceState.None)
+                {
+                    status = status with { State = "MAINTENANCE_DRAINING", Issue = "CAPTURE_MAINTENANCE_PENDING" };
+                    Publish();
+                    // A new session can reconcile an older intent whose EXECUTING response was lost.
+                    if (journal.ReadPending() is null)
+                        return;
+                    continue;
+                }
+                if (status.State == "MAINTENANCE_DRAINING")
+                {
+                    status = status with { State = "READY", Issue = "" };
+                    Publish();
+                }
+
                 var queued = await cloud.QueueAsync(network.Token);
+                if (readMaintenance() != CaptureMaintenanceState.None)
+                    continue;
                 if (queued.Length == 0)
                 {
                     var idle = await session.ReceiveIdleAsync(journal, PermitReceive, PermitAck, shutdown);

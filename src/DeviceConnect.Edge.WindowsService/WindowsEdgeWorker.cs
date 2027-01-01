@@ -371,6 +371,18 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         {
             try
             {
+                var maintenance = localCapture is null ? CaptureMaintenanceState.None : ReadMaintenance();
+                if (localCapture is not null && maintenance != CaptureMaintenanceState.None && !localCapture.HasUnsettledWork())
+                {
+                    ownershipState = "HELD";
+                    acquisitionState = "MAINTENANCE_HELD";
+                    acquisitionIssue = maintenance == CaptureMaintenanceState.Held
+                        ? "CAPTURE_MAINTENANCE_HOLD" : "CAPTURE_MAINTENANCE_INVALID";
+                    captureStatus = WindowsCaptureObservation.Held(acquisitionIssue) with { State = acquisitionState };
+                    await Task.Delay(TimeSpan.FromSeconds(1), shutdown);
+                    continue;
+                }
+
                 using var binding = WindowsOwnershipBinding.Load(assignment, enrollment.ApprovedRotation(assignment));
                 using var cert = OpenGatewayCertificate(assignment);
                 if (cert is null || !CanUsePrivateKey(cert))
@@ -393,7 +405,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                         if (localCapture is not null)
                         {
                             await WindowsCaptureWorkflow.RunAsync(assignment, binding, ownership, localCapture, stream!, http,
-                                update => captureStatus = update, sessionLifetime.Token);
+                                ReadMaintenance, update => captureStatus = update, sessionLifetime.Token);
                         }
                         else if (inbox is not null && assignment.ReadyFile is { } ready)
                         {
@@ -494,6 +506,8 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                 ownershipState = "WAITING_FOR_FRESHNESS";
             await Task.Delay(TimeSpan.FromSeconds(5), shutdown);
         }
+
+        CaptureMaintenanceState ReadMaintenance() => WindowsCaptureMaintenance.Read(effectiveAssignmentFingerprint);
     }
 
     private async Task UploadAsync(Assignment assignment, EdgeJournal active, CancellationToken cancellationToken)
