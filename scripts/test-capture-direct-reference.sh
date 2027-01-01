@@ -4,6 +4,14 @@ set +x
 cd "$(dirname "$0")/.."
 umask 077
 
+decision=save
+if [[ $# == 1 && $1 == --reject ]]; then
+    decision=reject
+elif [[ $# != 0 ]]; then
+    printf 'Usage: %s [--reject]\n' "$0" >&2
+    exit 2
+fi
+
 if [[ $(uname -s) != Linux || $(id -u) == 0 || ${COMPOSE_PROJECT_NAME:-} != device-connect-capture-smoke ||
     ${DC_HIS_CAPTURE_DIRECT_FIXTURE:-} != 1 || ! -f .dev/capture/direct/fixture.json ]]; then
     printf 'Start the opted-in synthetic direct stack on a disposable non-root Linux host first.\n' >&2
@@ -36,7 +44,7 @@ timeout 300 docker build -t "$browser_image" -f ops/direct-workspace/Browser.Doc
 browser() {
     local mode=$1
     local args=(/operator "$mode")
-    if [[ $mode == save ]]; then args+=(/proof/publication.json); fi
+    if [[ $mode != probe ]]; then args+=(/proof/publication.json); fi
     timeout 150 docker run --rm --network "container:$consumer" --user "$(id -u):$(id -g)" \
         --cap-drop ALL --security-opt no-new-privileges -e NODE_EXTRA_CA_CERTS=/operator/server-ca.pem \
         --mount "type=bind,src=$PWD/.dev/capture/direct/operator,dst=/operator,readonly" \
@@ -48,5 +56,5 @@ browser probe
 export DC_TEST_HIS_CAPTURE_BROWSER=1
 export DC_TEST_HIS_CAPTURE_PUBLICATION_FILE="$scratch/publication.json"
 ./scripts/test-capture-reference.sh
-receipt=$(browser save)
-python3 -B ops/capture/verify-direct-receipt.py "$scratch/publication.json" "$receipt" -- "${caller[@]}"
+receipt=$(browser "$decision")
+python3 -B ops/capture/verify-direct-receipt.py "$scratch/publication.json" "$receipt" "$decision" -- "${caller[@]}"

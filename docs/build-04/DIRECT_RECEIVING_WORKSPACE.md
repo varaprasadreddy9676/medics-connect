@@ -172,7 +172,14 @@ audits the outcome atomically. A replay of the same receipt returns the
 original acceptance. A different signed outcome for the same event is a
 conflict for the site's reconciliation procedure. A mere HTTP rejection
 or timeout cannot establish an application rejection. Exercise these
-cases with synthetic records on the selected site receiver. For the scripted
+cases with synthetic records on the selected site receiver. On a separate
+fresh disposable direct reference stack, use
+`./scripts/test-capture-direct-reference.sh --reject`. This exercises the
+browser rejection, repeats it, attempts the conflicting Save, and checks both
+journals for the original signed evidence and absence of an application commit.
+The manual `build-04-his-direct-reject` workflow runs the same check on a
+fresh hosted fixture. Use the ordinary command on a separate fresh stack to
+cover Save. For the scripted
 reconciliation, include `applicationOutcome` set to `APPLICATION_REJECTED`
 and the signed `rejectionCode` in the independent evidence JSON.
 

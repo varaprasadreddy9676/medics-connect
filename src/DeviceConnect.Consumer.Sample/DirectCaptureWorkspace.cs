@@ -77,9 +77,11 @@ internal static class DirectCaptureWorkspace
             }
         });
 
-        app.MapPost(Path + "/{eventId}/save", async (HttpContext http, string eventId,
+        app.MapPost(Path + "/{eventId}/{action}", async (HttpContext http, string eventId, string action,
             IAntiforgery csrf, CancellationToken cancellationToken) =>
         {
+            if (action is not ("save" or "reject"))
+                return Results.NotFound();
             if (!Operator(http) || http.Request.Headers.Origin is not { Count: 1 } source || source[0] != origin ||
                 (http.Request.Headers.TryGetValue("Sec-Fetch-Site", out var site) &&
                     (site.Count != 1 || site[0] != "same-origin")))
@@ -97,7 +99,9 @@ internal static class DirectCaptureWorkspace
                 if (form.Count != 1)
                     return Results.BadRequest();
                 var current = journal.ReadWorkspace(eventId);
-                if (current is null || current.EventId != id || Validate(current) is null || !journal.Save(eventId))
+                if (current is null || current.EventId != id || Validate(current) is null)
+                    return Results.Conflict();
+                if (!(action == "reject" ? journal.Reject(eventId) : journal.Save(eventId)))
                     return Results.Conflict();
                 http.Response.Headers.Location = Path + "/" + id.ToString("D");
                 return Results.StatusCode(StatusCodes.Status303SeeOther);
@@ -174,12 +178,19 @@ internal static class DirectCaptureWorkspace
             page.Append($"<tr><th scope=\"row\">{H(observation.SourceField)}</th><td>{H(observation.Laterality)}</td><td><strong>{H(observation.ValueOriginal)}</strong></td><td>{H(observation.UnitOriginal ?? "Not supplied")}</td></tr>");
         page.Append("</tbody></table>");
         if (item.ReceiptId is { } receipt)
+        {
+            if (item.Rejected)
+                page.Append("<p>Application outcome: Rejected</p>");
             page.Append($"<p role=\"status\">{H(ReceiptStatus(item.ReceiptState))} <code>{H(receipt)}</code></p>");
+        }
         else if (token is not null)
             page.Append($"""
                 <form method="post" action="{Path}/{item.EventId:D}/save">
                 <input type="hidden" name="{H(token.FormFieldName)}" value="{H(token.RequestToken)}">
                 <button type="submit">Save result</button></form>
+                <form method="post" action="{Path}/{item.EventId:D}/reject">
+                <input type="hidden" name="{H(token.FormFieldName)}" value="{H(token.RequestToken)}">
+                <button type="submit">Reject synthetic result</button></form>
                 """);
         page.Append("</section></main></body></html>");
         return page.ToString();

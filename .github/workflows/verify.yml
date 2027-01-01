@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-his-direct-reject, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -279,8 +279,8 @@ jobs:
               down --volumes --remove-orphans
           fi
   capture-direct-save:
-    name: Build 04 same-capture direct receiving Save
-    if: inputs.selection == 'build-04-his-direct-save'
+    name: Build 04 same-capture direct receiving outcome
+    if: inputs.selection == 'build-04-his-direct-save' || inputs.selection == 'build-04-his-direct-reject'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -308,14 +308,18 @@ jobs:
           sudo apt-get install -y -qq libnss3-tools
       - name: Start the disposable direct capture stack
         run: ./scripts/start-capture-direct-reference.sh
-      - name: Verify same-capture browser Save and exact independent receipt
+      - name: Verify same-capture browser outcome and exact independent receipt
+        env:
+          DIRECT_REFERENCE_SELECTION: ${{ inputs.selection }}
         run: |
           for endpoint in https://localhost:8543/realms/device-connect/.well-known/openid-configuration \
               https://localhost:8444/health/live https://localhost:8448/runtime-config.json; do
             curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
               --cacert .dev/pki/tls-ca.pem "$endpoint" >/dev/null
           done
-          ./scripts/test-capture-direct-reference.sh
+          outcome=()
+          if [[ "$DIRECT_REFERENCE_SELECTION" == build-04-his-direct-reject ]]; then outcome+=(--reject); fi
+          ./scripts/test-capture-direct-reference.sh "${outcome[@]}"
       - name: Remove the disposable direct capture stack
         if: always()
         run: |

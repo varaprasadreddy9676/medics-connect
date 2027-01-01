@@ -9,12 +9,12 @@ import { chromium } from 'playwright';
 const origin = 'https://localhost:8457';
 const [, , operatorFolder, mode, publicationPath] = process.argv;
 if (process.platform !== 'linux' || !path.isAbsolute(operatorFolder ?? '') ||
-    !['probe', 'save'].includes(mode) || (mode === 'probe' && process.argv.length !== 4) ||
-    (mode === 'save' && (process.argv.length !== 5 || !path.isAbsolute(publicationPath ?? ''))))
-  throw Error('Supply the absolute operator folder, probe or save, and a publication file for save.');
+    !['probe', 'save', 'reject'].includes(mode) || (mode === 'probe' && process.argv.length !== 4) ||
+    (mode !== 'probe' && (process.argv.length !== 5 || !path.isAbsolute(publicationPath ?? ''))))
+  throw Error('Supply the absolute operator folder, probe, save or reject. Supply a publication file for save or reject.');
 
 let publication;
-if (mode === 'save') {
+if (mode !== 'probe') {
   const publicationStat = await stat(publicationPath);
   if (!publicationStat.isFile() || publicationStat.size < 1 || publicationStat.size > 262144)
     throw Error('The publication proof must be a regular bounded JSON file.');
@@ -86,28 +86,30 @@ try {
     await page.getByText(`Result ${publication.resultId} · revision ${publication.revision}`, { exact: true }).waitFor();
     assert.deepEqual(await page.locator('tbody strong').allTextContents(), ['15.0', '16.00']);
 
-    const saveUrl = origin + `/capture/${publication.eventId}/save`;
-    const form = page.locator(`form[action="/capture/${publication.eventId}/save"]`);
+    const actionPath = `/capture/${publication.eventId}/${mode}`;
+    const actionUrl = origin + actionPath;
+    const actionName = mode === 'reject' ? 'Reject synthetic result' : 'Save result';
+    const form = page.locator(`form[action="${actionPath}"]`);
     const hidden = form.locator('input[type=hidden]');
     assert.equal(await hidden.count(), 1);
     const tokenName = await hidden.getAttribute('name');
     const token = await hidden.inputValue();
     assert.ok(tokenName && token);
-    const wrongOrigin = await context.request.post(saveUrl, {
+    const wrongOrigin = await context.request.post(actionUrl, {
       headers: { Origin: 'https://cross-origin.invalid' }, form: { [tokenName]: token }, maxRedirects: 0,
     });
     assert.equal(wrongOrigin.status(), 403);
-    const missingCsrf = await context.request.post(saveUrl, {
+    const missingCsrf = await context.request.post(actionUrl, {
       headers: { Origin: origin }, form: { invalid: 'missing-token' }, maxRedirects: 0,
     });
     assert.equal(missingCsrf.status(), 403);
 
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Save result', exact: true }).waitFor();
+    await page.getByRole('button', { name: actionName, exact: true }).waitFor();
     const saveToken = await hidden.inputValue();
     assert.ok(saveToken);
-    const saved = page.waitForResponse(item => item.url() === saveUrl && item.request().method() === 'POST');
-    await page.getByRole('button', { name: 'Save result', exact: true }).click();
+    const saved = page.waitForResponse(item => item.url() === actionUrl && item.request().method() === 'POST');
+    await page.getByRole('button', { name: actionName, exact: true }).click();
     const saveResponse = await saved;
     assert.equal(saveResponse.status(), 303);
     assert.equal(await saveResponse.headerValue('location'), `/capture/${publication.eventId}`);
@@ -115,10 +117,14 @@ try {
     const receipt = await page.locator('p[role=status] code').innerText();
     assert.match(receipt, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 
-    const replay = await context.request.post(saveUrl, {
+    const replay = await context.request.post(actionUrl, {
       headers: { Origin: origin }, form: { [tokenName]: saveToken }, maxRedirects: 0,
     });
     assert.equal(replay.status(), 303);
+    const opposite = await context.request.post(origin + `/capture/${publication.eventId}/${mode === 'reject' ? 'save' : 'reject'}`, {
+      headers: { Origin: origin }, form: { [tokenName]: saveToken }, maxRedirects: 0,
+    });
+    assert.equal(opposite.status(), 409);
     await page.reload({ waitUntil: 'domcontentloaded' });
     const deadline = Date.now() + 60000;
     let accepted = false;
@@ -134,6 +140,7 @@ try {
     }
     assert.equal(accepted, true, 'Cloud did not accept the signed application receipt before the deadline.');
     assert.equal(await page.locator('p[role=status] code').innerText(), receipt);
+    assert.equal(await page.getByText('Application outcome: Rejected', { exact: true }).count(), mode === 'reject' ? 1 : 0);
     console.log(receipt);
   }
 } finally {
