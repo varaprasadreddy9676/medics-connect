@@ -30,11 +30,13 @@ try
     }
 
     if (args is ["pack", var publishPath, var evidencePath, var packageVersion, var platform, var publisher,
-        var license, var signerPath, var passwordFile, var output])
+        var license, var signerPath, var signerKeyOrPassword, var output])
     {
-        var password = File.ReadAllText(passwordFile).TrimEnd('\r', '\n');
-        using var signer = X509CertificateLoader.LoadPkcs12FromFile(signerPath, password,
-            X509KeyStorageFlags.EphemeralKeySet);
+        using var signer = Path.GetExtension(signerPath).Equals(".pem", StringComparison.OrdinalIgnoreCase)
+            ? X509Certificate2.CreateFromPemFile(signerPath, signerKeyOrPassword)
+            : X509CertificateLoader.LoadPkcs12FromFile(signerPath,
+                File.ReadAllText(signerKeyOrPassword).TrimEnd('\r', '\n'),
+                OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet);
         var manifestDigest = PackageBuilder.Build(publishPath, evidencePath, packageVersion, platform,
             publisher, license, signer, output);
         Console.WriteLine(manifestDigest);
@@ -42,7 +44,7 @@ try
     }
 
     Console.Error.WriteLine("Usage: stage <archive> <absolute-root> <approved-manifest-sha256> <trust-json>");
-    Console.Error.WriteLine("       pack <publish-directory> <evidence-directory> <package-version> <rid> <publisher-id> <license> <signer-pfx> <password-file> <output>");
+    Console.Error.WriteLine("       pack <publish-directory> <evidence-directory> <package-version> <rid> <publisher-id> <license> <signer-pem|pfx> <key-pem|password-file> <output>");
     return 2;
 }
 catch (Exception error) when (error is IOException or CryptographicException or JsonException or

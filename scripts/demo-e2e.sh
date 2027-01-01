@@ -3,10 +3,12 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 [[ -f .dev/plugin/.packaged ]] || { printf '%s\n' 'Prepare the signed synthetic reference package first.' >&2; exit 1; }
-case "${1:-}" in
-    ''|--automated) ;;
-    *) printf '%s\n' 'Usage: ./scripts/demo-e2e.sh [--automated]' >&2; exit 2 ;;
-esac
+for argument in "$@"; do
+    case "$argument" in
+        --automated|--receipt-faults) ;;
+        *) printf '%s\n' 'Usage: ./scripts/demo-e2e.sh [--automated] [--receipt-faults]' >&2; exit 2 ;;
+    esac
+done
 dotnet_bin=${DOTNET_HOST_PATH:-dotnet}
 if [[ ${DC_DEMO_SKIP_BUILD:-0} != 1 ]]; then
     "$dotnet_bin" build src/DeviceConnect.Edge.Cli -c Release -p:RestoreLockedMode=true

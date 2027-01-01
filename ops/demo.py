@@ -1,15 +1,17 @@
 """Drive one fresh synthetic lossless path through the real Build 01 services."""
+import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
-import sys
 import time
 import uuid
 
 from bootstrap import CONSUMER_SCOPES, CONTEXT_SCOPES, DEV, HUMAN_SCOPES, ROOT
+from urllib.error import URLError
+
 from local_http import AUTH, CONTROL, HttpRefusal, claims_for_bootstrap, request, service_token, wait_for_idp
 
 RAW = b"DC1|MID=SIM-0001|CTX=TEST-ORDER-1001|R=15.0|L=16.00\n"
@@ -27,6 +29,7 @@ def until(operation, description, seconds=45):
 
 def authorize(metadata, site, automated):
     client = "dc-operator"
+    username = "operator-" + site["label"]
     grant = request(metadata["device_authorization_endpoint"], form={"client_id": client})
     verification = grant.get("verification_uri_complete") or grant["verification_uri"]
     if not verification.startswith(AUTH + "/realms/device-connect/"):
@@ -35,12 +38,12 @@ def authorize(metadata, site, automated):
     if automated:
         browser = subprocess.Popen(["node", ROOT / "ops/browser/device-grant.mjs"], stdin=subprocess.PIPE)
         assert browser.stdin is not None
-        browser.stdin.write(json.dumps(dict(verificationUri=verification, userCode=grant["user_code"])).encode())
+        browser.stdin.write(json.dumps(dict(verificationUri=verification, userCode=grant["user_code"], username=username)).encode())
         browser.stdin.close()
     else:
-        print("Open", verification, "and sign in to the synthetic realm as operator-a.", flush=True)
+        print(f"Open {verification} and sign in to the synthetic realm as {username}.", flush=True)
         print("Enter the Device Grant code", grant["user_code"], "if requested.", flush=True)
-        print("The generated password is in .dev/auth/operator-a-password.", flush=True)
+        print(f"The generated password is in .dev/auth/{username}-password.", flush=True)
     try:
         interval = max(1, min(int(grant.get("interval", 5)), 30))
         expires = time.monotonic() + min(int(grant["expires_in"]), 600)
@@ -105,7 +108,10 @@ def stop(process):
         process.wait()
 
 
-def main(automated):
+def main(automated, receipt_faults):
+    fault_state = DEV / "faults/state"
+    if receipt_faults and (not fault_state.is_dir() or any(fault_state.iterdir())):
+        raise RuntimeError("The receipt fault run requires a fresh, closed test fault overlay.")
     fixture = json.loads((DEV / "fixture.json").read_text())
     site = fixture["sites"][0]
     metadata = wait_for_idp()
@@ -116,9 +122,19 @@ def main(automated):
         return request(CONTROL + "/api/v1" + path + "?facilityId=" + site["facilityId"],
                        token=token, body=body, key=key)
 
-    context = api("/contexts", context_client, body=dict(schemaVersion="1.0", facilityId=site["facilityId"],
-        identifier=dict(system="urn:dc:demo:order", value="TEST-ORDER-1001"), subjectRef=None,
-        sourceVersion="1", state="ACTIVE"), key="bootstrap-context-v1")
+    def provision_context():
+        try:
+            return api("/contexts", context_client, body=dict(schemaVersion="1.0", facilityId=site["facilityId"],
+                identifier=dict(system="urn:dc:demo:order", value="TEST-ORDER-1001"), subjectRef=None,
+                sourceVersion="1", state="ACTIVE"), key="bootstrap-context-v1")
+        except HttpRefusal as refusal:
+            if refusal.status not in (401, 429, 503):
+                raise
+            return None
+        except (URLError, TimeoutError):
+            return None
+
+    context = until(provision_context, "Synthetic context provisioning")
     operator = authorize(metadata, site, automated)
     if api("/review-items", operator)["items"]:
         raise RuntimeError("The E2E demo requires a fresh synthetic facility with no prior raw evidence.")
@@ -138,16 +154,20 @@ def main(automated):
             raise RuntimeError("Review evidence did not preserve the exact frame and decimal lexemes.")
         edge.terminate()
         edge.wait(timeout=10)
+        receipt_path = "https://localhost:8443/api/v1/edge/raw-records/" + review["reviewId"] + "/receipt"
+        if request(receipt_path, gateway="a").get("payloadSha256") != digest:
+            raise RuntimeError("Tenant A did not receive an exact durable receipt.")
+        expect_denial(404, lambda: request(receipt_path, gateway="b"))
+        if automated:
+            foreign_operator = authorize(metadata, fixture["sites"][1], automated=True)
+            expect_denial(403, lambda: api("/review-items/" + review["reviewId"], foreign_operator))
+            expect_denial(404, lambda: request(CONTROL + "/api/v1/review-items/" + review["reviewId"],
+                                               token=foreign_operator))
         action = dict(schemaVersion="1.0", expectedVersion=review["expectedVersion"],
                       contextId=context["contextId"], contextVersion=context["contextVersion"],
                       reason="Synthetic source evidence and reference order checked during Build 01 validation.")
         decision_path = "/review-items/" + review["reviewId"] + "/approve"
-        try:
-            api(decision_path, context_client, body=action, key="service-denial-example")
-            raise RuntimeError("A service identity incorrectly performed human technical approval.")
-        except HttpRefusal as refusal:
-            if refusal.status != 403:
-                raise
+        expect_denial(403, lambda: api(decision_path, context_client, body=action, key="service-denial-example"))
 
         if not automated:
             print("Verified synthetic order TEST-ORDER-1001 and derived evidence R=15.0, L=16.00.")
@@ -157,39 +177,72 @@ def main(automated):
         event_id = approval["eventId"]
         result_id = approval["resultId"]
 
-        def committed_delivery():
+        def delivery_status():
             delivery = api("/deliveries/" + event_id, operator)["deliveries"]
             if len(delivery) != 1 or delivery[0]["destinationId"] != fixture["destinationId"]:
                 raise RuntimeError("The approved reference destination is not the only route.")
             if delivery[0]["state"] in ("APPLICATION_REJECTED", "DEAD_LETTER", "UNCERTAIN"):
                 raise RuntimeError("Consumer application confirmation failed.")
-            return delivery[0]["state"] == "APPLICATION_CONFIRMED"
+            return delivery[0]["state"]
 
-        until(committed_delivery, "Authenticated consumer application confirmation")
+        consumer_file = (DEV / "consumer/data/synthetic.sqlite").as_uri() + "?mode=ro"
+
+        def consumer_commit(expected_states):
+            try:
+                with sqlite3.connect(consumer_file, uri=True) as db:
+                    row = db.execute("""SELECT i.result_id, i.revision, r.commit_ref, o.state
+                         FROM inbox i JOIN result_revision r ON r.result_id = i.result_id AND r.revision = i.revision
+                         JOIN receipt_outbox o USING (event_id) WHERE i.event_id = ?""", (event_id,)).fetchone()
+                    return row and row[:2] == (result_id, 1) and len(row[2]) > 0 and row[3] in expected_states
+            except sqlite3.OperationalError:
+                return False
+
+        if receipt_faults:
+            until(lambda: (fault_state / "delay-observed.json").is_file() and
+                  consumer_commit(("PENDING", "REPORTING")), "Consumer commit with delayed authenticated receipt")
+            if delivery_status() == "APPLICATION_CONFIRMED":
+                raise RuntimeError("An HTTP transport response wrongly confirmed a consumer application commit.")
+            with (fault_state / "allow-receipts").open("x") as release:
+                release.write("release one test receipt\n")
+
+        until(lambda: delivery_status() == "APPLICATION_CONFIRMED",
+              "Authenticated consumer application confirmation", seconds=90)
+        until(lambda: consumer_commit(("SENT",)), "Durable consumer inbox, application commit and receipt", seconds=90)
+        if receipt_faults:
+            dropped = json.loads((fault_state / "response-dropped.json").read_text())
+            replay = json.loads((fault_state / "replay-confirmed.json").read_text())
+            if (dropped["upstreamStatus"], replay["upstreamStatus"]) != (201, 200) or (
+                    dropped["bodySha256"] != replay["bodySha256"]):
+                raise RuntimeError("The dropped committed receipt did not recover with an exact idempotent replay.")
+            print("PASS delayed receipt after local consumer commit and lost 201 response recovered via exact 200 replay.")
         representation = api(f"/results/{result_id}/revisions/1", consumer)
         observations = representation["observations"]
         if [item["valueOriginal"] for item in observations] != ["15.0", "16.00"] or any(
                 item["unitOriginal"] is not None or item["unitProfileDeclared"] != "mmHg" for item in observations):
             raise RuntimeError("The result representation changed source fidelity.")
 
-        consumer_file = (DEV / "consumer/data/synthetic.sqlite").as_uri() + "?mode=ro"
-
-        def consumer_commit():
-            with sqlite3.connect(consumer_file, uri=True) as db:
-                row = db.execute("""SELECT i.result_id, i.revision, r.commit_ref, o.state
-                     FROM inbox i JOIN result_revision r ON r.result_id = i.result_id AND r.revision = i.revision
-                     JOIN receipt_outbox o USING (event_id) WHERE i.event_id = ?""", (event_id,)).fetchone()
-                return row and row[:2] == (result_id, 1) and len(row[2]) > 0 and row[3] == "SENT"
-
-        until(consumer_commit, "Durable consumer inbox, application commit and receipt")
         print("PASS synthetic TCP → encrypted edge → mTLS ingest → signed parser → human technical approval → signed webhook → durable application receipt.")
     finally:
         stop(edge)
 
 
-if __name__ == "__main__":
+def expect_denial(status, operation):
     try:
-        main("--automated" in sys.argv)
+        operation()
+    except HttpRefusal as refusal:
+        if refusal.status == status:
+            return
+        raise
+    raise RuntimeError(f"A known synthetic resource was accessible when HTTP {status} was expected.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--automated", action="store_true")
+    parser.add_argument("--receipt-faults", action="store_true")
+    options = parser.parse_args()
+    try:
+        main(options.automated, options.receipt_faults)
     except (ValueError, RuntimeError, KeyError, OSError, subprocess.SubprocessError) as error:
         message = str(error) if isinstance(error, (HttpRefusal, RuntimeError)) else type(error).__name__
         raise SystemExit("Synthetic end-to-end verification failed. " + message) from None

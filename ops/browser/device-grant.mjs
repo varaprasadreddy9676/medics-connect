@@ -12,7 +12,7 @@ for await (const chunk of process.stdin) chunks.push(chunk);
 const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 const url = new URL(input.verificationUri);
 if (process.platform !== 'linux' || url.origin !== site || !url.pathname.startsWith('/realms/device-connect/') ||
-    !/^[-A-Z0-9]{4,16}$/.test(input.userCode)) {
+    !/^[-A-Z0-9]{4,16}$/.test(input.userCode) || !/^operator-[ab]$/.test(input.username)) {
   throw Error('The automated Device Grant requires the Linux synthetic HTTPS test realm.');
 }
 const home = await mkdtemp(path.join(tmpdir(), 'dc-browser-'));
@@ -33,7 +33,7 @@ try {
       if (new URL(route.request().url()).origin === site) await route.continue();
       else await route.abort();
     });
-    const password = (await readFile(path.join(root, '.dev/auth/operator-a-password'), 'utf8')).trim();
+    const password = (await readFile(path.join(root, `.dev/auth/${input.username}-password`), 'utf8')).trim();
     const page = context.pages()[0];
     await page.goto(url.href, { waitUntil: 'domcontentloaded' });
     for (let step = 0; step < 20; step++) {
@@ -42,7 +42,7 @@ try {
       const confirm = page.locator('#kc-accept, button[name="accept"], input[name="accept"]').first();
       const form = page.locator('form').filter({ has: page.locator('input[name="user_code"]') });
       if (await user.isVisible()) {
-        await user.fill('operator-a');
+        await user.fill(input.username);
         await page.locator('input#password').fill(password);
         await page.locator('#kc-login').click();
       } else if (await code.isVisible()) {

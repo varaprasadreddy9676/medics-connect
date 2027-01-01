@@ -138,7 +138,6 @@ def provision(work):
     publisher_signer = leaf(pki / "publisher", "publisher", publisher, "codeSigning")
     pfx_password = secrets.token_hex(24)
     write(pki / "pfx-password", pfx_password + "\n")
-    export_pfx(publisher_signer, pki / "publisher.pfx", pki / "pfx-password")
     shutil.copyfile(publisher[1], work / "plugin/input/publisher-ca.pem")
     publisher_fingerprint = certificate_digest(publisher_signer[1], pki / "publisher.der")
     write_json(work / "plugin/input/publisher-policy.json",

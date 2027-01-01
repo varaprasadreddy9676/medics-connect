@@ -26,11 +26,17 @@ class HttpRefusal(RuntimeError):
         self.status, self.code = status, code
 
 
-def request(url, form=None, body=None, token=None, key=None):
+def request(url, form=None, body=None, token=None, key=None, gateway=None):
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.netloc not in ("localhost:8543", "localhost:8444"):
+    allowed = ("localhost:8543", "localhost:8444") if gateway is None else ("localhost:8443",)
+    if parts.scheme != "https" or parts.netloc not in allowed:
         raise ValueError("Only the local synthetic HTTPS endpoints are permitted.")
     context = ssl.create_default_context(cafile=DEV / "pki/tls-ca.pem")
+    if gateway is not None:
+        if gateway not in ("a", "b") or not parts.path.startswith("/api/v1/edge/raw-records/"):
+            raise ValueError("The synthetic mTLS check requires an explicit fixture receipt path.")
+        pair = DEV / "pki" / f"gateway-{gateway}"
+        context.load_cert_chain(pair.with_suffix(".pem"), pair.with_suffix(".key"))
     opener = build_opener(ProxyHandler({}), NoRedirect(), HTTPSHandler(context=context))
     headers = {"Accept": "application/json"}
     data = None

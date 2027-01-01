@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
+export DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 cd "$(dirname "$0")/.."
 [[ -f .dev/.bootstrap-complete ]] || { printf '%s\n' 'Run ./scripts/bootstrap-dev.sh first.' >&2; exit 1; }
 if [[ -f .dev/plugin/.packaged ]]; then
@@ -31,10 +32,11 @@ if [[ -z ${DC_PLUGIN_TEST_TRX:-} ]]; then
         --results-directory "$scratch/results" -p:RestoreLockedMode=true
     DC_PLUGIN_TEST_TRX=$scratch/results/parser.trx
 fi
-"$dotnet_bin" package list src/DeviceConnect.Plugin.SampleParser/DeviceConnect.Plugin.SampleParser.csproj \
+"$dotnet_bin" package list --project src/DeviceConnect.Plugin.SampleParser/DeviceConnect.Plugin.SampleParser.csproj \
     --include-transitive --vulnerable --format json > "$scratch/evidence/scan.json"
 python3 ops/package-profile.py evidence "$scratch/publish" "$DC_PLUGIN_TEST_TRX" "$scratch/evidence" "$rid"
-manifest=$("$dotnet_bin" run --project src/DeviceConnect.Plugin.Runner -c Release -p:RestoreLockedMode=true -- \
-    pack "$scratch/publish" "$scratch/evidence" 1.0.0 "$rid" synthetic-dev-publisher reference-synthetic \
-    .dev/pki/publisher.pfx .dev/pki/pfx-password "$scratch/reference.dcplugin")
+"$dotnet_bin" build src/DeviceConnect.Plugin.Runner -c Release -p:RestoreLockedMode=true
+runner=src/DeviceConnect.Plugin.Runner/bin/Release/net10.0/DeviceConnect.Plugin.Runner.dll
+manifest=$("$dotnet_bin" "$runner" pack "$scratch/publish" "$scratch/evidence" 1.0.0 "$rid" \
+    synthetic-dev-publisher reference-synthetic .dev/pki/publisher.pem .dev/pki/publisher.key "$scratch/reference.dcplugin")
 python3 ops/package-profile.py stage "$scratch/reference.dcplugin" "$manifest"
