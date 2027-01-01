@@ -91,3 +91,28 @@ establish that relationship.
 The later hosted phase at `c15c385` verified the same browser cannot read the
 result before technical approval and then shows the exact published result.
 [Eligible result browser job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53131506429/job/164528853509)
+
+## Direct V2 development fixture
+
+The opt-in direct V2 stack uses the original approved capture event and a
+route-bound signed webhook. The receiver retrieves the exact canonical
+revision using the approved destination client. The operator workspace uses a
+separate client certificate. Save records the evidence and a separately signed
+application receipt, which the destination client reports to the cloud.
+
+Prepare the base bootstrap files, signed capture parser and Reference HIS
+browser assets for a fresh disposable environment. The helper starts the
+reference stack, applies the migrations, seeds its identities and starts the
+direct-only destination.
+
+```sh
+export COMPOSE_PROJECT_NAME=device-connect-capture-smoke
+export DC_HIS_CAPTURE_DIRECT_FIXTURE=1
+./scripts/start-capture-direct-reference.sh
+```
+
+The capture browser fixture can then use the exact synthetic issuance recorded
+in `.dev/capture/direct/fixture.json`. The receiving workspace listens on the
+consumer container's loopback at `https://localhost:8457/capture`, using the
+separate operator bundle in `.dev/capture/direct/operator`. This V2 path is
+awaiting an integrated browser verification run.

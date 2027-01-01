@@ -198,6 +198,12 @@ public sealed partial class ConsumerJournal
         }
 
         using var transaction = connection.BeginTransaction(deferred: false);
+        using var captureMode = Command(connection, transaction, """
+            SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('capture_mode','capture_inbox')
+            """);
+        if (captureMode.ExecuteScalar() is not null)
+            throw new InvalidDataException("A direct V2 capture journal cannot open in V1 mode.");
+
         using var schema = Command(connection, transaction, """
             CREATE TABLE IF NOT EXISTS result_revision (
                 result_id TEXT NOT NULL,

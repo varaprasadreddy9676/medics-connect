@@ -57,17 +57,7 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
     var capture = new CaptureGatewayClient(edgeHttp, origin);
     var foreignCapture = new CaptureGatewayClient(otherHttp, origin);
 
-    var issuanceId = Guid.NewGuid();
-    var requestId = Guid.NewGuid().ToString("D");
-    var contextResponse = await PostAsync(web, new Uri(control, $"/api/v2/contexts?facilityId={site.FacilityId:D}"), new
-    {
-        schemaVersion = "2.0", sourceVersion = "1", sourceEvidenceSha256 = WireJson.Sha256(issuanceId.ToByteArray()),
-        issuer = "urn:dc:demo:order", identifierType = "ORDER", externalIdentifier = $"TEST-CAPTURE-{issuanceId:N}", issuanceId,
-        subjectRef = (string?)null,
-    }, HttpStatusCode.Created, ct, credentials.Context, requestId);
-    var issued = contextResponse.Deserialize<ContextReply>(JsonSerializerOptions.Web) ?? throw new InvalidDataException("Missing context reply.");
-    Require(issued.ContextId != Guid.Empty && issued.IssuanceId == issuanceId && issued.ContextVersion == 1 &&
-        WireJson.IsDigest(issued.CorrelationSha256), "authorized external context issuance");
+    var issued = await ResolveContextAsync(web, control, site, credentials.Context, ct);
 
     var grant = new SignedOwnershipDocument(await File.ReadAllBytesAsync(edge + "/ownership-grant.json", ct),
         await File.ReadAllBytesAsync(edge + "/ownership-grant.p7s", ct));
@@ -233,6 +223,38 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
     }
 }
 
+static async Task<ContextReply> ResolveContextAsync(HttpClient web, Uri control, Site site, string contextToken,
+    CancellationToken ct)
+{
+    if (Environment.GetEnvironmentVariable("DC_HIS_CAPTURE_DIRECT_FIXTURE") == "1")
+    {
+        Require(Environment.GetEnvironmentVariable("COMPOSE_PROJECT_NAME") == "device-connect-capture-smoke" &&
+            Environment.GetEnvironmentVariable("DC_TEST_HIS_CAPTURE_BROWSER") == "1", "isolated direct HIS browser fixture");
+        await using var stream = File.OpenRead(".dev/capture/direct/fixture.json");
+        Require(stream.Length is > 0 and <= 4096, "bounded direct HIS context manifest");
+        var direct = await JsonSerializer.DeserializeAsync<DirectContextFixture>(stream, JsonSerializerOptions.Web, ct)
+            ?? throw new InvalidDataException("Missing direct HIS context manifest.");
+        Require(direct.SchemaVersion == "1.0" && direct.TenantId == site.TenantId && direct.FacilityId == site.FacilityId &&
+            direct.ContextId != Guid.Empty && direct.IssuanceId != Guid.Empty && direct.ContextVersion == 1 &&
+            direct.Issuer == "urn:dc:demo:order" && WireJson.IsDigest(direct.CorrelationSha256), "exact direct HIS context binding");
+        return new ContextReply(direct.ContextId, direct.IssuanceId, direct.ContextVersion, direct.CorrelationSha256);
+    }
+
+    var issuanceId = Guid.NewGuid();
+    var requestId = Guid.NewGuid().ToString("D");
+    var contextResponse = await PostAsync(web, new Uri(control, $"/api/v2/contexts?facilityId={site.FacilityId:D}"), new
+    {
+        schemaVersion = "2.0", sourceVersion = "1", sourceEvidenceSha256 = WireJson.Sha256(issuanceId.ToByteArray()),
+        issuer = "urn:dc:demo:order", identifierType = "ORDER", externalIdentifier = $"TEST-CAPTURE-{issuanceId:N}", issuanceId,
+        subjectRef = (string?)null,
+    }, HttpStatusCode.Created, ct, contextToken, requestId);
+    var issued = contextResponse.Deserialize<ContextReply>(JsonSerializerOptions.Web) ?? throw new InvalidDataException("Missing context reply.");
+    Require(issued.ContextId != Guid.Empty && issued.IssuanceId == issuanceId && issued.ContextVersion == 1 &&
+        WireJson.IsDigest(issued.CorrelationSha256), "authorized external context issuance");
+
+    return issued;
+}
+
 static string? PublicationPath()
 {
     var path = Environment.GetEnvironmentVariable("DC_TEST_HIS_CAPTURE_PUBLICATION_FILE");
@@ -334,3 +356,6 @@ internal sealed record Credentials(string Human, string Context);
 internal sealed record Fixture(Site Site, int Port, string ProfileLockSha256, string GrantSha256);
 internal sealed record Site(Guid TenantId, Guid FacilityId, Guid GatewayId, Guid AssignmentId, Guid DeviceId);
 internal sealed record ContextReply(Guid ContextId, Guid IssuanceId, int ContextVersion, string CorrelationSha256);
+
+internal sealed record DirectContextFixture(string SchemaVersion, Guid TenantId, Guid FacilityId, Guid ContextId,
+    Guid IssuanceId, int ContextVersion, string Issuer, string CorrelationSha256);
