@@ -176,6 +176,7 @@
           "DeviceConnect.Artifacts": "[1.0.0, )",
           "DeviceConnect.Domain": "[1.0.0, )",
           "DeviceConnect.Infrastructure.Postgres": "[1.0.0, )",
+          "DeviceConnect.Studio": "[1.0.0, )",
           "Microsoft.AspNetCore.Authentication.JwtBearer": "[10.0.16, )",
           "Microsoft.Bcl.Cryptography": "[10.0.16, )",
           "System.Security.Cryptography.Pkcs": "[10.0.16, )"
@@ -207,6 +208,12 @@
           "Google.Protobuf": "[3.37.1, )",
           "Grpc.Core.Api": "[2.85.0, )",
           "Grpc.Net.Client": "[2.85.0, )"
+        }
+      },
+      "deviceconnect.studio": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )"
         }
       }
     }

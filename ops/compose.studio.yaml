@@ -1,0 +1,4 @@
+services:
+  control:
+    environment:
+      DC_ENABLE_STUDIO_SYNTHETIC: "true"

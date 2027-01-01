@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+    <ProjectReference Include="../DeviceConnect.Studio/DeviceConnect.Studio.csproj" />
     <ProjectReference Include="../DeviceConnect.Domain/DeviceConnect.Domain.csproj" />
     <ProjectReference Include="../DeviceConnect.Artifacts/DeviceConnect.Artifacts.csproj" />
     <InternalsVisibleTo Include="DeviceConnect.ControlSmoke" />

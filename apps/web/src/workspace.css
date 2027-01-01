@@ -173,3 +173,6 @@ button:focus-visible, a:focus-visible { outline: 3px solid #42afa3; outline-offs
   .section, .metric { padding: 14px; }
   .metric strong { font-size: 30px; }
 }
+
+.studio-form { display: grid; gap: 13px; }
+.studio-form h2, .studio-form p { margin: 0; }

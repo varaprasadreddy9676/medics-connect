@@ -139,6 +139,12 @@
           "DeviceConnect.Contracts": "[1.0.0, )",
           "Npgsql": "[10.0.4, )"
         }
+      },
+      "deviceconnect.studio": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )"
+        }
       }
     }
   }

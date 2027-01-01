@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+test -f .dev/.bootstrap-complete && test -f .dev/capture/fixture.json
+python3 -B - <<'PY' | ./ops/compose.sh exec -T postgres psql --no-psqlrc -q -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect
+import json
+from pathlib import Path
+import uuid
+
+site = json.loads(Path(".dev/capture/fixture.json").read_text())["site"]
+tenant, facility, operator = (str(uuid.UUID(site[key])) for key in ("tenantId", "facilityId", "operatorId"))
+print(f"""
+UPDATE dc.control_principal SET allowed_scopes=array_append(allowed_scopes,'studio:preview')
+WHERE tenant_id='{tenant}' AND facility_id='{facility}' AND actor_kind='HUMAN'
+    AND subject='{operator}' AND NOT 'studio:preview'=ANY(allowed_scopes);
+""")
+PY

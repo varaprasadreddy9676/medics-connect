@@ -6,7 +6,7 @@ using Npgsql;
 
 internal static partial class ControlRoutes
 {
-    internal static void MapControl(this WebApplication app, bool enableIssuanceV2, bool enableArtifacts, bool enableCapture)
+    internal static void MapControl(this WebApplication app, bool enableIssuanceV2, bool enableArtifacts, bool enableCapture, bool enableStudio)
     {
         var scoped = app.MapGroup("/api").RequireAuthorization();
         scoped.AddEndpointFilter(async (context, next) =>
@@ -23,6 +23,9 @@ internal static partial class ControlRoutes
                 return Format(context.HttpContext, Reply.Error(503, "STORAGE_UNAVAILABLE"));
             }
         });
+
+        if (enableStudio)
+            MapReferenceStudio(scoped);
 
         var api = scoped.MapGroup("/v1");
         api.MapPost("/contexts", (HttpContext http, ReviewStore store, CancellationToken ct) =>

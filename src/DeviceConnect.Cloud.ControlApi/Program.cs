@@ -89,5 +89,6 @@ app.UseAuthorization();
 app.MapGet("/health/live", () => Results.NoContent());
 if (enableCapture)
     _ = app.Services.GetRequiredService<CaptureSigner>();
-app.MapControl(builder.Configuration.GetValue<bool>("DC_ENABLE_ISSUANCE_V2"), enableArtifacts, enableCapture);
+app.MapControl(builder.Configuration.GetValue<bool>("DC_ENABLE_ISSUANCE_V2"), enableArtifacts, enableCapture,
+    builder.Configuration.GetValue<bool>("DC_ENABLE_STUDIO_SYNTHETIC"));
 await app.RunAsync();
