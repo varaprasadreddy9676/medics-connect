@@ -10,7 +10,7 @@
 | GitHub Ubuntu 24.04 x64, `e4d88bd` | Restored a relay inbox from after transport acceptance and before operator Save. The isolated receiver retained one application record. Reconciliation reused the exact attempt and signed receipt, and both cloud rows were unchanged. [Relay restore job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53125074454/job/164508779890) |
 | macOS ARM64, `e51f394` | Eight focused relay-runner cases passed, including no new send or handoff from recovery mode. |
 | GitHub Ubuntu 24.04 x64, `e51f394` | The restored relay passed the one-shot reconciliation command. The receiving application and both cloud rows retained their original identity and exact evidence. [Recovery-only job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53125466970/job/164510002956) |
-| macOS ARM64, `f6d3d3d` | All 15 direct delivery and signature tests passed before the additional expiry case. The three affected workspace tests then passed, including refusal of an expired new workspace and exact receipt draining after restart of a previously bound journal. |
+| macOS ARM64, initial workspace implementation | All 15 direct delivery and signature tests passed before the additional expiry case. The three affected workspace tests then passed, including refusal of an expired new workspace and exact receipt draining after restart of a previously bound journal. |
 
 Reproduce with the [Build 04 phase batch](../scripts/test-build-04.sh). The
 [private reference receiver probe](../docs/build-04/RELAY_PRIVATE_REFERENCE.md)

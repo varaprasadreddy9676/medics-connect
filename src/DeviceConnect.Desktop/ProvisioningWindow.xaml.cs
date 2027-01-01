@@ -15,6 +15,7 @@ public partial class ProvisioningWindow : Window
     private readonly bool allowed;
     private SyntheticProvisioningPackage? selected;
     private string? expectedPending;
+    private bool pendingKnown;
     private static bool HasDurableBinding() => File.Exists(LocalMaintenanceContract.EffectiveAssignment) ||
         File.Exists(LocalMaintenanceContract.LegacyAssignment);
 
@@ -41,8 +42,8 @@ public partial class ProvisioningWindow : Window
             try
             {
                 expectedPending = SyntheticProvisioningPackage.PendingFingerprint();
-                Discard.IsEnabled = expectedPending is not null;
-                if (Discard.IsEnabled)
+                pendingKnown = true;
+                if (expectedPending is not null)
                     Feedback.Text = "A first-run package is staged. Starting Edge verifies it again before activation.";
             }
             catch (Exception error) when (IsPackageError(error))
@@ -51,6 +52,7 @@ public partial class ProvisioningWindow : Window
                 Feedback.Text = "The staged package could not be read safely.";
             }
         }
+        UpdateStagedPackageStatus();
     }
 
     private async void Choose(object sender, RoutedEventArgs args)
@@ -65,6 +67,7 @@ public partial class ProvisioningWindow : Window
             return;
 
         selected = null;
+        UpdateStagedPackageStatus();
         Stage.IsEnabled = false;
         Pick.IsEnabled = false;
         try
@@ -86,6 +89,7 @@ public partial class ProvisioningWindow : Window
         finally
         {
             Pick.IsEnabled = allowed;
+            UpdateStagedPackageStatus();
         }
     }
 
@@ -99,7 +103,7 @@ public partial class ProvisioningWindow : Window
 
     private void ChangePending(Action<SyntheticProvisioningPackage?> change, string result, bool requiresSelection)
     {
-        if (!allowed || (requiresSelection && selected is null))
+        if (!allowed || !pendingKnown || (requiresSelection ? selected is null : expectedPending is null))
             return;
 
         try
@@ -120,27 +124,42 @@ public partial class ProvisioningWindow : Window
             if (HasDurableBinding())
             {
                 Feedback.Text = "A signed assignment is already effective. Its binding is retained.";
-                Stage.IsEnabled = false;
-                Discard.IsEnabled = false;
+                InvalidatePending();
                 return;
             }
             if (SyntheticProvisioningPackage.PendingFingerprint() != expectedPending)
             {
                 Feedback.Text = "The staged package changed. Reopen setup to review the current package.";
-                Stage.IsEnabled = false;
-                Discard.IsEnabled = false;
+                InvalidatePending();
                 return;
             }
 
             change(selected);
             expectedPending = requiresSelection ? selected!.Fingerprint : null;
             Feedback.Text = result;
-            Discard.IsEnabled = expectedPending is not null;
+            UpdateStagedPackageStatus();
         }
         catch (Exception error) when (IsPackageError(error) || error is InvalidOperationException or Win32Exception)
         {
             Feedback.Text = "Windows refused the change or maintenance is in progress. Refresh the service status before retrying.";
         }
+    }
+
+    private void InvalidatePending()
+    {
+        pendingKnown = false;
+        Pick.IsEnabled = Stage.IsEnabled = false;
+        UpdateStagedPackageStatus();
+    }
+
+    private void UpdateStagedPackageStatus()
+    {
+        Discard.IsEnabled = pendingKnown && expectedPending is not null;
+        StagedPackageStatus.Text = !pendingKnown ? "Staged package status unavailable."
+            : expectedPending is null ? "Staging is empty."
+            : selected is null ? "A package is staged."
+            : expectedPending == selected.Fingerprint ? "The selected package is staged."
+            : "A different package is staged.";
     }
 
     private static bool IsPackageError(Exception error) =>

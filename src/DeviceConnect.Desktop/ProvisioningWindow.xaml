@@ -16,6 +16,8 @@
                                AutomationProperties.HeadingLevel="Level2" />
                     <TextBlock x:Name="Preview" Margin="0,8,0,0" Style="{StaticResource Label}"
                                AutomationProperties.AutomationId="ProvisioningPreview" />
+                    <TextBlock x:Name="StagedPackageStatus" Margin="0,8,0,0" Style="{StaticResource Label}"
+                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="StagedPackageStatus" />
                     <Button x:Name="Pick" Content="_Choose package" HorizontalAlignment="Left" Margin="0,10,0,0"
                             Click="Choose" AutomationProperties.AutomationId="ChooseProvisioningPackage" />
                 </StackPanel>

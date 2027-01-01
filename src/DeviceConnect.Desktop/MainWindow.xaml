@@ -65,7 +65,7 @@
                         <TextBlock Text="{Binding OwnershipStatus}" Style="{StaticResource Label}" Margin="0,4,0,0"
                                    AutomationProperties.AutomationId="OwnershipStatus" />
                     <TextBlock Text="{Binding BindingStatus}" Style="{StaticResource Label}" Margin="0,12,0,0"
-                               AutomationProperties.AutomationId="EffectiveBinding" />
+                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="EffectiveBinding" />
                     <Button Content="First-run _setup" HorizontalAlignment="Left" Margin="0,10,0,0"
                             Command="{Binding OpenProvisioningCommand}" AutomationProperties.AutomationId="OpenProvisioning" />
                     </StackPanel>

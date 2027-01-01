@@ -19,6 +19,8 @@ namespace DeviceConnect.Desktop;
 internal sealed partial class StatusViewModel : ObservableObject, IDisposable
 {
     private const string Unmeasured = "Unavailable";
+    private const string ClientCertificateRecovery = "The client certificate for this assignment is unavailable. " +
+        "Ask a Windows administrator to verify the approved certificate and Edge’s access to its private key, then restart Edge.";
     private readonly GrpcChannel channel = StatusPipeClient.Connect();
     private readonly bool authorizedOperator = IsWindowsOperator();
     private DateTimeOffset? lastValidSample;
@@ -61,7 +63,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial string LocalResponse { get; private set; } = Unmeasured;
     [ObservableProperty]
-    public partial string BindingStatus { get; private set; } = "No effective assignment has been verified.";
+    public partial string BindingStatus { get; private set; } = "Effective assignment verification unavailable.";
     [ObservableProperty]
     public partial string MaintenanceStatus { get; private set; } = "No maintenance request has been recorded.";
     [ObservableProperty]
@@ -107,6 +109,10 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
                     ? "Effective binding · Administrator-provisioned signed assignment"
                     : $"Effective package · {effective.EffectiveAssignmentFingerprint}";
             }
+            else if (latestSnapshot is { ConfigurationState: "ASSIGNMENT_REFUSED", CloudState: "CLIENT_CERT_UNAVAILABLE" })
+            {
+                BindingStatus = ClientCertificateRecovery;
+            }
             else if (capture is not null)
             {
                 BindingStatus = "The service has not verified an effective first-run binding.";
@@ -114,6 +120,10 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             else if (BindingStatus.StartsWith("Effective", StringComparison.Ordinal))
             {
                 BindingStatus = "Last observed " + BindingStatus.ToLowerInvariant();
+            }
+            else if (BindingStatus == ClientCertificateRecovery)
+            {
+                BindingStatus = "Effective assignment verification unavailable.";
             }
 
             ReadMaintenance();

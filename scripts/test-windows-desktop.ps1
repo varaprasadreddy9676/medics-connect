@@ -323,13 +323,21 @@ try {
         if ($UnusableClientPackage) {
             Write-Host 'WPF first-run checkpoint: opening the signed fixture that has no usable client key.'
             Invoke-DesktopButton -Id OpenProvisioning
+            Find-DesktopElement -Id StagedPackageStatus -Text 'Staging is empty.' | Out-Null
             Select-ProvisioningZip -Package $UnusableClientPackage
             Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified' | Out-Null
+            Find-DesktopElement -Id StagedPackageStatus -Text 'Staging is empty.' | Out-Null
             Invoke-DesktopButton -Id StageProvisioningPackage
             Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
+            Find-DesktopElement -Id StagedPackageStatus -Text 'The selected package is staged.' | Out-Null
             Invoke-DesktopButton -Id CloseProvisioning
             Invoke-DesktopButton -Id StartService
             $hold = Find-DesktopElement -Id AssignmentStatus -Text 'Assignment refused' -TimeoutSeconds 40
+            $recovery = Find-DesktopElement -Id EffectiveBinding -Text 'The client certificate for this assignment is unavailable.'
+            if (-not $recovery.Current.Name.Contains('Ask a Windows administrator to verify the approved certificate') -or
+                -not $recovery.Current.Name.Contains('private key, then restart Edge.')) {
+                throw 'The certificate refusal did not provide administrator recovery guidance in the capture card.'
+            }
             if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DeviceConnectEdge\data\effective-assignment.zip')) {
                 throw 'A signed assignment with no usable client key became durable.'
             }
@@ -340,15 +348,29 @@ try {
         }
 
         Invoke-DesktopButton -Id OpenProvisioning
+        if ($UnusableClientPackage) {
+            Find-DesktopElement -Id StagedPackageStatus -Text 'A package is staged.' | Out-Null
+        }
+        else {
+            Find-DesktopElement -Id StagedPackageStatus -Text 'Staging is empty.' | Out-Null
+        }
         Write-Host 'WPF first-run checkpoint: choosing and previewing the valid signed package.'
         Select-ProvisioningZip -Package $SyntheticProvisioningPackage
         $preview = Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified'
+        if ($UnusableClientPackage) {
+            Find-DesktopElement -Id StagedPackageStatus -Text 'A different package is staged.' | Out-Null
+        }
+        else {
+            Find-DesktopElement -Id StagedPackageStatus -Text 'Staging is empty.' | Out-Null
+        }
         Save-WpfCheckpoint -Checkpoint '04-signed-preview' -Element $preview
         Invoke-DesktopButton -Id StageProvisioningPackage
         Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
+        Find-DesktopElement -Id StagedPackageStatus -Text 'The selected package is staged.' | Out-Null
         Write-Host 'WPF first-run checkpoint: valid package staged; exercising discard and restage.'
         Invoke-DesktopButton -Id DiscardProvisioningPackage
         Find-DesktopElement -Id ProvisioningFeedback -Text 'was discarded' | Out-Null
+        Find-DesktopElement -Id StagedPackageStatus -Text 'Staging is empty.' | Out-Null
         Invoke-DesktopButton -Id StageProvisioningPackage
         Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
         Invoke-DesktopButton -Id CloseProvisioning
