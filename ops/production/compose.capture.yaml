@@ -1,0 +1,71 @@
+services:
+  ingress:
+    environment:
+      DC_ENABLE_OWNERSHIP_V2: "true"
+      DC_ENABLE_CAPTURE_V2: "true"
+      DC_OWNERSHIP_SIGNER_CERTIFICATE: /run/secrets/ingress_ownership_certificate
+      DC_OWNERSHIP_SIGNER_KEY: /run/secrets/ingress_ownership_key
+    secrets: [ingress_ownership_certificate, ingress_ownership_key]
+
+  control:
+    environment:
+      DC_ENABLE_ISSUANCE_V2: "true"
+      DC_ENABLE_CAPTURE_V2: "true"
+      DC_CAPTURE_SIGNER_CERTIFICATE: /run/secrets/control_capture_certificate
+      DC_CAPTURE_SIGNER_KEY: /run/secrets/control_capture_key
+    secrets: [control_capture_certificate, control_capture_key]
+
+  capture_worker:
+    image: "${DC_PROD_CAPTURE_WORKER_IMAGE:?Set approved capture worker OCI digest}"
+    user: "16544:16544"
+    group_add: ["16531"]
+    working_dir: /app
+    entrypoint: [dotnet, /app/DeviceConnect.Cloud.CaptureWorker.dll]
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=64m"]
+    stop_grace_period: 35s
+    restart: unless-stopped
+    pids_limit: 96
+    mem_limit: 512m
+    cpus: 1.0
+    logging:
+      driver: local
+      options:
+        max-size: 10m
+        max-file: "3"
+    environment:
+      DOTNET_EnableDiagnostics: "0"
+      DC_CAPTURE_WORKER_TENANT_ID: "${DC_PROD_CAPTURE_WORKER_TENANT:?Set capture worker tenant ID}"
+      DC_CAPTURE_WORKER_FACILITY_ID: "${DC_PROD_CAPTURE_WORKER_FACILITY:?Set capture worker facility ID}"
+      DC_CAPTURE_WORKER_ACTOR_ID: "${DC_PROD_CAPTURE_WORKER_ACTOR:?Set capture worker actor ID}"
+      DC_CAPTURE_WORKER_PARSERS_FILE: /ipc/deployments.json
+      DC_CAPTURE_WORKER_POSTGRES: "Host=${DC_PROD_PG_HOST:?Set private PostgreSQL DNS};Database=device_connect;Username=dc_capture_worker_login;Passfile=/run/secrets/capture_worker_pgpass;SSL Mode=VerifyFull;Root Certificate=/run/secrets/postgres_ca;Timeout=5;Command Timeout=20;Maximum Pool Size=8;Log Parameters=false;Include Error Detail=false"
+    volumes:
+      - type: bind
+        source: "${DC_PROD_CAPTURE_PARSER_IPC:?Set verified capture parser IPC directory}"
+        target: /ipc
+        read_only: true
+        bind:
+          create_host_path: false
+    secrets: [capture_worker_pgpass, postgres_ca]
+    networks: [capture_worker_private]
+
+networks:
+  capture_worker_private:
+    external: true
+    name: "${DC_PROD_CAPTURE_WORKER_NETWORK:?Set dedicated capture worker network}"
+
+secrets:
+  ingress_ownership_certificate:
+    file: "${DC_PROD_SECRET_ROOT:?Set protected configuration root}/ingress/ownership-signer.pem"
+  ingress_ownership_key:
+    file: "${DC_PROD_SECRET_ROOT:?Set protected configuration root}/ingress/ownership-signer.key"
+  control_capture_certificate:
+    file: "${DC_PROD_SECRET_ROOT:?Set protected configuration root}/control/capture-signer.pem"
+  control_capture_key:
+    file: "${DC_PROD_SECRET_ROOT:?Set protected configuration root}/control/capture-signer.key"
+  capture_worker_pgpass:
+    file: "${DC_PROD_SECRET_ROOT:?Set protected configuration root}/capture-worker/pgpass"

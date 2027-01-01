@@ -10,6 +10,7 @@ IMAGES = {
     "ingress": "DeviceConnect.Cloud.Api",
     "control": "DeviceConnect.Cloud.ControlApi",
     "worker": "DeviceConnect.Cloud.Worker",
+    "capture_worker": "DeviceConnect.Cloud.CaptureWorker",
 }
 SECRET_FILES = {
     "ingress_settings": "ingress/appsettings.Production.json",
@@ -19,6 +20,11 @@ SECRET_FILES = {
     "control_tls": "control/server.pfx",
     "control_pgpass": "control/pgpass",
     "worker_pgpass": "worker/pgpass",
+    "capture_worker_pgpass": "capture-worker/pgpass",
+    "ingress_ownership_certificate": "ingress/ownership-signer.pem",
+    "ingress_ownership_key": "ingress/ownership-signer.key",
+    "control_capture_certificate": "control/capture-signer.pem",
+    "control_capture_key": "control/capture-signer.key",
     "gateway_ca": "trust/gateway-ca.pem",
     "oidc_ca": "trust/oidc-ca.pem",
     "postgres_ca": "trust/postgres-ca.pem",
@@ -27,9 +33,33 @@ SECRET_SOURCES = {
     "ingress": {"ingress_settings", "ingress_tls", "ingress_pgpass", "gateway_ca", "postgres_ca"},
     "control": {"control_settings", "control_tls", "control_pgpass", "oidc_ca", "postgres_ca"},
     "worker": {"worker_pgpass", "postgres_ca"},
+    "capture_worker": {"capture_worker_pgpass", "postgres_ca"},
 }
-DATABASE_KEYS = {"ingress": "DC_INGRESS_DATABASE", "control": "DC_CONTROL_DATABASE", "worker": "DC_WORKER_POSTGRES"}
-SCOPED_IDS = {"DC_WORKER_TENANT_ID", "DC_WORKER_FACILITY_ID", "DC_WORKER_ACTOR_ID"}
+DATABASE_KEYS = {
+    "ingress": "DC_INGRESS_DATABASE", "control": "DC_CONTROL_DATABASE",
+    "worker": "DC_WORKER_POSTGRES", "capture_worker": "DC_CAPTURE_WORKER_POSTGRES",
+}
+WORKER_GROUPS = {"worker": "16530", "capture_worker": "16531"}
+SCOPED_IDS = {
+    name: {f"{prefix}_{field}_ID" for field in ("TENANT", "FACILITY", "ACTOR")}
+    for name, prefix in (("worker", "DC_WORKER"), ("capture_worker", "DC_CAPTURE_WORKER"))
+}
+CAPTURE_SECRETS = {
+    "ingress": {"ingress_ownership_certificate", "ingress_ownership_key"},
+    "control": {"control_capture_certificate", "control_capture_key"},
+}
+CAPTURE_ENV = {
+    "ingress": {
+        "DC_ENABLE_OWNERSHIP_V2": "true", "DC_ENABLE_CAPTURE_V2": "true",
+        "DC_OWNERSHIP_SIGNER_CERTIFICATE": "/run/secrets/ingress_ownership_certificate",
+        "DC_OWNERSHIP_SIGNER_KEY": "/run/secrets/ingress_ownership_key",
+    },
+    "control": {
+        "DC_ENABLE_ISSUANCE_V2": "true", "DC_ENABLE_CAPTURE_V2": "true",
+        "DC_CAPTURE_SIGNER_CERTIFICATE": "/run/secrets/control_capture_certificate",
+        "DC_CAPTURE_SIGNER_KEY": "/run/secrets/control_capture_key",
+    },
+}
 HTTPS_ENV = {
     "DOTNET_EnableDiagnostics": "0",
     "ASPNETCORE_ENVIRONMENT": "Production",
@@ -50,6 +80,7 @@ SERVICE_ENV = {
         "DC_CONTROL_PFX": "/run/secrets/control_tls", "DC_OIDC_CA": "/run/secrets/oidc_ca",
     },
     "worker": {"DOTNET_EnableDiagnostics": "0", "DC_WORKER_PARSERS_FILE": "/ipc/deployments.json"},
+    "capture_worker": {"DOTNET_EnableDiagnostics": "0", "DC_CAPTURE_WORKER_PARSERS_FILE": "/ipc/deployments.json"},
 }
 SERVICE_KEYS = {
     "cap_drop", "cpus", "command", "entrypoint", "environment", "image", "init", "logging", "mem_limit",
@@ -81,7 +112,7 @@ def validate_database(environment, name):
     fields = environment[DATABASE_KEYS[name]].split(";")
     parameters = dict(field.split("=", 1) for field in fields)
     host = parameters.pop("Host", "")
-    pools = {"ingress": "40", "control": "24", "worker": "8"}
+    pools = {"ingress": "40", "control": "24", "worker": "8", "capture_worker": "8"}
     require(len(parameters) == len(fields) - 1 and dns_name(host) and parameters == {
         "Database": "device_connect", "Username": f"dc_{name}_login", "Passfile": f"/run/secrets/{name}_pgpass",
         "SSL Mode": "VerifyFull", "Root Certificate": "/run/secrets/postgres_ca",
@@ -90,9 +121,9 @@ def validate_database(environment, name):
     }, f"{name} must use its exact scoped database login, bounds and verified TLS without parameter logging.")
 
 
-def validate_environment(environment, name):
-    static = SERVICE_ENV[name]
-    specific = {"DC_OIDC_AUTHORITY", "DC_OIDC_AUDIENCE"} if name == "control" else SCOPED_IDS if name == "worker" else set()
+def validate_environment(environment, name, capture_enabled):
+    static = SERVICE_ENV[name] | (CAPTURE_ENV.get(name, {}) if capture_enabled else {})
+    specific = {"DC_OIDC_AUTHORITY", "DC_OIDC_AUDIENCE"} if name == "control" else SCOPED_IDS.get(name, set())
     require(set(environment) == set(static) | specific | {DATABASE_KEYS[name]}
             and all(environment[key] == value for key, value in static.items()),
             f"{name} environment differs from the approved private profile.")
@@ -105,14 +136,13 @@ def validate_environment(environment, name):
                 and not any(char.isspace() or char in "\\?#" for char in text)
                 and issuer.port != 0 and re.fullmatch(r"[A-Za-z0-9._:/-]{1,128}", environment["DC_OIDC_AUDIENCE"]),
                 "OIDC requires a fixed HTTPS DNS issuer and explicit audience.")
-    if name == "worker":
-        for key in SCOPED_IDS:
-            identity = UUID(environment[key])
-            require(identity.int != 0 and str(identity) == environment[key], "Worker scope and actor IDs must be canonical.")
+    for key in SCOPED_IDS.get(name, ()):
+        identity = UUID(environment[key])
+        require(identity.int != 0 and str(identity) == environment[key], "Worker scope and actor IDs must be canonical.")
 
 
-def validate_worker_mount(service, secret_root):
-    require(service.get("group_add") == ["16530"] and not service.get("ports"), "Worker network or group access differs.")
+def validate_worker_mount(service, secret_root, name):
+    require(service.get("group_add") == [WORKER_GROUPS[name]] and not service.get("ports"), "Worker network or group access differs.")
     mounts = service.get("volumes", [])
     require(len(mounts) == 1, "Worker requires exactly one scoped IPC directory mount.")
     mount = mounts[0]
@@ -134,14 +164,18 @@ def validate(plan):
     secrets = plan["secrets"]
     names = set(services)
     require(all(key in {"name", "services", "networks", "secrets"} or key.startswith("x-") for key in plan)
-            and names in ({"ingress", "control"}, {"ingress", "control", "worker"}), "Unexpected deployment resources.")
+            and names in ({"ingress", "control"}, {"ingress", "control", "worker"},
+                          {"ingress", "control", "capture_worker"}), "Unexpected deployment resources.")
+    capture_enabled = "capture_worker" in names
+    role_secrets = {name: SECRET_SOURCES[name] | (CAPTURE_SECRETS.get(name, set()) if capture_enabled else set())
+                    for name in names}
     require(set(networks) == {f"{name}_private" for name in names}, "Unexpected network attachments.")
     external_names = {network.get("name") for network in networks.values()}
     require(None not in external_names and "" not in external_names and len(external_names) == len(names)
             and all(network.get("external") is True and set(network) <= {"name", "external", "ipam"}
                     and not network.get("ipam") for network in networks.values()), "Private network names must be distinct.")
 
-    require(set(secrets) == set().union(*(SECRET_SOURCES[name] for name in names)), "Unexpected secret references.")
+    require(set(secrets) == set().union(*role_secrets.values()), "Unexpected secret references.")
     roots = set()
     for name, secret in secrets.items():
         require(set(secret) <= {"name", "file"} and "file" in secret, "Use externally supplied secret files.")
@@ -153,7 +187,7 @@ def validate(plan):
 
     for name, service in services.items():
         require(re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", service["image"]), f"{name} image requires an immutable digest.")
-        uid = {"ingress": 16541, "control": 16542, "worker": 16543}[name]
+        uid = {"ingress": 16541, "control": 16542, "worker": 16543, "capture_worker": 16544}[name]
         require(set(service) <= SERVICE_KEYS and service["user"] == f"{uid}:{uid}"
                 and service.get("read_only") is True and service.get("cap_drop") == ["ALL"]
                 and service.get("security_opt") == ["no-new-privileges:true"]
@@ -165,19 +199,19 @@ def validate(plan):
         require(service.get("init") is True and service.get("restart") == "unless-stopped"
                 and service.get("stop_grace_period") == "35s" and service.get("cpus") == 1
                 and str(service.get("mem_limit")) == "536870912"
-                and service.get("pids_limit") == (96 if name == "worker" else 128),
+                and service.get("pids_limit") == (96 if name in WORKER_GROUPS else 128),
                 f"{name} resource limits or lifecycle differ from the private baseline.")
         require(set(service["networks"]) == {f"{name}_private"} and not any(service["networks"].values()),
                 f"{name} must use its own private network without overrides.")
         expected = {source: "/app/appsettings.Production.json" if source.endswith("_settings") else f"/run/secrets/{source}"
-                    for source in SECRET_SOURCES[name]}
+                    for source in role_secrets[name]}
         mounts = service["secrets"]
         require(len(mounts) == len(expected) and all(set(mount) == {"source", "target"} for mount in mounts)
                 and {mount["source"]: mount["target"] for mount in mounts} == expected,
                 f"{name} has unexpected secret mounts.")
-        validate_environment(service["environment"], name)
-        if name == "worker":
-            validate_worker_mount(service, next(iter(roots)))
+        validate_environment(service["environment"], name, capture_enabled)
+        if name in WORKER_GROUPS:
+            validate_worker_mount(service, next(iter(roots)), name)
             continue
         require(not service.get("volumes") and not service.get("group_add"), f"{name} must not mount host directories or add groups.")
         target = 8443 if name == "ingress" else 8444

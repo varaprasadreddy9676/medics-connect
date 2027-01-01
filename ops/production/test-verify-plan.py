@@ -12,10 +12,10 @@ HERE = Path(__file__).resolve().parent
 DUMMY_DIGEST = "b" * 64
 
 
-def resolved_plan(compose, environment, env_file, worker):
+def resolved_plan(compose, environment, env_file, overlay=None):
     args = [*compose, "--env-file", str(env_file), "-f", str(HERE / "compose.yaml")]
-    if worker:
-        args += ["-f", str(HERE / "compose.worker.yaml")]
+    if overlay:
+        args += ["-f", str(HERE / f"compose.{overlay}.yaml")]
     result = subprocess.run([*args, "config", "--format", "json"], env=environment,
                             check=True, capture_output=True, text=True, timeout=20)
     return json.loads(result.stdout)
@@ -46,19 +46,22 @@ def main():
         root = Path(scratch)
         env_file = root / "site.env"
         seed = (HERE / "site.env.example").read_text()
-        for component in ("ingress", "control", "worker"):
+        for component in ("ingress", "control", "worker", "capture_worker"):
             key = f"DC_PROD_{component.upper()}_IMAGE="
             seed = seed.replace(key + "\n", f"{key}example.invalid/device-connect/{component}@sha256:{DUMMY_DIGEST}\n")
-        for suffix, index in (("TENANT", 1), ("FACILITY", 2), ("ACTOR", 3)):
-            key = f"DC_PROD_WORKER_{suffix}="
-            seed = seed.replace(key + "\n", f"{key}12000000-0000-4000-8000-00000000000{index}\n")
+        for worker_name in ("WORKER", "CAPTURE_WORKER"):
+            for suffix, index in (("TENANT", 1), ("FACILITY", 2), ("ACTOR", 3)):
+                key = f"DC_PROD_{worker_name}_{suffix}="
+                seed = seed.replace(key + "\n", f"{key}12000000-0000-4000-8000-00000000000{index}\n")
         env_file.write_text(seed)
         # A fresh home protects against local Docker contexts, and this socket does not exist.
         environment = {"PATH": os.defpath + os.pathsep + os.environ.get("PATH", ""),
                        "HOME": scratch, "DOCKER_HOST": f"unix://{root / 'no-engine.sock'}"}
-        base = resolved_plan(compose, environment, env_file, worker=False)
-        worker = resolved_plan(compose, environment, env_file, worker=True)
-    for label, model in (("ingress/control", base), ("ingress/control and scoped worker", worker)):
+        base = resolved_plan(compose, environment, env_file)
+        worker = resolved_plan(compose, environment, env_file, overlay="worker")
+        capture = resolved_plan(compose, environment, env_file, overlay="capture")
+    for label, model in (("ingress/control", base), ("ingress/control and scoped worker", worker),
+                         ("ingress/control and scoped capture worker", capture)):
         result = verify(model)
         if result.returncode or not result.stdout.startswith("PASS"):
             raise AssertionError(f"Checked-in {label} profile did not pass. {result.stderr}")
@@ -67,6 +70,7 @@ def main():
     ingress = ("services", "ingress")
     control = ("services", "control")
     runner = ("services", "worker")
+    capture_runner = ("services", "capture_worker")
     negative = [
         ("mutable image", base, ingress + ("image",), "example.invalid/ingress:latest", "immutable digest"),
         ("public listener", base, ingress + ("ports", 0, "host_ip"), "0.0.0.0", "loopback HTTPS port"),
@@ -106,6 +110,18 @@ def main():
          "00000000-0000-0000-0000-000000000000", "IDs must be canonical"),
         ("worker parser definition outside scoped IPC", worker, runner + ("environment", "DC_WORKER_PARSERS_FILE"),
          "/tmp/deployments.json", "environment differs"),
+        ("capture enabled outside its profile", base, ingress + ("environment", "DC_ENABLE_CAPTURE_V2"), "true",
+         "environment differs"),
+        ("capture missing ingress activation", capture, ingress + ("environment", "DC_ENABLE_CAPTURE_V2"), "false",
+         "environment differs"),
+        ("foreign capture signer file", capture, ("secrets", "control_capture_key", "file"),
+         capture["secrets"]["ingress_ownership_key"]["file"], "role-specific paths"),
+        ("unapproved capture signer mount", capture, control + ("environment", "DC_CAPTURE_SIGNER_KEY"),
+         "/tmp/key", "environment differs"),
+        ("capture worker inherited V1 parser group", capture, capture_runner + ("group_add",), ["16530"],
+         "Worker network or group access"),
+        ("unscoped capture worker", capture, capture_runner + ("environment", "DC_CAPTURE_WORKER_FACILITY_ID"),
+         "00000000-0000-0000-0000-000000000000", "IDs must be canonical"),
     ]
     key = "DC_INGRESS_DATABASE"
     dsn = base["services"]["ingress"]["environment"][key]

@@ -4,8 +4,9 @@ This layout runs the baseline ingress and control services as non-root Linux
 containers against a site-managed PostgreSQL database, OIDC issuer and PKI.
 It uses the same application images and migrations as the reference build.
 Enrollment, capture, artifact storage, relay, dispatch and Studio are outside
-the default deployment. An explicit worker overlay adds one approved
-tenant/facility parser lane after the local parser boundary is configured.
+the default deployment. The worker and V2 capture overlays each add one
+approved tenant/facility parser lane after the local parser boundary is
+configured.
 
 This single-host reference is for a regulated site's engineering and staging
 validation. Release signatures, vendor/profile approval, tenant authorization,
@@ -26,7 +27,7 @@ mapping. This layout provisions no cloud infrastructure.
 | Database/secret management | Private operator management segment and independently scoped maintenance identity |
 
 Run `python3 -B ops/production/test-verify-plan.py` to render the base and
-worker profiles with dummy values and check the static guard. This command
+worker and V2 capture profiles with dummy values and check the static guard. This command
 requires Compose v2, uses an intentionally unavailable Docker socket, and
 starts no services. The `deployment-plan` CI selection runs the same checks.
 The parser runtime directory belongs under `/run` or `/var/run` and must be
@@ -152,6 +153,52 @@ issuer, audience or revoked credential fail, and test that a container cannot
 reach another service plane or an unapproved egress destination. A worker
 requires an observed successful parser handshake and one leased synthetic
 record result before dependent workflows are enabled.
+
+## Opt in to V2 capture
+
+Use `ops/production/compose.capture.yaml` with the base Compose file for
+the private V2 capture plane. It enables ownership freshness, issuance
+and capture and connects a separate facility-scoped capture worker. Its
+dedicated network needs PostgreSQL and DNS only. Use the capture overlay
+in place of the V1 parser-worker overlay for this deployment.
+
+Apply the V2 schema before preparing the separate worker login. On the
+approved DBA host, use the same maintenance connection and protected
+passfile as for the baseline.
+
+```bash
+set -o pipefail
+python3 ops/migration-batch.py --build-02 | psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance'
+psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance' -f ops/production/capture-roles.sql
+```
+
+Provision the worker credential, enable `dc_capture_worker_login`, and
+grant that login only its approved tenant and facility through
+`dc.worker_scope_grant`. Configure the exact approved worker actor and
+parser deployment in the capture fields of the site environment file.
+The capture worker mounts the existing isolated parser runtime directory
+read-only. The parser process owns the socket and nonce. Give the dedicated group 16531 read and
+connect access, with no write access to parser code or configuration.
+The worker reads `/ipc/deployments.json` with the approved plugin ID,
+package version and digests, and the socket and nonce paths under `/ipc`.
+
+Add these files below the existing protected `DC_PROD_SECRET_ROOT`.
+Place the corresponding public signing certificates in the gateway's
+approved trust configuration according to the site enrollment process.
+
+| Relative path | Container UID | Content |
+| --- | --- | --- |
+| `ingress/ownership-signer.pem` and `ingress/ownership-signer.key` | 16541 | Approved ownership freshness certificate and private key |
+| `control/capture-signer.pem` and `control/capture-signer.key` | 16542 | Separate approved capture command certificate and private key |
+| `capture-worker/pgpass` | 16544 | PostgreSQL passfile for `dc_capture_worker_login` |
+
+Add `-f ops/production/compose.capture.yaml` to the render and launch
+commands above. The plan guard checks the exact flag combination,
+separate signing files, dedicated worker role and read-only parser mount.
+The shipped capture parser covers the synthetic reference profile.
+Qualifying the actual instrument, parser package and site HIS route
+requires separate evidence. This overlay enables the capture plane.
+Enabling a receiving route requires its own deployment and verification.
 
 ## Backups, recovery and operational data
 
