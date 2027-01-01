@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -478,6 +478,39 @@ jobs:
               export DC_TEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin
               runuser --preserve-environment -u postgres -- /source/ops/history/run.sh --synthetic 1000 250 /tmp/history-report.json
               cat /tmp/history-report.json' | tee "$RUNNER_TEMP/device-connect-history.log"
+  history-reference:
+    name: PostgreSQL ten-million-record synthetic history
+    if: inputs.selection == 'history-reference'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Seed and reconcile the qualified disposable history fixture
+        shell: bash
+        run: |
+          evidence="$RUNNER_TEMP/dc-history-reference"
+          mkdir "$evidence"
+          df -Pk "$evidence" > "$evidence/runner-disk.txt"
+          docker run --rm --mount "type=bind,source=$PWD,target=/source,readonly" \
+            --mount "type=bind,source=$evidence,target=/evidence" \
+            --entrypoint bash postgres:18-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0 \
+            -euc 'apt-get update -qq && apt-get install -y -qq --no-install-recommends python3
+              export DC_TEST_POSTGRES_BIN=/usr/lib/postgresql/18/bin
+              df -Pk /tmp
+              runuser --preserve-environment -u postgres -- /source/ops/history/run.sh --synthetic 10000000 25000 /tmp/history-report.json
+              cat /tmp/history-report.json > /evidence/history.json' 2>&1 | tee "$evidence/probe.log"
+          jq -e '.properties.seededRowCount == 10000000 and .counts.raw_record == 10000000
+            and .counts.receipt == 10000000 and .counts.parse_job == 10000000
+            and ([.reconciliation[]] | all)' "$evidence/history.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6fb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: device-connect-synthetic-history-reference
+          path: ${{ runner.temp }}/dc-history-reference
+          if-no-files-found: warn
+          retention-days: 14
   history-restore:
     name: Synthetic PostgreSQL history backup and restore
     if: inputs.selection == 'history-restore'

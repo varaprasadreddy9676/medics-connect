@@ -30,6 +30,12 @@ Run the 10-million-row history measurement on a qualified host:
 ./ops/history/run.sh --synthetic 10000000 25000 /tmp/dc-history-10m.json
 ```
 
+The `history-reference` verification selection runs the same 10-million-row
+command on a disposable Linux runner using pinned PostgreSQL 18. It preserves
+the complete JSON report, available disk and probe log. The existing capacity
+check must pass before seeding starts. The job independently checks the counts
+of raw records, receipts and parse jobs and requires each reconciliation to pass.
+
 Report paths must be new. The explicit numeric arguments bound rows and
 transaction size. The seeder commits each chunk separately. Generated UUIDs,
 private context labels, decimal lexical values, source IDs, timestamp order
