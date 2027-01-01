@@ -50,3 +50,11 @@ platform and host SDK range. It reports the signed profile and host attestation
 requirement until an authorized rollout service records real readiness.
 Catalog publication and delivery do not activate code. Physical-device
 qualification, runtime containment and rollout evidence are separate gates.
+
+For an existing disposable reference deployment, apply
+`./scripts/migrate.sh --build-03`, run `python3 -B ops/catalog/setup.py`,
+then `./ops/catalog/seed.sh` after the regular synthetic actors are seeded.
+Start the service with the catalog overlay. For browser access, prepare the
+web overlay with `--catalog` before the first Keycloak realm import. The seed
+grants the existing synthetic facility A operator metadata access. Publication
+requires separate provisioned uploader and review authority.
