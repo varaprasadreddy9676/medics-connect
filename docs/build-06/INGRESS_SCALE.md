@@ -45,7 +45,7 @@ network load for every executed run. These client timings do not measure
 server-only duration or parser readiness. Report uploads, candidate
 processing, backlog drain, end-to-end destination throughput, seeded
 historical API reads and application recovery need their separate
-verification. The harness has no measured capacity claim until executed.
+verification. Use the executed profile and its limitations when citing these results.
 
 ## Executed subset
 
@@ -55,3 +55,30 @@ the 30-second 10/s schedule and 200 in the 10-second 20/s burst. It recorded
 no schedule misses in either phase. Client round-trip p95 was 10 ms for
 both write intervals and 12 ms across eight indexed receipt samples.
 [Hosted scale job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53123122852/job/164502661208)
+
+## Executed 30-minute ingress profile
+
+GitHub Ubuntu 24.04 x64 ran `66281f9` on four logical CPUs, approximately
+15.6 GiB memory, and 83.3 GiB free workspace disk. The job used Docker
+28.0.4, the reference ingress image `484dcc14feec`, and PostgreSQL 18 image
+`5b9bcddf45e7`. HTTPS used loopback, independent mTLS gateway identities,
+and the actual PostgreSQL service. The payloads were small synthetic
+ASCII frames. The 100 gateways covered 1,000 devices and five tenants.
+
+| Operation | Configured schedule | Completed samples | p50 | p95 | p99 | Maximum |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Sustained writes | 100/s for 1,800 s | 180,000 | 4 ms | 72 ms | 166 ms | 504 ms |
+| Burst writes | 300/s for 60 s | 18,000 | 4 ms | 41 ms | 127 ms | 229 ms |
+| Indexed receipt lookup | Sampled during writes | 2,000 | 2 ms | 16 ms | 29 ms | 337 ms |
+
+The client reported zero schedule misses and zero rate-limited responses.
+The independent database check counted 198,000 raw records, 198,000
+durable receipts, and 198,000 parse jobs. The database used 458,979,007
+bytes. The run checked every receipt against the original envelope and
+checked the final position and exact retry for each gateway.
+
+The measurements cover the client round trip including HTTPS and
+durable commit. Report streams, parser readiness, backlog drain,
+saturation fairness, and the 24-hour run are still unverified. The
+fixture inserted parse jobs without measuring a running parse worker.
+[Hosted full-rate job and raw artifacts](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53125876398/job/164511298524)
