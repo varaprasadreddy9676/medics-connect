@@ -11,6 +11,7 @@ public static class LocalMaintenanceContract
 
     public static string ControlDirectory { get; } = Path.Combine(StorageRoot, "control");
     public static string ProvisioningDirectory { get; } = Path.Combine(StorageRoot, "provisioning");
+    public static string PendingEnrollmentCutover { get; } = Path.Combine(ProvisioningDirectory, "pending-enrollment-cutover.zip");
     public static string PendingAssignment { get; } = Path.Combine(ProvisioningDirectory, "pending.zip");
     public static string AssignmentAuthority { get; } = Path.Combine(StorageRoot, "config", "assignment-authority.cer");
     public static string ProvisioningLock { get; } = Path.Combine(ControlDirectory, "provisioning.lck");

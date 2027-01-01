@@ -125,6 +125,32 @@ public sealed class LeaseTests
             fixture.Open(controller, original, fixture.Transport())).Code);
     }
 
+    [Fact]
+    public void ExactRenewalCannotResetOwnershipScopeOrReplayAnOlderGeneration()
+    {
+        using var fixture = new SyntheticFixture();
+        using var anchor = fixture.CreateAnchor();
+        var file = Path.Combine(fixture.Directory.FullName, "renewal.db");
+        var now = fixture.Clock.GetUtcNow();
+        var current = new OwnershipLedgerEntry(fixture.Scope, Guid.NewGuid(), 1, new string('1', 64), 1, now, now);
+        var renewed = current with { Scope = current.Scope with { GatewayCertificateSha256 = new string('f', 64) },
+            Generation = 2, TrustEpoch = 2, GrantSha256 = new string('2', 64) };
+        new OwnershipLedger(file, anchor).Record(current);
+        Assert.Throws<OwnershipRefusedException>(() => new OwnershipLedger(file, anchor).Record(renewed));
+
+        var permit = new OwnershipCertificateRotation(current.Scope.GatewayCertificateSha256, renewed.Scope.GatewayCertificateSha256);
+        var ledger = new OwnershipLedger(file, anchor, permit);
+        Assert.Throws<OwnershipRefusedException>(() => ledger.Record(renewed with { Generation = 1 }));
+        Assert.Throws<OwnershipRefusedException>(() => ledger.Record(renewed with { TrustEpoch = 1 }));
+        Assert.Throws<OwnershipRefusedException>(() => ledger.Record(renewed with { AssignmentId = Guid.NewGuid() }));
+        Assert.Throws<OwnershipRefusedException>(() => ledger.Record(renewed with
+            { Scope = renewed.Scope with { PhysicalFingerprint = new string('e', 64) } }));
+        ledger.Record(renewed);
+        Assert.Throws<OwnershipRefusedException>(() => ledger.Record(current));
+        ledger.Record(renewed);
+        Assert.Equal(2, anchor.Read().Committed.Revision);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

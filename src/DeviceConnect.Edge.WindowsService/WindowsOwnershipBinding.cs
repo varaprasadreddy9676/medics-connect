@@ -52,7 +52,7 @@ internal sealed class WindowsOwnershipBinding : IDisposable
         return WireJson.Sha256(Encoding.ASCII.GetBytes(transport));
     }
 
-    internal static WindowsOwnershipBinding Load(Assignment assignment)
+    internal static WindowsOwnershipBinding Load(Assignment assignment, OwnershipCertificateRotation? rotation = null)
     {
         if ((!assignment.CloudOrigin.IsLoopback && !assignment.HasPinnedSiteCloud) ||
             (assignment.TcpPort is null && assignment.ReadyFile is null))
@@ -94,7 +94,7 @@ internal sealed class WindowsOwnershipBinding : IDisposable
             {
                 if (!hasAnchor)
                     anchor.ProvisionNew();
-                var ledger = new OwnershipLedger(LedgerPath, anchor);
+                var ledger = new OwnershipLedger(LedgerPath, anchor, rotation);
                 return new WindowsOwnershipBinding(anchor, new OwnershipController(scope, InstallerStorage.DataDirectory,
                     ledger, assignmentAuthority, freshnessAuthority, TimeProvider.System), document, grant)
                 {

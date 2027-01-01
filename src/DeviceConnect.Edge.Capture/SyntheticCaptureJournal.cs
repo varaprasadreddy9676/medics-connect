@@ -383,6 +383,16 @@ public sealed class SyntheticCaptureJournal : IDisposable
         return recorded;
     }
 
+    public bool HasUnsettledWork()
+    {
+        using var db = Open();
+        using var query = Command(db, null, """
+            SELECT EXISTS(SELECT 1 FROM acquisition WHERE receipt IS NULL) OR
+                EXISTS(SELECT 1 FROM command_intent WHERE state IN ('EXECUTING','EVIDENCE_DURABLE'))
+            """);
+        return query.ExecuteScalar() is not 0L;
+    }
+
     public JournalStatus GetStatus()
     {
         using var db = Open();

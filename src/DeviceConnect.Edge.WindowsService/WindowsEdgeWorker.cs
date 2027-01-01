@@ -96,6 +96,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
     {
         Assignment assignment;
         SyntheticProvisioningPackage? bootstrap = null;
+        SyntheticProvisioningPackage? priorPackage = null;
         var effectivePath = LocalMaintenanceContract.EffectiveAssignment;
         var settings = InstallerStorage.ConfigDirectory;
         using var provisioning = OpenProvisioningLock();
@@ -116,6 +117,27 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                 var effective = SyntheticProvisioningPackage.Read(effectivePath);
                 assignment = effective.Assignment;
                 effectiveAssignmentFingerprint = effective.Fingerprint;
+                if (provisioning is not null && File.Exists(LocalMaintenanceContract.PendingEnrollmentCutover))
+                {
+                    try
+                    {
+                        InstallerStorage.VerifyProvisioningDirectory();
+                        var staged = SyntheticProvisioningPackage.Read(LocalMaintenanceContract.PendingEnrollmentCutover);
+                        if (staged.Fingerprint != effective.Fingerprint)
+                        {
+                            WindowsEnrollmentCutover.Verify(assignment, staged.Assignment, enrollment);
+                            bootstrap = staged;
+                            assignment = staged.Assignment;
+                            priorPackage = effective;
+                        }
+                    }
+                    catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException or
+                        CryptographicException or ArgumentException or InvalidOperationException or JsonException or SqliteException or
+                        OwnershipRefusedException)
+                    {
+                        logger.LogWarning("ENROLLMENT_CUTOVER_HELD");
+                    }
+                }
             }
             else if (File.Exists(Path.Combine(settings, "assignment.json")))
             {
@@ -188,10 +210,20 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         {
             try
             {
-                bootstrap.SaveAtomically(effectivePath, overwrite: false, protect: InstallerStorage.GrantBindingFileVisibility);
+                if (priorPackage is not null)
+                {
+                    var retained = Path.Combine(InstallerStorage.DataDirectory, $"assignment-before-renewal-{priorPackage.Fingerprint}.zip");
+                    InstallerStorage.VerifyEvidence(retained);
+                    if (!File.Exists(retained))
+                        priorPackage.SaveAtomically(retained, overwrite: false);
+                    if (SyntheticProvisioningPackage.PendingFingerprint(retained) != priorPackage.Fingerprint)
+                        throw new InvalidDataException("The preserved prior package could not be verified.");
+                }
+                bootstrap.SaveAtomically(effectivePath, overwrite: priorPackage is not null,
+                    protect: InstallerStorage.GrantBindingFileVisibility);
                 effectiveAssignmentFingerprint = bootstrap.Fingerprint;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 active.Dispose();
                 configurationState = "ASSIGNMENT_REFUSED";
@@ -206,6 +238,9 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
             {
                 if (SyntheticProvisioningPackage.PendingFingerprint() == effectiveAssignmentFingerprint)
                     File.Delete(LocalMaintenanceContract.PendingAssignment);
+                if (SyntheticProvisioningPackage.PendingFingerprint(LocalMaintenanceContract.PendingEnrollmentCutover) ==
+                    effectiveAssignmentFingerprint)
+                    File.Delete(LocalMaintenanceContract.PendingEnrollmentCutover);
             }
             catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
             {
@@ -311,7 +346,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         {
             try
             {
-                using var binding = WindowsOwnershipBinding.Load(assignment);
+                using var binding = WindowsOwnershipBinding.Load(assignment, enrollment.ApprovedRotation(assignment));
                 using var cert = OpenGatewayCertificate(assignment);
                 if (cert is null || !CanUsePrivateKey(cert))
                     throw new OwnershipRefusedException("OWNERSHIP_CLIENT_KEY_UNAVAILABLE");

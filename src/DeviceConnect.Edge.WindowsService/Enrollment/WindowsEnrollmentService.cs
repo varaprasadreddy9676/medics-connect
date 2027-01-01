@@ -6,6 +6,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DeviceConnect.Contracts;
 using DeviceConnect.Edge.Core;
+using DeviceConnect.Edge.Ownership;
 
 namespace DeviceConnect.Edge.WindowsService.Enrollment;
 
@@ -215,6 +216,21 @@ internal sealed class WindowsEnrollmentService
         var overlapIsActive = attempt.Certificate is null ||
             (TryParseExactUtc(attempt.Certificate.PriorOverlapUntilUtc, out var overlap) && now < overlap);
         return overlapIsActive ? previous : null;
+    }
+
+    internal OwnershipCertificateRotation? ApprovedRotation(Assignment assignment)
+    {
+        if (assignment.FacilityId is null)
+            return null;
+        using var trust = WindowsEnrollmentTrust.ReadInstalled();
+        var attempt = state.Read();
+        if (trust is null || attempt is not { Certificate: { } issued, PreviousCertificate: { } previous } ||
+            attempt.PolicySha256 != trust.Fingerprint || previous.CertificateSha256 != trust.Policy.PriorCertificateSha256 ||
+            previous.CertificateSha256 == issued.CertificateSha256 ||
+            SelectCredential(trust, assignment, attempt, DateTimeOffset.UtcNow) != issued)
+            return null;
+        using var certificate = OpenBoundCertificate(trust, issued, DateTimeOffset.UtcNow);
+        return certificate is null ? null : new(previous.CertificateSha256, issued.CertificateSha256);
     }
 
     private static X509Certificate2? OpenBoundCertificate(WindowsEnrollmentTrust trust, EnrollmentCertificateV2 issued,

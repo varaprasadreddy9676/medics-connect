@@ -53,9 +53,11 @@ internal sealed class SyntheticProvisioningPackage
         }
     }
 
-    internal static string? PendingFingerprint() => File.Exists(LocalMaintenanceContract.PendingAssignment)
-        ? Convert.ToHexStringLower(SHA256.HashData(ReadBounded(LocalMaintenanceContract.PendingAssignment, 114_688)))
-        : null;
+    internal static string? PendingFingerprint(string? pendingPath = null)
+    {
+        var path = pendingPath ?? LocalMaintenanceContract.PendingAssignment;
+        return File.Exists(path) ? Convert.ToHexStringLower(SHA256.HashData(ReadBounded(path, 114_688))) : null;
+    }
 
     public void SaveAtomically(string destination, bool overwrite, Action<string>? protect = null)
     {

@@ -195,6 +195,28 @@ assignment and, where required, ownership grant are installed. The operator
 should rehearse renewal and assignment cutover inside the overlap on an
 isolated site gateway.
 
+For a managed assignment ZIP, stage the replacement inside the approved
+overlap. Drain the old acquisition lane and reconcile its in-flight commands
+before shutting down the service. The signed replacement uses the same
+tenant, facility, gateway, device, assignment ID, transport and profile,
+with a higher generation and the new certificate fingerprint. Where ownership
+is enabled, the site installs the matching signed ownership grant with a
+higher trust epoch and approves the new generation in the cloud.
+
+```powershell
+Stop-Service DeviceConnectEdge
+./scripts/stage-windows-enrollment-cutover.ps1 -SignedReplacementPackage $ApprovedReplacementZip
+Start-Service DeviceConnectEdge
+```
+
+On restart, the service checks the renewed credential, the signed binding
+and the prior journals. It retains the old effective ZIP and the old journals
+on disk. A held replacement stays staged and the service writes
+`ENROLLMENT_CUTOVER_HELD` to its event log. If ownership is enabled, the new
+certificate is accepted by the ownership ledger only alongside a fresh cloud
+proof and the higher signed generation and trust epoch. The monotonic
+checkpoint continues to refuse an older owner.
+
 Use `test-windows-enrollment-channel.ps1` with the renewal grant to check an
 exact repeat returns the same renewed certificate. After switching the signed
 assignment, check the new effective fingerprint and a fresh cloud receipt.

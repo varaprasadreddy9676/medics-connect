@@ -7,6 +7,7 @@ using System.Security.Cryptography.Pkcs;
 using System.Text.Json;
 using DeviceConnect.Contracts;
 using DeviceConnect.Edge.Core;
+using DeviceConnect.Edge.Ownership;
 using DeviceConnect.Edge.WindowsService.Enrollment;
 using DeviceConnect.Edge.WindowsService;
 
@@ -183,6 +184,13 @@ try
     Require(WindowsEnrollmentService.SelectCredential(renewalTrust, approved, renewing, now) == reply,
         "pending renewal leaves the prior certificate available to the old assignment");
     var afterRenewal = renewing with { Certificate = renewed };
+    var approvedRotation = new OwnershipCertificateRotation(reply.CertificateSha256, renewed.CertificateSha256);
+    var replacement = approved with { Generation = approved.Generation + 1, GatewayCertificateSha256 = renewed.CertificateSha256 };
+    Require(WindowsEnrollmentCutover.Matches(approved, replacement, approvedRotation) &&
+        !WindowsEnrollmentCutover.Matches(approved, replacement with { Generation = approved.Generation }, approvedRotation) &&
+        !WindowsEnrollmentCutover.Matches(approved, replacement with { DeviceId = Guid.NewGuid() }, approvedRotation) &&
+        !WindowsEnrollmentCutover.Matches(approved, replacement with { FacilityId = Guid.NewGuid() }, approvedRotation),
+        "the cutover changes the approved credential and advances the same assignment generation");
     Require(WindowsEnrollmentService.SelectCredential(renewalTrust, approved, afterRenewal, now) == reply &&
         WindowsEnrollmentService.SelectCredential(renewalTrust, approved, afterRenewal, now.AddMinutes(10)) is null &&
         WindowsEnrollmentService.SelectCredential(renewalTrust,

@@ -7,17 +7,21 @@ namespace DeviceConnect.Edge.Ownership;
 public sealed record OwnershipLedgerEntry(OwnershipScope Scope, Guid AssignmentId, long Generation,
     string GrantSha256, long TrustEpoch, DateTimeOffset WallHighWaterUtc, DateTimeOffset TrustedHighWaterUtc);
 
+public sealed record OwnershipCertificateRotation(string PriorSha256, string CurrentSha256);
+
 public sealed class OwnershipLedger
 {
     private readonly string connectionString;
     private readonly IOwnershipCheckpointAnchor anchor;
+    private readonly OwnershipCertificateRotation? certificateRotation;
 
-    public OwnershipLedger(string databasePath, IOwnershipCheckpointAnchor anchor)
+    public OwnershipLedger(string databasePath, IOwnershipCheckpointAnchor anchor, OwnershipCertificateRotation? certificateRotation = null)
     {
         if (!Path.IsPathFullyQualified(databasePath))
             throw new ArgumentException("An absolute protected ownership database path is required.", nameof(databasePath));
 
         this.anchor = anchor;
+        this.certificateRotation = certificateRotation;
         connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
@@ -54,7 +58,7 @@ public sealed class OwnershipLedger
 
         if (prior is not null)
         {
-            if (incoming.Scope != prior.Scope || incoming.Generation < prior.Generation ||
+            if ((incoming.Scope != prior.Scope && !AllowsCertificateRotation(prior, incoming)) || incoming.Generation < prior.Generation ||
                 incoming.TrustEpoch < prior.TrustEpoch ||
                 (incoming.Generation == prior.Generation &&
                     (incoming.GrantSha256 != prior.GrantSha256 || incoming.AssignmentId != prior.AssignmentId)))
@@ -93,6 +97,14 @@ public sealed class OwnershipLedger
         transaction.Commit();
         anchor.CompareExchange(prepared, new OwnershipAnchorState(next, null));
     }
+
+    private bool AllowsCertificateRotation(OwnershipLedgerEntry prior, OwnershipLedgerEntry incoming) =>
+        certificateRotation is { } rotation &&
+        rotation.PriorSha256 == prior.Scope.GatewayCertificateSha256 &&
+        rotation.CurrentSha256 == incoming.Scope.GatewayCertificateSha256 &&
+        incoming.Scope == prior.Scope with { GatewayCertificateSha256 = rotation.CurrentSha256 } &&
+        incoming.AssignmentId == prior.AssignmentId && incoming.Generation > prior.Generation &&
+        incoming.TrustEpoch > prior.TrustEpoch && incoming.GrantSha256 != prior.GrantSha256;
 
     private OwnershipAnchorState Reconcile(OwnershipCheckpoint actual)
     {
