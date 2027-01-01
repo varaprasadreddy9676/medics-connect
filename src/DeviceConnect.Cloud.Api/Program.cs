@@ -14,6 +14,7 @@ var config = builder.Configuration;
 string Required(string key) =>
     config[key] is { Length: > 0 } value ? value : throw new InvalidOperationException($"Missing configuration: {key}");
 
+var database = Required("DC_INGRESS_DATABASE");
 var issuer = X509CertificateLoader.LoadCertificateFromFile(Required("DC_CLIENT_CA"));
 var keyStorage = OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet;
 var server = X509CertificateLoader.LoadPkcs12FromFile(
@@ -54,7 +55,7 @@ builder.WebHost.ConfigureKestrel(options =>
     }));
 });
 
-builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(Required("DC_INGRESS_DATABASE")));
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 builder.Services.AddSingleton<IngressStore>();
 builder.Services.AddRequestTimeouts(options => options.DefaultPolicy = new()
 {
@@ -87,6 +88,7 @@ app.Use(async (context, next) =>
 });
 app.UseRequestTimeouts();
 app.UseRateLimiter();
+app.MapGet("/health/live", () => Results.NoContent());
 app.MapIngress();
 try
 {

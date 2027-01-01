@@ -1,0 +1,90 @@
+using System.Text.Json;
+using DeviceConnect.Contracts;
+using Npgsql;
+
+var connectionString = Environment.GetEnvironmentVariable("DC_TEST_PG_ADMIN") ??
+    throw new InvalidOperationException("Supply a disposable test PostgreSQL database.");
+var fixture = new ReviewFixture(connectionString);
+await fixture.InitializeAsync();
+
+await using var runtime = NpgsqlDataSource.Create(fixture.RuntimeConnectionString);
+var store = new ReviewStore(runtime);
+var primary = fixture.SiteA;
+var foreign = fixture.SiteB;
+var matching = new Identifier("urn:dc:demo:order", "TEST-ORDER-1001");
+var context = new ContextRequest("1.0", primary.Facility.ToString(), matching, null, "1", "ACTIVE");
+var written = await WriteContext(primary, context, "ctx-1");
+Expect(written, 201);
+var contextId = written.Payload!.Value.GetProperty("contextId").GetString()!;
+Expect(await WriteContext(primary, context, "ctx-1"), 200);
+Expect(await WriteContext(primary, context with { State = "CANCELLED" }, "ctx-1"), 409);
+Expect(await WriteContext(foreign, context, "foreign"), 403);
+
+var approval = new ApproveRequest("1.0", 1, contextId, 1, "Synthetic source evidence verified.");
+Expect(await Approve(foreign, primary.Raw, approval, "foreign-approve"), 404);
+Expect(await Approve(primary, primary.Raw, approval with { ContextId = Guid.NewGuid().ToString() }, "wrong-context"), 422);
+Expect(await Approve(primary, primary.Raw, approval with { ExpectedVersion = 2 }, "stale"), 409);
+Expect(await store.ScopedAsync(primary.DestinationActor, "technical:approve", "HUMAN",
+    (tx, p) => ReviewStore.ApproveAsync(tx, p, primary.Raw, approval, "forbidden", default), default), 403);
+
+Expect(await WriteContext(primary, context with { State = "CANCELLED", SourceVersion = "2" }, "cancel"), 201);
+Expect(await Approve(primary, primary.Raw, approval, "invalid-after-cancel"), 422);
+Expect(await WriteContext(primary, context with { SourceVersion = "3" }, "reactivate"), 201);
+approval = approval with { ContextVersion = 3 };
+
+await fixture.InjectApprovalFailureAsync();
+try
+{
+    await Approve(primary, primary.Raw, approval, "rollback");
+    throw new InvalidOperationException("Injected delivery failure did not roll back approval.");
+}
+catch (PostgresException exception) when (exception.SqlState == "P0001") { }
+await fixture.ClearApprovalFailureAsync();
+await fixture.AssertDecisionCountAsync(0);
+
+var concurrent = await Task.WhenAll(Approve(primary, primary.Raw, approval, "approve-a"),
+    Approve(primary, primary.Raw, approval, "approve-b"));
+if (concurrent.Count(a => a.Status == 201) != 1 || concurrent.Count(a => a.Status == 409) != 1)
+    throw new InvalidOperationException("Expected one approval and one version conflict.");
+var accepted = concurrent.Single(a => a.Status == 201).Payload!.Value;
+var winner = concurrent[0].Status == 201 ? "approve-a" : "approve-b";
+Expect(await Approve(primary, primary.Raw, approval, winner), 200);
+await fixture.AssertDecisionCountAsync(1);
+
+var resultId = accepted.GetProperty("resultId").GetGuid();
+var eventId = accepted.GetProperty("eventId").GetGuid();
+Expect(await ReadResult(foreign, resultId), 404);
+var representation = await ReadResult(primary, resultId);
+Expect(representation, 200);
+var observations = representation.Payload!.Value.GetProperty("observations");
+if (observations[1].GetProperty("valueOriginal").GetString() != "16.00" ||
+    observations[1].GetProperty("unitOriginal").ValueKind != JsonValueKind.Null)
+    throw new InvalidOperationException("Result loses original precision or invents a wire unit.");
+
+var receipt = new ConsumerReceiptRequest("1.0", eventId.ToString(), resultId.ToString(), 1,
+    Guid.NewGuid().ToString(), "APPLICATION_CONFIRMED", "synthetic-commit", WireJson.Utc(DateTimeOffset.UtcNow));
+Expect(await ReportReceipt(foreign, receipt), 404);
+Expect(await ReportReceipt(primary, receipt), 201);
+Expect(await ReportReceipt(primary, receipt), 200);
+Expect(await ReportReceipt(primary, receipt with { ExternalCommitRef = "conflicting-ref" }), 409);
+Expect(await ReportReceipt(primary, receipt with { ReceiptId = Guid.NewGuid().ToString() }), 409);
+Console.WriteLine("Device Connect exact-context, approval rollback, tenant scope and application receipt smoke passed.");
+
+Task<Reply> WriteContext(Site site, ContextRequest request, string key) =>
+    store.ScopedAsync(site.ContextActor, "context:write", "CONTEXT_CLIENT",
+        (tx, p) => ReviewStore.PutContextAsync(tx, p, request, key, default), default);
+Task<Reply> Approve(Site site, Guid id, ApproveRequest request, string key) =>
+    store.ScopedAsync(site.HumanActor, "technical:approve", "HUMAN",
+        (tx, p) => ReviewStore.ApproveAsync(tx, p, id, request, key, default), default);
+Task<Reply> ReadResult(Site site, Guid id) =>
+    store.ScopedAsync(site.DestinationActor, "results:read", "DESTINATION_CLIENT",
+        (tx, p) => ReviewStore.ResultAsync(tx, p, id, 1, default), default);
+Task<Reply> ReportReceipt(Site site, ConsumerReceiptRequest request) =>
+    store.ScopedAsync(site.DestinationActor, "receipts:write", "DESTINATION_CLIENT",
+        (tx, p) => ReviewStore.RecordReceiptAsync(tx, p, request, default), default);
+
+static void Expect(Reply reply, int status)
+{
+    if (reply.Status != status)
+        throw new InvalidOperationException($"Expected {status}, received {reply.Status} ({reply.Code}).");
+}

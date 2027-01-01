@@ -1,0 +1,128 @@
+using System.Net.Http.Headers;
+using System.Text.Json;
+using DeviceConnect.Contracts;
+using Npgsql;
+
+internal static class ControlRoutes
+{
+    internal static void MapControl(this WebApplication app)
+    {
+        var api = app.MapGroup("/api/v1").RequireAuthorization();
+        api.AddEndpointFilter(async (context, next) =>
+        {
+            try { return await next(context); }
+            catch (JsonException) { return Format(context.HttpContext, Reply.Error(400, "INVALID_REQUEST")); }
+            catch (BadHttpRequestException exception) when (exception.StatusCode == 413)
+            {
+                return Format(context.HttpContext, Reply.Error(413, "PAYLOAD_TOO_LARGE"));
+            }
+            catch (NpgsqlException) { return Format(context.HttpContext, Reply.Error(503, "STORAGE_UNAVAILABLE")); }
+        });
+
+        api.MapPost("/contexts", (HttpContext http, ReviewStore store, CancellationToken ct) =>
+            Write<ContextRequest>(http, store, "context:write", "CONTEXT_CLIENT", true, r => r.IsValid(),
+                (tx, p, body, key) => ReviewStore.PutContextAsync(tx, p, body, key, ct), ct));
+
+        api.MapGet("/review-items", (HttpContext http, ReviewStore store, string? cursor, int? limit, CancellationToken ct) =>
+        {
+            if ((cursor is not null && !WireJson.IsId(cursor)) || limit is < 1 or > 100)
+                return Task.FromResult(Format(http, Reply.Error(400, "INVALID_CURSOR")));
+            return Run(http, store, "technical:review", "HUMAN",
+                (tx, p) => ReviewStore.ListAsync(tx, p, cursor is null ? Guid.Empty : Guid.Parse(cursor), limit ?? 30, ct), ct);
+        });
+
+        api.MapGet("/review-items/{id}", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+            WithId(http, id, raw => Run(http, store, "technical:review", "HUMAN",
+                (tx, p) => ReviewStore.DetailAsync(tx, p, raw, ct), ct)));
+
+        api.MapPost("/review-items/{id}/approve", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+            WithId(http, id, raw => Write<ApproveRequest>(http, store, "technical:approve", "HUMAN", true, r => r.IsValid(),
+                (tx, p, body, key) => ReviewStore.ApproveAsync(tx, p, raw, body, key, ct), ct)));
+
+        api.MapPost("/review-items/{id}/reject", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+            WithId(http, id, raw => Write<RejectRequest>(http, store, "technical:approve", "HUMAN", true, r => r.IsValid(),
+                (tx, p, body, key) => ReviewStore.RejectAsync(tx, p, raw, body, key, ct), ct)));
+
+        api.MapGet("/results/{id}/revisions/{revision:int}",
+            (HttpContext http, ReviewStore store, string id, int revision, CancellationToken ct) =>
+                WithId(http, id, result => Run(http, store, "results:read", "DESTINATION_CLIENT",
+                    (tx, p) => ReviewStore.ResultAsync(tx, p, result, revision, ct), ct)));
+
+        api.MapPost("/results/{id}/reprocess", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+            WithId(http, id, result => Write<ReprocessRequest>(http, store, "technical:reprocess", "HUMAN", true, r => r.IsValid(),
+                (tx, p, body, key) => ReviewStore.ReprocessAsync(tx, p, result, body, key, ct), ct)));
+
+        api.MapGet("/deliveries/{id}", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+            WithId(http, id, eventId => Run(http, store, "delivery:read", "HUMAN",
+                (tx, p) => ReviewStore.DeliveryAsync(tx, p, eventId, ct), ct)));
+
+        api.MapPost("/deliveries/{id}/retry", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+            WithId(http, id, eventId => Write<RetryDeliveryRequest>(http, store, "delivery:retry", "HUMAN", false,
+                r => r.IsValid(), (tx, p, body, _) => ReviewStore.RetryDeliveryAsync(tx, p, eventId, body, ct), ct)));
+
+        api.MapPost("/consumer-receipts", (HttpContext http, ReviewStore store, CancellationToken ct) =>
+            Write<ConsumerReceiptRequest>(http, store, "receipts:write", "DESTINATION_CLIENT", false, r => r.IsValid(),
+                (tx, p, body, _) => ReviewStore.RecordReceiptAsync(tx, p, body, ct), ct));
+    }
+
+    private static Task<IResult> WithId(HttpContext http, string id, Func<Guid, Task<IResult>> execute) =>
+        WireJson.IsId(id) ? execute(Guid.Parse(id)) : Task.FromResult(Format(http, Reply.Error(404, "NOT_FOUND")));
+
+    private static async Task<IResult> Write<T>(HttpContext http, ReviewStore store, string scope, string kind,
+        bool requireKey, Func<T, bool> valid, Func<NpgsqlTransaction, Principal, T, string, Task<Reply>> execute,
+        CancellationToken ct) where T : class
+    {
+        if (!MediaTypeHeaderValue.TryParse(http.Request.ContentType, out var media) ||
+            !string.Equals(media.MediaType, "application/json", StringComparison.OrdinalIgnoreCase) ||
+            (media.CharSet is not null && !string.Equals(media.CharSet, "utf-8", StringComparison.OrdinalIgnoreCase)) ||
+            http.Request.Headers.ContainsKey("Content-Encoding"))
+            return Format(http, Reply.Error(415, "MEDIA_TYPE_NOT_SUPPORTED"));
+
+        var key = http.Request.Headers["Idempotency-Key"].ToString();
+        if (requireKey && !Inputs.IsOpaque(key))
+            return Format(http, Reply.Error(400, "INVALID_IDEMPOTENCY_KEY"));
+
+        var body = await JsonSerializer.DeserializeAsync<T>(http.Request.Body, WireJson.Options, ct);
+        if (body is null || !valid(body))
+            return Format(http, Reply.Error(400, "INVALID_REQUEST"));
+
+        return await Run(http, store, scope, kind, (tx, p) => execute(tx, p, body, key), ct);
+    }
+
+    private static async Task<IResult> Run(HttpContext http, ReviewStore store, string scope, string kind,
+        Func<NpgsqlTransaction, Principal, Task<Reply>> operation, CancellationToken ct)
+    {
+        var issuer = http.User.FindFirst("iss")?.Value;
+        var subject = http.User.FindFirst("sub")?.Value;
+        if (issuer is not { Length: > 0 and <= 512 } || subject is not { Length: > 0 and <= 256 })
+            return Format(http, Reply.Error(403, "SCOPE_FORBIDDEN"));
+
+        Guid? facility = null;
+        var selected = http.Request.Query["facilityId"];
+        if (selected.Count > 0)
+        {
+            if (selected.Count != 1 || !WireJson.IsId(selected[0]))
+                return Format(http, Reply.Error(400, "INVALID_FACILITY"));
+            facility = Guid.Parse(selected[0]!);
+        }
+
+        var scopes = http.User.FindAll("scope").SelectMany(claim =>
+            claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToArray();
+        return Format(http, await store.ScopedAsync(new(issuer, subject, scopes, facility), scope, kind, operation, ct));
+    }
+
+    private static IResult Format(HttpContext http, Reply reply)
+    {
+        if (reply.Payload is { } payload)
+            return Results.Json(payload, WireJson.Options, statusCode: reply.Status);
+
+        return Results.Json(new
+        {
+            type = "urn:deviceconnect:problem:" + reply.Code!.Replace('_', '-').ToLowerInvariant(),
+            title = reply.Code.Replace('_', ' '),
+            status = reply.Status,
+            code = reply.Code,
+            traceId = http.TraceIdentifier
+        }, WireJson.Options, "application/problem+json", reply.Status);
+    }
+}
