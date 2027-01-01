@@ -70,12 +70,15 @@ internal sealed partial class ReviewStore
 
         var observed = DateTimeOffset.ParseExact(receipt.ObservedAtUtc, WireJson.UtcFormat, CultureInfo.InvariantCulture,
             DateTimeStyles.AssumeUniversal);
+        var state = receipt.Type == DirectCaptureReceiptV2.ApplicationConfirmed
+            ? "APPLICATION_CONFIRMED" : "APPLICATION_REJECTED";
         var cloudAcceptanceId = Guid.NewGuid();
         var inserted = await Rows(tx, """
             INSERT INTO dc.capture_direct_receipt (tenant_id,facility_id,destination_id,event_id,attempt_id,receipt_id,
-                cloud_acceptance_id,external_commit_id,observed_at,evidence,evidence_sha256)
-            SELECT a.tenant_id,a.facility_id,a.destination_id,a.event_id,a.attempt_id,@receipt,@acceptance,@commit,
-                @observed,@evidence,@digest
+                cloud_acceptance_id,external_commit_id,observed_at,evidence,evidence_sha256,outcome,rejection_code)
+            SELECT a.tenant_id,a.facility_id,a.destination_id,a.event_id,a.attempt_id,@receipt,@acceptance,
+                NULLIF(@commit,'00000000-0000-0000-0000-000000000000'::uuid),
+                @observed,@evidence,@digest,@state,NULLIF(@reject,'')
             FROM dc.capture_direct_attempt a
             LEFT JOIN dc.capture_direct_attempt_outcome o USING (tenant_id,facility_id,destination_id,event_id,attempt_id)
             WHERE a.tenant_id=@tenant AND a.facility_id=@facility AND a.destination_id=@destination AND a.event_id=@event
@@ -83,16 +86,17 @@ internal sealed partial class ReviewStore
                 AND (o.code IS NULL OR o.code IN ('HTTP_TRANSPORT_ACCEPTED','HTTP_NO_RESPONSE','HTTP_REMOTE_FAILURE'))
             ON CONFLICT DO NOTHING RETURNING recorded_at
             """, row => row.GetDateTime(0), ct, [.. scope, ("attempt", receipt.AttemptId), ("receipt", receipt.ApplicationReceiptId),
-            ("acceptance", cloudAcceptanceId), ("commit", receipt.ExternalCommitId), ("observed", observed),
+            ("acceptance", cloudAcceptanceId), ("commit", receipt.ExternalCommitId ?? Guid.Empty),
+            ("state", state), ("reject", receipt.RejectionCode ?? string.Empty), ("observed", observed),
             ("evidence", exactProof), ("digest", digest)]);
         if (inserted.Count != 1)
             return Reply.Error(409, "DIRECT_CAPTURE_RECEIPT_CONFLICT");
 
         await Execute(tx, """
-            UPDATE dc.capture_direct_delivery SET state='APPLICATION_CONFIRMED', lease_token=NULL, lease_expires_at=NULL, last_error=NULL
+            UPDATE dc.capture_direct_delivery SET state=@state, lease_token=NULL, lease_expires_at=NULL, last_error=NULL
             WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination AND event_id=@event
-            """, ct, scope);
-        await AuditAsync(tx, principal, eventId, "DIRECT_CAPTURE_APPLICATION_CONFIRMED", ct);
+            """, ct, [.. scope, ("state", state)]);
+        await AuditAsync(tx, principal, eventId, receipt.Type, ct);
         return Accepted(201, cloudAcceptanceId, inserted[0]);
 
         Reply Accepted(int status, Guid accepted, DateTimeOffset time) => Reply.Body(status,

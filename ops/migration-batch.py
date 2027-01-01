@@ -28,7 +28,7 @@ if phase is not None:
         FILES = (*FILES, "023_capture_operator_cancel.sql")
     if selection[0] in {"--private-direct", "--build-04-his-direct"}:
         FILES = (*FILES, "024_capture_direct_route.sql", "025_capture_direct_delivery.sql",
-                      "026_capture_direct_receipt.sql")
+                      "026_capture_direct_receipt.sql", "030_direct_receipt_outcome.sql")
     if selection == ["--build-04-his-artifact"]:
         FILES = (*FILES, "027_capture_artifact_link.sql")
     if phase >= 5:

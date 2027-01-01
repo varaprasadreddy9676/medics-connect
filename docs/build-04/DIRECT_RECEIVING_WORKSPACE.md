@@ -154,6 +154,28 @@ If the action's outcome remains uncertain, reconcile with the receiving
 application before any retry. A transport acknowledgement alone cannot satisfy
 the script.
 
+### Record a signed receiving rejection
+
+When the HIS has durably rejected the exact logical event, the receiving
+application can report its signed rejection to the same application-receipt
+endpoint. The signed body uses type `DIRECT_CAPTURE_APPLICATION_REJECTED`,
+identifies the original route, event, attempt, result, revision and
+representation digest, and uses a stable `applicationReceiptId` allocated
+by the HIS. Omit `externalCommitId` for a rejection. Supply one approved
+`rejectionCode` from `TARGET_REJECTED`, `TARGET_CONTEXT_INVALID` or
+`TARGET_VALIDATION_FAILED`. The application signer must cover the final
+outcome for the logical event, including any retries. Keep upstream text
+and patient details in the HIS.
+
+Control retains the exact signed evidence, marks the delivery rejected and
+audits the outcome atomically. A replay of the same receipt returns the
+original acceptance. A different signed outcome for the same event is a
+conflict for the site's reconciliation procedure. A mere HTTP rejection
+or timeout cannot establish an application rejection. Exercise these
+cases with synthetic records on the selected site receiver. For the scripted
+reconciliation, include `applicationOutcome` set to `APPLICATION_REJECTED`
+and the signed `rejectionCode` in the independent evidence JSON.
+
 ## Linked source preview development fixture
 
 Prepare the private artifact backend and application roles described in

@@ -45,6 +45,13 @@ def verify(args):
     revision = expected["revision"]
     if type(revision) is not int or revision < 1:
         raise ValueError
+    outcome = expected.get("applicationOutcome", "APPLICATION_CONFIRMED")
+    rejection = expected.get("rejectionCode")
+    if not (outcome == "APPLICATION_CONFIRMED" and rejection is None or
+            outcome == "APPLICATION_REJECTED" and rejection in (
+                "TARGET_REJECTED", "TARGET_CONTEXT_INVALID", "TARGET_VALIDATION_FAILED",
+            )):
+        raise ValueError
     representation = digest(expected["representationSha256"])
     evidence = digest(expected["evidenceSha256"])
     token = getpass.getpass("Scoped operator bearer token: ")
@@ -63,8 +70,10 @@ def verify(args):
     application = delivery["applicationReceipt"]
     if (status["schemaVersion"], status["routeId"], status["eventId"], delivery["state"], delivery["destinationId"],
         delivery["resultId"], delivery["revision"], delivery["representationSha256"], application["applicationReceiptId"],
-        application["cloudAcceptanceId"], application["evidenceSha256"]) != (
-        "2.0", route, event, "APPLICATION_CONFIRMED", destination, result, revision, representation, receipt, acceptance, evidence
+        application["cloudAcceptanceId"], application["evidenceSha256"], application["outcome"],
+        application["rejectionCode"]) != (
+        "2.0", route, event, outcome, destination, result, revision, representation, receipt, acceptance, evidence,
+        outcome, rejection
     ):
         raise ValueError
 

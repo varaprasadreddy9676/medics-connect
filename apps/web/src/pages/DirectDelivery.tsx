@@ -9,6 +9,8 @@ type Receipt = {
   cloudAcceptanceId: string
   evidenceSha256: string
   recordedAtUtc: string
+  outcome: string
+  rejectionCode: string | null
 }
 type Status = {
   routeId: string
@@ -74,8 +76,9 @@ export default function DirectDelivery({ api }: { api: Api }) {
           <div><dt>Application receipt ID</dt><dd className="opaque">{receipt.applicationReceiptId}</dd></div>
           <div><dt>Cloud acceptance ID</dt><dd className="opaque">{receipt.cloudAcceptanceId}</dd></div>
           <div><dt>Receipt SHA-256</dt><dd className="opaque">{receipt.evidenceSha256}</dd></div>
+          {receipt.rejectionCode && <div><dt>Application rejection code</dt><dd>{stateLabel(receipt.rejectionCode)}</dd></div>}
           <div><dt>Cloud receipt recorded</dt><dd>{timestamp(receipt.recordedAtUtc)}</dd></div>
-        </> : <div><dt>Application receipt</dt><dd>No application confirmation recorded</dd></div>}
+        </> : <div><dt>Application receipt</dt><dd>No application outcome recorded</dd></div>}
       </dl>
     </section>}
   </div>

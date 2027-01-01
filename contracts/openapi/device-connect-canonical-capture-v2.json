@@ -200,7 +200,7 @@
     "/api/v2/direct-capture/routes/{routeId}/events/{eventId}": {
       "get": {
         "operationId": "readDirectCaptureDelivery",
-        "description": "Read the delivery for an exact direct route and event within the operator's facility. An application receipt is returned only for a durably confirmed delivery.",
+        "description": "Read the delivery for an exact direct route and event within the operator facility. A receipt is returned only for a durably recorded application confirmation or rejection.",
         "security": [
           {
             "oidc": [
@@ -319,7 +319,9 @@
                                 "applicationReceiptId",
                                 "cloudAcceptanceId",
                                 "evidenceSha256",
-                                "recordedAtUtc"
+                                "recordedAtUtc",
+                                "outcome",
+                                "rejectionCode"
                               ],
                               "properties": {
                                 "applicationReceiptId": {
@@ -335,6 +337,20 @@
                                 "recordedAtUtc": {
                                   "type": "string",
                                   "format": "date-time"
+                                },
+                                "outcome": {
+                                  "enum": [
+                                    "APPLICATION_CONFIRMED",
+                                    "APPLICATION_REJECTED"
+                                  ]
+                                },
+                                "rejectionCode": {
+                                  "enum": [
+                                    null,
+                                    "TARGET_REJECTED",
+                                    "TARGET_CONTEXT_INVALID",
+                                    "TARGET_VALIDATION_FAILED"
+                                  ]
                                 }
                               }
                             }

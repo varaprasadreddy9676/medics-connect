@@ -2,19 +2,30 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace DeviceConnect.Contracts;
 
 public sealed record DirectCaptureReceiptV2(string SchemaVersion, string Type, Guid TenantId, Guid FacilityId,
     Guid RouteId, Guid DestinationId, Guid EventId, Guid ResultId, int Revision, string RepresentationSha256,
-    Guid AttemptId, Guid ApplicationReceiptId, Guid ExternalCommitId, string ObservedAtUtc)
+    Guid AttemptId, Guid ApplicationReceiptId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? ExternalCommitId = null, string ObservedAtUtc = "",
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RejectionCode = null)
 {
     public const string ApplicationConfirmed = "DIRECT_CAPTURE_APPLICATION_CONFIRMED";
 
-    public bool IsValid() => SchemaVersion == "2.0" && Type == ApplicationConfirmed && TenantId != Guid.Empty &&
+    public const string ApplicationRejected = "DIRECT_CAPTURE_APPLICATION_REJECTED";
+
+    public bool IsValid() => SchemaVersion == "2.0" && TenantId != Guid.Empty &&
         FacilityId != Guid.Empty && RouteId != Guid.Empty && DestinationId != Guid.Empty && EventId != Guid.Empty &&
         ResultId != Guid.Empty && Revision > 0 && WireJson.IsDigest(RepresentationSha256) && AttemptId != Guid.Empty &&
-        ApplicationReceiptId != Guid.Empty && ExternalCommitId != Guid.Empty && WireJson.IsUtc(ObservedAtUtc);
+        ApplicationReceiptId != Guid.Empty && WireJson.IsUtc(ObservedAtUtc) && Type switch
+        {
+            ApplicationConfirmed => ExternalCommitId is { } commit && commit != Guid.Empty && RejectionCode is null,
+            ApplicationRejected => ExternalCommitId is null &&
+                RejectionCode is ("TARGET_REJECTED" or "TARGET_CONTEXT_INVALID" or "TARGET_VALIDATION_FAILED"),
+            _ => false
+        };
 }
 
 public static class DirectCaptureReceiptProof
