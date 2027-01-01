@@ -10,7 +10,8 @@
     "issuer",
     "identifierType",
     "externalIdentifier",
-    "issuanceId"
+    "issuanceId",
+    "subjectRef"
   ],
   "properties": {
     "schemaVersion": {
@@ -49,6 +50,34 @@
       "type": "string",
       "format": "uuid",
       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "subjectRef": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "system",
+            "value"
+          ],
+          "properties": {
+            "system": {
+              "type": "string",
+              "format": "uri",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        }
+      ]
     }
   }
 }

@@ -5,5 +5,6 @@
   "issuer": "urn:dc:demo:order",
   "identifierType": "ORDER",
   "externalIdentifier": "TEST-ORDER-1001",
-  "issuanceId": "018f0d01-0000-4000-8000-000000000222"
+  "issuanceId": "018f0d01-0000-4000-8000-000000000222",
+  "subjectRef": null
 }
