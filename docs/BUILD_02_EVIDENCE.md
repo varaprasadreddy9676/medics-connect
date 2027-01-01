@@ -7,6 +7,7 @@
 | macOS ARM64 and PostgreSQL 18, `0cabbb5` | Artifact metadata and stage cleanup passed with an isolated deterministic object fixture. The older database snapshot test preserved the object while its receipt was unresolved. Real S3 and ClamAV runtime remain unverified. |
 | macOS ARM64 and PostgreSQL 18, `345e465` | The targeted enrollment rerun passed scoped grants, nonce-bound CSR, malformed input refusal, atomic concurrent exact replay, rotation, revocation and storage permissions. |
 | macOS ARM64 and PostgreSQL 18, `345e465` | The targeted capture-worker rerun passed raw and receipt commits, independent gRPC parser, fenced leases, exact technical decisions, canonical result digest and destination cursor isolation, and preserved source holds. The test fixture now uses the required on-demand message ID. |
+| GitHub Ubuntu 24.04 x64, `4217690` | Real Keycloak authorization and mTLS gateway scope, signed freshness and on-demand command, one original TCP capture and durable device ACK, exact receipt replay, and independently signed gRPC parser `DONE / AWAITING_POLICY`. [Hosted capture job](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53121309599/job/164496980737) |
 
 Reproduce local cases with the [Build 02 batch](../scripts/test-build-02.sh).
 A selection runs one failing smoke after a fix. The separate

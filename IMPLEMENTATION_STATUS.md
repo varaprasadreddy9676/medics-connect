@@ -18,7 +18,7 @@ All 77 acceptance gates and PV-01 through PV-45 remain in scope. The
 | Hosted CI and remote delivery | GitHub verified `main` points to bootstrap commit `9700f84c1331428fc2e42e5a825ea59e6a5ef063`. Bootstrap and the first parser checkpoint passed hosted checks before phase batching was enabled. Further comprehensive suites run together at build checkpoints. |
 
 Build 02 source includes V2 acquisition, recovery, enrollment and native
-ownership checks. The local batch and its two targeted reruns passed. The optional
+ownership checks. The local batch with targeted reruns and the hosted HTTPS/mTLS capture probe passed. The optional
 operations console has a production build, with browser verification pending
 at the Build 03 boundary.
 
