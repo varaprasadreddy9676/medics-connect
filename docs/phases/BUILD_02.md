@@ -47,3 +47,10 @@ Test distinct facilities and issuers, issuer denial, source version errors,
 cancellation/reissue, exact replay, altered replay and terminal-state refusal.
 Subsequent acquisition and policy checks verify binding at the original
 intake and eligibility boundaries.
+
+Apply the issuance migration in a disposable reference deployment with
+`./scripts/migrate.sh --build-02`. After migration, the optional Compose
+overlay `ops/compose.build-02.yaml` enables the V2 issuance routes. Grant
+the exact issuer namespace to the authorized context client through the
+migration/provisioning identity. Existing Build 01 fixtures use their V1
+contexts and keep the V2 endpoints gated off.

@@ -5,10 +5,16 @@ using Npgsql;
 var connectionString = Environment.GetEnvironmentVariable("DC_TEST_PG_ADMIN") ??
     throw new InvalidOperationException("Supply a disposable test PostgreSQL database.");
 var fixture = new ReviewFixture(connectionString);
-await fixture.InitializeAsync();
+var issuance = args is ["--issuance"];
+await fixture.InitializeAsync(issuance);
 
 await using var runtime = NpgsqlDataSource.Create(fixture.RuntimeConnectionString);
 var store = new ReviewStore(runtime);
+if (issuance)
+{
+    await IssuanceSmoke.VerifyAsync(store, fixture.SiteA, fixture.SiteB);
+    return;
+}
 var primary = fixture.SiteA;
 var foreign = fixture.SiteB;
 var missingContext = await Detail(primary);

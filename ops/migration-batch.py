@@ -1,9 +1,14 @@
 """Apply the Build 01 migration set and checksum ledger in one PostgreSQL transaction."""
 import hashlib
+import sys
 from pathlib import Path
 
 MIGRATIONS = Path(__file__).resolve().parent.parent / "src/DeviceConnect.Infrastructure.Postgres/Migrations"
 FILES = ("001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql")
+if sys.argv[1:] == ["--build-02"]:
+    FILES = (*FILES, "005_issuance.sql")
+elif sys.argv[1:]:
+    raise SystemExit("Usage: ./scripts/migrate.sh [--build-02]")
 print("""BEGIN;
 SELECT pg_advisory_xact_lock(43676, 6101);
 CREATE TABLE IF NOT EXISTS public.dc_schema_migration (

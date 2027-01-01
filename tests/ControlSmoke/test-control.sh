@@ -15,4 +15,4 @@ mkdir -m 700 "$scratch/socket"
 "$pg_bin/pg_ctl" -D "$scratch/data" -l "$scratch/postgres.log" \
     -o "-c listen_addresses= -c unix_socket_directories=$scratch/socket -p 55435" -w start
 export DC_TEST_PG_ADMIN="Host=$scratch/socket;Port=55435;Database=postgres;Username=dc_test_admin"
-"$dotnet_bin" tests/ControlSmoke/bin/Release/net10.0/DeviceConnect.ControlSmoke.dll
+"$dotnet_bin" tests/ControlSmoke/bin/Release/net10.0/DeviceConnect.ControlSmoke.dll "$@"

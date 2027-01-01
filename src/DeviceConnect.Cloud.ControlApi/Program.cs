@@ -79,5 +79,5 @@ app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
 app.MapGet("/health/live", () => Results.NoContent());
-app.MapControl();
+app.MapControl(builder.Configuration.GetValue<bool>("DC_ENABLE_ISSUANCE_V2"));
 await app.RunAsync();

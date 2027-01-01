@@ -5,10 +5,10 @@ using Npgsql;
 
 internal static class ControlRoutes
 {
-    internal static void MapControl(this WebApplication app)
+    internal static void MapControl(this WebApplication app, bool enableIssuanceV2)
     {
-        var api = app.MapGroup("/api/v1").RequireAuthorization();
-        api.AddEndpointFilter(async (context, next) =>
+        var scoped = app.MapGroup("/api").RequireAuthorization();
+        scoped.AddEndpointFilter(async (context, next) =>
         {
             try { return await next(context); }
             catch (JsonException) { return Format(context.HttpContext, Reply.Error(400, "INVALID_REQUEST")); }
@@ -23,6 +23,7 @@ internal static class ControlRoutes
             }
         });
 
+        var api = scoped.MapGroup("/v1");
         api.MapPost("/contexts", (HttpContext http, ReviewStore store, CancellationToken ct) =>
             Write<ContextRequest>(http, store, "context:write", "CONTEXT_CLIENT", true, r => r.IsValid(),
                 (tx, p, body, key) => ReviewStore.PutContextAsync(tx, p, body, key, ct), ct));
@@ -67,6 +68,19 @@ internal static class ControlRoutes
         api.MapPost("/consumer-receipts", (HttpContext http, ReviewStore store, CancellationToken ct) =>
             Write<ConsumerReceiptRequest>(http, store, "receipts:write", "DESTINATION_CLIENT", false, r => r.IsValid(),
                 (tx, p, body, _) => ReviewStore.RecordReceiptAsync(tx, p, body, ct), ct));
+
+        if (enableIssuanceV2)
+        {
+            var issuance = scoped.MapGroup("/v2/contexts");
+            issuance.MapPost("", (HttpContext http, ReviewStore store, CancellationToken ct) =>
+                Write<IssueContextRequest>(http, store, "context:write", "CONTEXT_CLIENT", true,
+                    request => request.IsValid(), (tx, p, request, key) =>
+                        ReviewStore.IssueContextAsync(tx, p, request, key, ct), ct));
+            issuance.MapPost("/{id}/versions", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+                WithId(http, id, contextId => Write<IssueRevisionRequest>(http, store, "context:write", "CONTEXT_CLIENT",
+                    true, request => request.IsValid(), (tx, p, request, key) =>
+                        ReviewStore.IssueRevisionAsync(tx, p, contextId, request, key, ct), ct)));
+        }
     }
 
     private static Task<IResult> WithId(HttpContext http, string id, Func<Guid, Task<IResult>> execute) =>

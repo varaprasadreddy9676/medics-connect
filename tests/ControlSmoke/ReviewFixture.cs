@@ -11,7 +11,7 @@ internal sealed class ReviewFixture(string adminDsn)
     internal string RuntimeConnectionString =>
         new NpgsqlConnectionStringBuilder(adminDsn) { Username = "dc_test_control" }.ConnectionString;
 
-    internal async Task InitializeAsync()
+    internal async Task InitializeAsync(bool issuance = false)
     {
         if (new NpgsqlConnectionStringBuilder(adminDsn).Username != "dc_test_admin")
             throw new InvalidOperationException("Use the disposable test cluster created by the test shell script.");
@@ -23,10 +23,22 @@ internal sealed class ReviewFixture(string adminDsn)
             CREATE ROLE dc_test_control LOGIN NOBYPASSRLS;
             GRANT dc_control TO dc_test_control;
             """);
-        foreach (var path in Directory.GetFiles(AppContext.BaseDirectory, "00?_*.sql").Order(StringComparer.Ordinal))
+        var migrations = new List<string> { "001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql" };
+        if (issuance)
+            migrations.Add("005_issuance.sql");
+        foreach (var name in migrations)
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, name);
             await ExecuteAsync(await File.ReadAllTextAsync(path));
+        }
         await SeedAsync(SiteA);
         await SeedAsync(SiteB);
+        if (issuance)
+            await ExecuteAsync("""
+                INSERT INTO dc.context_issuer_grant (tenant_id, facility_id, actor_id, issuer)
+                SELECT tenant_id, facility_id, actor_id, 'urn:dc:demo:order'
+                FROM dc.control_principal WHERE actor_kind = 'CONTEXT_CLIENT'
+                """);
     }
 
     private async Task SeedAsync(Site site)
