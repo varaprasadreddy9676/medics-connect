@@ -29,7 +29,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceConnect.Edge.Core", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DeviceConnect.Desktop", "src\DeviceConnect.Desktop\DeviceConnect.Desktop.csproj", "{BCDAEB94-073B-4FBA-B6E5-DEB15CDCD3EB}"
 EndProject
-Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "DeviceConnect.Edge.WindowsService", "DeviceConnect.Edge.WindowsService", "{94D3DF03-6CCB-5DF8-1826-72AD44ED3737}"
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Windows Service Projects", "Windows Service Projects", "{94D3DF03-6CCB-5DF8-1826-72AD44ED3737}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "LocalStatus", "LocalStatus", "{0005D0C1-B05A-41AE-CD89-33B055509A04}"
 EndProject
