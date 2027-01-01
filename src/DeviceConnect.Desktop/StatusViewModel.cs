@@ -273,13 +273,8 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             string count = latestSnapshot is { HasPendingRecords: true } snapshot
                 ? $"The last service sample showed {snapshot.PendingRecords:N0} records pending receipt."
                 : "The number of records pending receipt is unavailable.";
-            var description = action == ServiceAction.Stop
-                ? "Device acquisition will stop until the Windows service starts again."
-                : "Device acquisition will pause while Windows restarts the service.";
-            var confirmation = MessageBox.Show(Application.Current.MainWindow,
-                $"{description}\n\n{count} The encrypted journal is retained.\n\nContinue with {action.ToString().ToLowerInvariant()}?",
-                $"{action} Device Connect Edge", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
-            if (confirmation != MessageBoxResult.Yes)
+            var confirmation = new MaintenanceConfirmationWindow(Application.Current.MainWindow, action, count);
+            if (confirmation.ShowDialog() != true || observedState != state)
                 return;
         }
 

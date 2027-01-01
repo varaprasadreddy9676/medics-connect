@@ -32,74 +32,6 @@ if ($RequireDelegatedRole) {
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-if (-not ('DeviceConnect.DesktopTest.MaintenanceDialog' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-
-namespace DeviceConnect.DesktopTest
-{
-    public static class MaintenanceDialog
-    {
-        private delegate bool WindowCallback(IntPtr window, IntPtr state);
-
-        [DllImport("user32.dll")]
-        private static extern bool EnumWindows(WindowCallback callback, IntPtr state);
-
-        [DllImport("user32.dll")]
-        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetClassName(IntPtr window, StringBuilder value, int length);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern int GetWindowText(IntPtr window, StringBuilder value, int length);
-
-        [DllImport("user32.dll")]
-        private static extern bool IsWindowVisible(IntPtr window);
-
-        [DllImport("user32.dll")]
-        private static extern bool IsWindowEnabled(IntPtr window);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetDlgItem(IntPtr window, int id);
-
-        public static IntPtr FindVisibleDialog(uint expectedPid, string expectedTitle)
-        {
-            IntPtr dialog = IntPtr.Zero;
-            EnumWindows((window, state) =>
-            {
-                uint pid;
-                GetWindowThreadProcessId(window, out pid);
-                if (pid != expectedPid || !IsWindowVisible(window))
-                    return true;
-
-                var value = new StringBuilder(128);
-                if (GetClassName(window, value, value.Capacity) == 0 || value.ToString() != "#32770")
-                    return true;
-                value.Clear();
-                if (GetWindowText(window, value, value.Capacity) == 0 ||
-                    !String.Equals(value.ToString(), expectedTitle, StringComparison.Ordinal))
-                    return true;
-
-                dialog = window;
-                return false;
-            }, IntPtr.Zero);
-            return dialog;
-        }
-
-        public static IntPtr FindYesButton(IntPtr dialog)
-        {
-            const int idYes = 6;
-            var button = GetDlgItem(dialog, idYes);
-            return button != IntPtr.Zero && IsWindowVisible(button) && IsWindowEnabled(button)
-                ? button : IntPtr.Zero;
-        }
-    }
-}
-'@
-}
 $automation = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 $root = $automation::RootElement
@@ -107,7 +39,7 @@ $exe = (Resolve-Path -LiteralPath $DesktopPath).Path
 $process = Start-Process -FilePath $exe -PassThru
 
 function Find-DesktopElement {
-    param([string]$Id, [string]$Text, [int]$TimeoutSeconds = 20)
+    param([string]$Id, [string]$Text, [int]$TimeoutSeconds = 20, [switch]$RequireEnabled, [switch]$RequireFocus)
 
     $processMatch = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $process.Id)
     $idMatch = [System.Windows.Automation.PropertyCondition]::new($automation::AutomationIdProperty, $Id)
@@ -116,7 +48,9 @@ function Find-DesktopElement {
         if ($process.HasExited) { throw 'The desktop closed before yielding the expected observation.' }
         foreach ($window in $root.FindAll($scope::Children, $processMatch)) {
             $candidate = $window.FindFirst($scope::Descendants, $idMatch)
-            if ($candidate -and (-not $Text -or $candidate.Current.Name.Contains($Text))) { return $candidate }
+            if ($candidate -and (-not $Text -or $candidate.Current.Name.Contains($Text)) -and
+                (-not $RequireEnabled -or $candidate.Current.IsEnabled) -and
+                (-not $RequireFocus -or $candidate.Current.HasKeyboardFocus)) { return $candidate }
         }
         Start-Sleep -Milliseconds 200
     } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
@@ -126,7 +60,7 @@ function Find-DesktopElement {
 function Invoke-DesktopButton {
     param([string]$Id)
 
-    $button = Find-DesktopElement -Id $Id
+    $button = Find-DesktopElement -Id $Id -RequireEnabled
     if (-not $button.Current.IsKeyboardFocusable -or -not $button.Current.IsEnabled) {
         throw "The $Id button was not keyboard-operable."
     }
@@ -135,42 +69,31 @@ function Invoke-DesktopButton {
 }
 
 function Invoke-ConfirmedMaintenance {
-    param([Parameter(Mandatory)][ValidateSet('Stop', 'Restart')][string]$Action)
+    param(
+        [Parameter(Mandatory)][ValidateSet('Stop', 'Restart')][string]$Action,
+        [switch]$Cancel
+    )
 
     Write-Host "WPF maintenance checkpoint: requesting $Action."
     Invoke-DesktopButton -Id "${Action}Service"
-    $watch = [Diagnostics.Stopwatch]::StartNew()
-    $lastObservation = 'owned native dialog not visible'
-    do {
-        if ($process.HasExited) { throw "Desktop exited while waiting for the $Action confirmation." }
-        $dialog = [DeviceConnect.DesktopTest.MaintenanceDialog]::FindVisibleDialog(
-            [uint32]$process.Id, "$Action Device Connect Edge")
-        if ($dialog -ne [IntPtr]::Zero) {
-            $lastObservation = 'owned native dialog visible without an enabled Yes control'
-            $buttonHandle = [DeviceConnect.DesktopTest.MaintenanceDialog]::FindYesButton($dialog)
-            if ($buttonHandle -ne [IntPtr]::Zero) {
-                $lastObservation = 'native Yes control visible without an accessible Invoke pattern'
-                try {
-                    $button = $automation::FromHandle($buttonHandle)
-                    $pattern = $null
-                    if ($button -and $button.Current.ProcessId -eq $process.Id -and
-                        $button.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-                        $button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-                        $pattern.Invoke()
-                        Write-Host "WPF maintenance checkpoint: invoked the real native Yes button for $Action."
-                        return
-                    }
-                }
-                catch [System.Windows.Automation.ElementNotAvailableException] {
-                    $lastObservation = 'native Yes control changed during UI Automation discovery'
-                }
-            }
+    Find-DesktopElement -Id 'MaintenanceConfirmationImpact' -Text 'Device acquisition will' | Out-Null
+    $confirm = Find-DesktopElement -Id ConfirmMaintenanceConfirmation -Text "$Action service"
+    if (-not $confirm.Current.IsKeyboardFocusable -or -not $confirm.Current.IsEnabled) {
+        throw "WPF $Action confirmation did not expose a keyboard-operable action."
+    }
+    if ($Cancel) {
+        Find-DesktopElement -Id CancelMaintenanceConfirmation -RequireFocus | Out-Null
+        Invoke-DesktopButton -Id CancelMaintenanceConfirmation
+        Find-DesktopElement -Id "${Action}Service" -RequireEnabled | Out-Null
+        if ((Get-Service -Name DeviceConnectEdge).Status -ne 'Running') {
+            throw 'Cancel changed the running service.'
         }
-        Start-Sleep -Milliseconds 200
-    } while ($watch.Elapsed.TotalSeconds -lt 15)
-    $service = Get-Service -Name DeviceConnectEdge -ErrorAction SilentlyContinue
-    $serviceState = if ($service) { $service.Status } else { 'Missing' }
-    throw "Native ${Action} confirmation failed. Last observation: ${lastObservation}. Windows service: ${serviceState}."
+        Write-Host "WPF maintenance checkpoint: canceled $Action and observed the service still running."
+        return
+    }
+
+    $confirm.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Write-Host "WPF maintenance checkpoint: invoked the accessible confirmation for $Action."
 }
 
 function Read-ReceiptText {
@@ -282,6 +205,7 @@ try {
 
     if ($SyntheticProvisioningPackage) {
         Find-DesktopElement -Id AssignmentStatus -Text 'Assignment needed' | Out-Null
+        Invoke-ConfirmedMaintenance -Action Stop -Cancel
         Invoke-ConfirmedMaintenance -Action Stop
         Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
 
