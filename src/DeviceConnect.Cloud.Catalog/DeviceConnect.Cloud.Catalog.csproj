@@ -6,6 +6,7 @@
     <ProjectReference Include="../DeviceConnect.Contracts/DeviceConnect.Contracts.csproj" />
     <ProjectReference Include="../DeviceConnect.Plugin.Runner/DeviceConnect.Plugin.Runner.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <PackageReference Include="Npgsql" Version="10.0.4" />
     <Compile Include="../DeviceConnect.Cloud.ControlApi/OidcBackchannel.cs" Link="OidcBackchannel.cs" />
     <InternalsVisibleTo Include="DeviceConnect.Catalog.Tests" />
