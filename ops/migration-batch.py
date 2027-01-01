@@ -1,0 +1,33 @@
+"""Apply the Build 01 migration set and checksum ledger in one PostgreSQL transaction."""
+import hashlib
+from pathlib import Path
+
+MIGRATIONS = Path(__file__).resolve().parent.parent / "src/DeviceConnect.Infrastructure.Postgres/Migrations"
+FILES = ("001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql")
+print("""BEGIN;
+SELECT pg_advisory_xact_lock(43676, 6101);
+CREATE TABLE IF NOT EXISTS public.dc_schema_migration (
+    name text PRIMARY KEY,
+    sha256 text NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+REVOKE ALL ON public.dc_schema_migration FROM PUBLIC;""")
+for name in FILES:
+    raw = (MIGRATIONS / name).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    sql = raw.decode().strip()
+    if not sql.startswith("BEGIN;") or not sql.endswith("COMMIT;"):
+        raise SystemExit("Every Build 01 migration must retain its transaction wrapper.")
+    print(fr"""DO $check$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.dc_schema_migration WHERE name = '{name}' AND sha256 <> '{digest}') THEN
+        RAISE EXCEPTION 'Applied migration checksum mismatch for {name}';
+    END IF;
+END
+$check$;
+SELECT NOT EXISTS (SELECT 1 FROM public.dc_schema_migration WHERE name = '{name}') AS pending \gset
+\if :pending
+{sql[len('BEGIN;'):-len('COMMIT;')].strip()}
+INSERT INTO public.dc_schema_migration(name, sha256) VALUES ('{name}', '{digest}');
+\endif""")
+print("COMMIT;")

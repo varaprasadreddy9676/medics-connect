@@ -28,8 +28,25 @@ jobs:
       - run: dotnet restore tests/ContractSmoke --locked-mode
       - run: dotnet build tests/ContractSmoke -c Release --no-restore
       - run: dotnet run --project tests/ContractSmoke -c Release --no-build --no-restore
-  parser:
-    name: Isolated reference parser (Linux)
+  windows-service:
+    name: Native Windows service and local IPC
+    runs-on: windows-2025
+    if: startsWith(github.ref, 'refs/tags/build-01-checkpoint-') || (github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/device-connect-v6-1')
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Build native WPF on Windows
+        run: dotnet build src/DeviceConnect.Desktop -c Release -p:RestoreLockedMode=true
+      - name: Verify service lifecycle and authorized IPC
+        shell: pwsh
+        run: ./scripts/test-windows-agent.ps1 -DisposableWindowsHost
+  portable-edge:
+    name: Portable edge acquisition
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -39,5 +56,50 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
-      - run: dotnet restore tests/Plugin.Tests --locked-mode
-      - run: dotnet test tests/Plugin.Tests -c Release --no-restore
+      - run: dotnet restore tests/Edge.Tests --locked-mode
+      - run: dotnet test tests/Edge.Tests -c Release --no-restore
+  reference-e2e:
+    name: Linux Device Connect reference stack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Prepare isolated synthetic deployment
+        run: |
+          ./scripts/bootstrap-dev.sh
+          npm ci --prefix ops/browser
+          npm exec --prefix ops/browser -- playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+      - name: Verify parser packages and delivery contracts
+        run: |
+          export DC_ROLLOUT_V100="$RUNNER_TEMP/dc-parser-100"
+          export DC_ROLLOUT_V101="$RUNNER_TEMP/dc-parser-101"
+          dotnet restore tests/Plugin.Tests --locked-mode
+          dotnet publish src/DeviceConnect.Plugin.SampleParser -c Release --no-restore -p:ParserPackageVersion=1.0.0 -o "$DC_ROLLOUT_V100"
+          dotnet publish src/DeviceConnect.Plugin.SampleParser -c Release --no-restore -p:ParserPackageVersion=1.0.1 -o "$DC_ROLLOUT_V101"
+          dotnet test tests/Plugin.Tests -c Release --no-restore --logger 'trx;LogFileName=parser.trx' --results-directory "$RUNNER_TEMP/dc-test"
+          DC_PLUGIN_TEST_TRX="$RUNNER_TEMP/dc-test/parser.trx" ./scripts/package-parser.sh
+          dotnet restore tests/Delivery.Tests --locked-mode
+          dotnet test tests/Delivery.Tests -c Release --no-restore
+      - name: Start PostgreSQL and Keycloak, apply migrations and seed tenants
+        run: |
+          ./ops/compose.sh config --quiet
+          ./ops/compose.sh up -d --wait postgres keycloak
+          ./scripts/migrate.sh
+          ./scripts/seed-demo.sh
+      - name: Execute device to HIS with actual operator authentication
+        run: |
+          ./ops/compose.sh up -d --build
+          ./scripts/demo-e2e.sh --automated
+      - name: Remove isolated reference services
+        if: always()
+        run: ./ops/compose.sh down --volumes --remove-orphans

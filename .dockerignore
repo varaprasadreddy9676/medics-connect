@@ -1,0 +1,16 @@
+.git
+.dev
+.local
+.env*
+artifacts
+packages
+**/bin
+**/obj
+**/TestResults
+**/*.pfx
+**/*.p12
+**/*.key
+**/*.sqlite*
+**/*.db*
+**/node_modules
+**/__pycache__
