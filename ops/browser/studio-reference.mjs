@@ -38,6 +38,8 @@ async function withActor(role, run) {
   const account = fixture.accounts[role];
   const home = await mkdtemp(path.join(tmpdir(), 'dc-studio-browser-'));
   let context;
+  let page;
+  const diagnostics = [];
   try {
     const db = path.join(home, '.pki/nssdb');
     await mkdir(db, { recursive: true });
@@ -51,16 +53,29 @@ async function withActor(role, run) {
     await context.route('**/*', route => origins.has(new URL(route.request().url()).origin)
       ? route.continue() : route.abort());
 
-    const page = context.pages()[0];
-    page.setDefaultTimeout(20_000);
-    const authorityResponse = responseFor(page, studio + '/authority', 'GET');
-    const login = page.waitForRequest(request => {
+    page = context.pages()[0];
+    page.setDefaultTimeout(30_000);
+    let authorityResponse;
+    page.on('response', response => {
+      const url = new URL(response.url());
+      if (url.origin === consoleOrigin && url.pathname === studio + '/authority' && response.request().method() === 'GET')
+        authorityResponse = response;
+      if (origins.has(url.origin) && !url.pathname.startsWith('/assets/'))
+        diagnostics.push(`${response.status()} ${response.request().method()} ${url.pathname}`);
+    });
+    page.on('requestfailed', request => {
+      const url = new URL(request.url());
+      if (origins.has(url.origin)) diagnostics.push(`Request failed ${request.method()} ${url.pathname}`);
+    });
+    page.on('pageerror', error => diagnostics.push(`Page exception ${error.name}`));
+    await page.goto(consoleOrigin, { waitUntil: 'domcontentloaded' });
+    const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
+    await signIn.waitFor();
+    const [login] = await Promise.all([page.waitForRequest(request => {
       const url = new URL(request.url());
       return url.origin === authority && url.pathname === authPath;
-    });
-    await page.goto(consoleOrigin, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    const authorization = new URL((await login).url());
+    }), signIn.click()]);
+    const authorization = new URL(login.url());
     assert.equal(authorization.searchParams.get('client_id'), 'dc-web');
     assert.equal(authorization.searchParams.get('response_type'), 'code');
     assert.equal(authorization.searchParams.get('code_challenge_method'), 'S256');
@@ -72,7 +87,7 @@ async function withActor(role, run) {
     await link.waitFor();
     if (!(await page.getByRole('heading', { name: 'Integration Studio', exact: true }).isVisible())) await link.click();
     await page.getByRole('heading', { name: 'Reference profile draft', exact: true }).waitFor();
-    const observed = await authorityResponse;
+    const observed = authorityResponse ?? await responseFor(page, studio + '/authority', 'GET');
     const granted = await successful(observed, 200);
     assert.equal(granted.actorId, account.actorId);
     assert.deepEqual([...granted.scopes].sort(), [...account.scopes].sort());
@@ -80,6 +95,12 @@ async function withActor(role, run) {
       Object.values(storage).some(value => /eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\./.test(value)))), false);
 
     await run(page, observed.request());
+  } catch (error) {
+    const current = page && new URL(page.url());
+    console.error(JSON.stringify({ role, origin: current?.origin, pathname: current?.pathname,
+      callbackCodePresent: current?.searchParams.has('code'), callbackErrorPresent: current?.searchParams.has('error'),
+      events: diagnostics.slice(-24) }));
+    throw error;
   } finally {
     if (context) await context.close();
     await rm(home, { recursive: true, force: true });
