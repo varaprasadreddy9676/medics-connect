@@ -114,7 +114,7 @@ internal sealed partial class ReviewStore
     internal static async Task<Reply> ReadCanonicalCaptureAsync(NpgsqlTransaction tx, Principal principal,
         Guid resultId, int revision, CancellationToken ct)
     {
-        if (principal.Destination is not { } destination || revision != 1)
+        if (principal.Destination is not { } destination || revision is not (1 or 2))
             return Reply.Error(404, "NOT_FOUND");
         var values = await Rows(tx, """
             SELECT r.representation FROM dc.capture_result_revision r
@@ -142,7 +142,8 @@ internal sealed partial class ReviewStore
                 AND e.cursor>@after AND d.enabled
             ORDER BY e.cursor LIMIT @limit
             """, r => new CanonicalCaptureEventV2("2.0", r.GetGuid(0), destination,
-                r.GetInt64(1).ToString(CultureInfo.InvariantCulture), CanonicalCaptureEventV2.EligibleEventType, r.GetGuid(2), r.GetInt32(3), r.GetString(4),
+                r.GetInt64(1).ToString(CultureInfo.InvariantCulture), CanonicalCaptureEventV2.TypeForRevision(r.GetInt32(3)),
+                r.GetGuid(2), r.GetInt32(3), r.GetString(4),
                 CanonicalCaptureEventV2.PathFor(r.GetGuid(2), r.GetInt32(3)),
                 WireJson.Utc(r.GetDateTime(5))), ct, Scope(principal,
                     ("destination", destination), ("after", after), ("limit", limit + 1)));

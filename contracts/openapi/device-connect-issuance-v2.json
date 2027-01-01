@@ -225,6 +225,120 @@
           }
         }
       }
+    },
+    "/api/v2/capture-correction-assertions/{id}/approve": {
+      "post": {
+        "operationId": "approveHeldCaptureCorrection",
+        "description": "Default-off approval by a facility-scoped human reviewer. An active MANUAL policy and confirmed private relay receipt are required to publish revision 2.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "required": false,
+            "description": "Selects one permitted facility if the client has multiple memberships.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ],
+        "security": [
+          {
+            "oidc": [
+              "technical:approve"
+            ]
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedAssertionSha256",
+                  "reason"
+                ],
+                "properties": {
+                  "expectedAssertionSha256": {
+                    "$ref": "#/components/schemas/Digest"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The requested publication already exists.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishedCorrection"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Revision 2 was published.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublishedCorrection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or idempotency key."
+          },
+          "401": {
+            "description": "Identity required."
+          },
+          "403": {
+            "description": "Facility or technical approval permission not granted."
+          },
+          "404": {
+            "description": "Feature unavailable."
+          },
+          "409": {
+            "description": "Assertion, policy or publication conflict."
+          },
+          "415": {
+            "description": "Unsupported content type or encoding."
+          },
+          "429": {
+            "description": "Rate limit exceeded."
+          },
+          "503": {
+            "description": "Storage unavailable."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -380,6 +494,52 @@
           "recordedAtUtc": {
             "type": "string",
             "format": "date-time"
+          },
+          "assertionSha256": {
+            "$ref": "#/components/schemas/Digest",
+            "description": "Server-calculated assertion digest used for approval. Historical cached responses may omit it."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PublishedCorrection": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "assertionId",
+          "resultId",
+          "revision",
+          "eventId",
+          "cursor",
+          "publishedAtUtc",
+          "replay"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "assertionId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "resultId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "revision": {
+            "const": 2
+          },
+          "eventId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "cursor": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "publishedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "replay": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false

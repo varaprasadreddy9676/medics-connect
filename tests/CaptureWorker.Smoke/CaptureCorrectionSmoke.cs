@@ -6,7 +6,8 @@ internal static class CaptureCorrectionSmoke
 {
     internal static async Task ProveAsync(ReviewStore store, CaptureWorkerScope scope, string issuer, Guid priorRaw, Guid raw,
         Func<string, (string Name, object Value)[], Task> sql,
-        Func<string, (string Name, object Value)[], Task<object?>> scalar, CancellationToken ct)
+        Func<string, (string Name, object Value)[], Task<object?>> scalar, CancellationToken ct,
+        bool provePublication = false)
     {
         const string tokenIssuer = "https://id.test.invalid/realms/capture";
         const string subject = "synthetic-correction-source";
@@ -26,7 +27,8 @@ internal static class CaptureCorrectionSmoke
             ("issuer", issuer), ("prior_raw", priorRaw), ("raw", raw), ("route", route), ("relay", relay),
             ("target", target), ("handoff", handoff), ("receipt", receipt), ("acceptance", acceptance),
             ("signer_digest", new string('a', 64)), ("evidence", new string('b', 64)), ("source", new string('c', 64)),
-            ("attempt", Guid.NewGuid()), ("idempotency", new string('d', 64))];
+            ("attempt", Guid.NewGuid()), ("idempotency", new string('d', 64)),
+            ("approver", Guid.NewGuid()), ("manual_policy", Guid.NewGuid())];
 
         // Stand in for the Relay API's existing authenticated CMS acceptance, which has its own integration proof.
         // The result, event, corrected capture and both parser attempts are created by the normal smoke flow.
@@ -131,7 +133,115 @@ internal static class CaptureCorrectionSmoke
               AND (SELECT count(*) FROM dc.audit WHERE tenant_id=@tenant AND facility_id=@facility
                   AND code='CAPTURE_CORRECTION_ASSERTION_RECORDED')=1
             """, parameters) is true, "no publication or hold transition and one authoritative audit record");
+        if (provePublication)
+            await ProvePublicationAsync(store, request, created.Payload!.Value, parameters, sql, scalar, ct);
         Console.WriteLine("PASS scoped correction assertion intake and stable exact replay.");
+    }
+
+    private static async Task ProvePublicationAsync(ReviewStore store, CaptureCorrectionAssertion request,
+        JsonElement assertionReply, (string Name, object Value)[] parameters,
+        Func<string, (string Name, object Value)[], Task> sql,
+        Func<string, (string Name, object Value)[], Task<object?>> scalar, CancellationToken ct)
+    {
+        var assertionId = assertionReply.GetProperty("assertionId").GetGuid();
+        var assertionDigest = WireJson.Sha256(JsonSerializer.SerializeToUtf8Bytes(request, WireJson.Options));
+        const string approvalIssuer = "https://id.test.invalid/realms/capture";
+        const string approvalSubject = "synthetic-correction-approver";
+        await sql("""
+            INSERT INTO dc.control_principal (tenant_id,facility_id,actor_id,issuer,subject,actor_kind,allowed_scopes)
+            VALUES (@tenant,@facility,@approver,@approval_issuer,@approval_subject,'HUMAN',ARRAY['technical:approve']);
+            INSERT INTO dc.capture_technical_policy
+                (tenant_id,facility_id,policy_id,version,device_id,profile_lock,mapping_version,context_issuer,
+                    destination_id,mode,effective_from,expires_at,approved_by)
+            SELECT @tenant,@facility,@manual_policy,1,lane.device_id,lane.profile_lock,'2.0.0',candidate.context_issuer,
+                prior.destination_id,'MANUAL',clock_timestamp()-interval '1 minute',
+                clock_timestamp()+interval '10 minutes',@approver
+            FROM dc.capture_parse_candidate candidate
+            JOIN dc.raw_evidence_identity lane USING (tenant_id,facility_id,raw_id)
+            JOIN dc.capture_result_revision prior ON
+                (prior.tenant_id,prior.facility_id,prior.raw_id)=(candidate.tenant_id,candidate.facility_id,@prior_raw)
+            WHERE candidate.tenant_id=@tenant AND candidate.facility_id=@facility AND candidate.raw_id=@raw;
+            """, [..parameters, ("approval_issuer", approvalIssuer), ("approval_subject", approvalSubject)]);
+
+        var savedOriginal = (byte[])(await scalar("""
+            SELECT representation FROM dc.capture_result_revision
+            WHERE tenant_id=@tenant AND facility_id=@facility AND result_id=@result AND revision=1
+            """, [..parameters, ("result", Guid.Parse(request.Predecessor.ResultId))])
+            ?? throw new InvalidOperationException("Missing immutable predecessor revision."));
+        var beforeCursor = Convert.ToInt64(await scalar("""
+            SELECT COALESCE(MAX(cursor),0) FROM dc.capture_result_event
+            WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
+            """, [..parameters, ("destination", Guid.Parse(request.Predecessor.DestinationId))]),
+            System.Globalization.CultureInfo.InvariantCulture);
+
+        var approver = new TokenActor(approvalIssuer, approvalSubject, ["technical:approve"],
+            (Guid)parameters.Single(x => x.Name == "facility").Value);
+        Task<Reply> Approve(string key, CaptureCorrectionApproval body, TokenActor? caller = null) =>
+            store.ScopedAsync(caller ?? approver, "technical:approve", "HUMAN",
+                (tx, principal) => ReviewStore.ApproveCaptureCorrectionAsync(tx, principal, assertionId, body, key, ct), ct);
+
+        var body = new CaptureCorrectionApproval(assertionDigest, "Approved verified corrected source revision.");
+        Check((await Approve("correction-publication-scope", body,
+            approver with { Scopes = ["technical:review"] })).Status == 403, "separate technical approval scope required");
+        Check((await Approve("correction-publication-stale", body with { ExpectedAssertionSha256 = new string('e', 64) })).Status == 409,
+            "stale assertion digest refused");
+        var published = await Approve("correction-publication", body);
+        var replay = await Approve("correction-publication-replay", body);
+        Check(published.Status == 201 && replay.Status == 200 &&
+            published.Payload!.Value.GetProperty("resultId").GetGuid() == Guid.Parse(request.Predecessor.ResultId) &&
+            published.Payload.Value.GetProperty("revision").GetInt32() == 2 &&
+            published.Payload.Value.GetProperty("eventId").GetGuid() == replay.Payload!.Value.GetProperty("eventId").GetGuid() &&
+            published.Payload.Value.GetProperty("eventId").GetGuid() != Guid.Parse(request.Predecessor.EventId) &&
+            published.Payload.Value.GetProperty("cursor").GetString() == replay.Payload.Value.GetProperty("cursor").GetString(),
+            "one revision-2 publication with stable exact replay");
+
+        var originalAfter = (byte[])(await scalar("""
+            SELECT representation FROM dc.capture_result_revision
+            WHERE tenant_id=@tenant AND facility_id=@facility AND result_id=@result AND revision=1
+            """, [..parameters, ("result", Guid.Parse(request.Predecessor.ResultId))])
+            ?? throw new InvalidOperationException("Original revision disappeared."));
+        var revisionTwo = (byte[])(await scalar("""
+            SELECT representation FROM dc.capture_result_revision
+            WHERE tenant_id=@tenant AND facility_id=@facility AND result_id=@result AND revision=2
+                AND correction_assertion_id=@assertion
+            """, [..parameters, ("result", Guid.Parse(request.Predecessor.ResultId)), ("assertion", assertionId)])
+            ?? throw new InvalidOperationException("Missing corrected revision."));
+        var corrected = JsonSerializer.Deserialize<CanonicalCaptureV2>(revisionTwo, WireJson.Options);
+        Check(savedOriginal.SequenceEqual(originalAfter) && corrected is { Revision: 2,
+                Decision.Disposition: CanonicalCaptureEventV2.CorrectedDisposition, Correction: not null } &&
+            corrected.ResultId == Guid.Parse(request.Predecessor.ResultId) && corrected.Source.RawId == Guid.Parse(request.RawId) &&
+            corrected.Correction.AssertionId == assertionId && corrected.Correction.AssertionSha256 == assertionDigest &&
+            corrected.Correction.RouteId == Guid.Parse(request.Predecessor.RouteId) &&
+            corrected.Correction.DestinationId == Guid.Parse(request.Predecessor.DestinationId) &&
+            corrected.Correction.PredecessorEventId == Guid.Parse(request.Predecessor.EventId) &&
+            corrected.Correction.PredecessorRevision == 1 &&
+            corrected.Correction.PredecessorRepresentationSha256 == request.Predecessor.RepresentationSha256 &&
+            corrected.Correction.PredecessorHandoffId == Guid.Parse(request.Predecessor.HandoffId) &&
+            corrected.Correction.PredecessorApplicationReceiptId == Guid.Parse(request.Predecessor.ApplicationReceiptId) &&
+            corrected.Correction.PredecessorCloudAcceptanceId == Guid.Parse(request.Predecessor.CloudAcceptanceId) &&
+            corrected.Correction.PredecessorApplicationEvidenceSha256 == request.Predecessor.ApplicationEvidenceSha256,
+            "revision 1 bytes preserved and revision 2 has exact predecessor lineage");
+        Check(await scalar("""
+            SELECT count(*)=1 AND min(cursor)=@expected_cursor
+            FROM dc.capture_result_event
+            WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
+                AND result_id=@result AND revision=2
+            """, [..parameters, ("destination", Guid.Parse(request.Predecessor.DestinationId)),
+                ("result", Guid.Parse(request.Predecessor.ResultId)), ("expected_cursor", beforeCursor + 1)]) is true &&
+            await scalar("""
+                SELECT count(*)=1 AND min(reason_code)='CAPTURE_CORRECTION_APPROVED'
+                FROM dc.capture_technical_outcome WHERE tenant_id=@tenant AND facility_id=@facility AND raw_id=@raw
+                    AND disposition='ELIGIBLE' AND reason_code='CAPTURE_CORRECTION_APPROVED'
+                """, parameters) is true &&
+            await scalar("""
+                SELECT count(*)=1 FROM dc.capture_correction_publication
+                WHERE tenant_id=@tenant AND facility_id=@facility AND assertion_id=@assertion
+                """, [..parameters, ("assertion", assertionId)]) is true,
+            "single terminal technical outcome, publication and next event cursor");
+        await sql("""
+            UPDATE dc.capture_technical_policy SET revoked_at=clock_timestamp()
+            WHERE tenant_id=@tenant AND facility_id=@facility AND policy_id=@manual_policy AND revoked_at IS NULL
+            """, parameters);
     }
 
     private static void Check(bool passed, string assertion)

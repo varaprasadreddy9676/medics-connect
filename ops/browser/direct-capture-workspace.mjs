@@ -51,8 +51,24 @@ try {
   await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   const page = context.pages()[0];
   page.setDefaultTimeout(15000);
-  const response = await page.goto(origin + '/capture', { waitUntil: 'domcontentloaded' });
-  assert.equal(response.status(), 200);
+  const approved = page.getByRole('link', { name: 'Approved result', exact: true });
+  const workspaceUrl = origin + '/capture';
+  const workspaceDeadline = Date.now() + 45000;
+  let response;
+  while (Date.now() < workspaceDeadline) {
+    try {
+      response = await page.goto(workspaceUrl, { waitUntil: 'domcontentloaded', timeout: 5000 });
+    } catch (error) {
+      if (!String(error).includes('net::ERR_CONNECTION_REFUSED')) throw error;
+      response = undefined;
+    }
+    if (response && response.status() !== 503) {
+      assert.equal(response.status(), 200);
+      if (mode === 'probe' || await approved.count() > 0) break;
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  assert.equal(response?.status(), 200, 'The direct workspace did not become available.');
   await page.getByRole('heading', { name: 'Direct capture workspace', exact: true }).waitFor();
   assert.match(response.headers()['content-security-policy'], /frame-ancestors 'none'/);
 
@@ -61,8 +77,7 @@ try {
     assert.equal(await page.getByRole('link', { name: 'Approved result', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Save result', exact: true }).count(), 0);
   } else {
-    const approved = page.getByRole('link', { name: 'Approved result', exact: true });
-    await approved.waitFor();
+    assert.equal(await approved.count(), 1, 'The exact approved event did not reach the workspace.');
     const href = await approved.getAttribute('href');
     assert.equal(href, `/capture/${publication.eventId}`);
     await approved.click();

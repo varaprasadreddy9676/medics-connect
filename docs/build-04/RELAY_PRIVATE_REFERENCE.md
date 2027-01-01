@@ -102,3 +102,24 @@ matches its event, result, revision and representation digest to the live
 published capture.
 
 [Hosted response-loss proof](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53133336400/job/164534555876).
+
+## Pilot reconciliation for ambiguous delivery or retraction
+
+Keep the affected result on hold if delivery might have committed or the HIS
+reports that a result should be withdrawn. Record the site case ID and the
+event, result, revision, destination, handoff, and representation digest from
+the existing audit records. Keep patient data in the site's approved system.
+
+The authorized receiving operator checks the exact application record and
+receipt in the HIS. The Device Connect operator matches it to the relay and
+cloud evidence. If the original signed receipt is available for a retained
+attempt, use reconciliation-only mode to report that receipt. If the commit
+remains ambiguous, keep the affected result on hold and escalate to the
+site's HIS owner. Do not issue a new Save or delivery attempt to resolve
+ambiguous evidence.
+
+For a withdrawal, the site needs an approved HIS correction or withdrawal
+procedure with a receiving-system audit record. Link that record to the
+original event and receipt in the case. Preserve the original Device Connect
+evidence. Rehearse this procedure with a synthetic result in the actual site
+route before relying on it in the pilot.

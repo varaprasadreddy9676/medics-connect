@@ -94,7 +94,11 @@ internal static partial class ControlRoutes
             if (Environment.GetEnvironmentVariable("DC_CAPTURE_DIRECT_ENABLED") == "1")
                 MapDirectCaptureReceipts(scoped);
             if (app.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2"))
+            {
                 MapCaptureCorrectionAssertions(scoped);
+                if (Environment.GetEnvironmentVariable("DC_ENABLE_CAPTURE_CORRECTION_PUBLICATION_V2") == "1")
+                    MapCaptureCorrectionPublication(scoped);
+            }
             if (app.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2"))
                 MapCaptureOperatorCommands(scoped);
             scoped.MapPost("/v2/capture-commands", (HttpContext http, ReviewStore store, CaptureSigner signer, CancellationToken ct) =>

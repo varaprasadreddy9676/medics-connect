@@ -24,21 +24,56 @@ public sealed partial class RelayInbox
         RefreshAbandoned(db, tx, now.ToUnixTimeMilliseconds());
 
         using var next = Command(db, tx, """
-            SELECT i.event_id,i.result_id,i.revision,i.idempotency_key
+            SELECT i.event_id,i.result_id,i.revision,i.idempotency_key,i.predecessor_event_id,
+                i.predecessor_handoff_id,i.predecessor_application_receipt_id,i.predecessor_cloud_acceptance_id,
+                i.predecessor_application_evidence_sha256,p.application_evidence,p.application_notification
             FROM relay_inbox_event i
+            LEFT JOIN relay_inbox_event p ON p.event_id=i.predecessor_event_id
             WHERE i.state=$ready AND i.cloud_handoff IS NOT NULL AND i.due_at_ms<=$now
                 AND i.attempt_count<$attempts
                 AND (i.revision=1 OR EXISTS(SELECT 1 FROM relay_inbox_event p
-                    WHERE p.result_id=i.result_id AND p.revision=i.revision-1 AND p.state=$completed))
+                    WHERE p.event_id=i.predecessor_event_id AND p.cursor<i.cursor AND p.result_id=i.result_id AND p.revision=i.revision-1
+                        AND p.handoff_id=i.predecessor_handoff_id AND p.cloud_handoff IS NOT NULL
+                        AND p.state=$completed AND p.application_receipt_id=i.predecessor_application_receipt_id
+                        AND p.application_digest=i.predecessor_application_evidence_sha256
+                        AND p.application_evidence IS NOT NULL AND p.application_notification IS NOT NULL))
             ORDER BY i.cursor LIMIT 1
             """, ("$ready", RelayEventState.Ready), ("$now", now.ToUnixTimeMilliseconds()), ("$attempts", MaximumAttempts),
             ("$completed", RelayEventState.ApplicationConfirmed));
         RelaySendClaim? claim;
+        Guid? predecessorEventId = null;
+        Guid? predecessorHandoffId = null;
+        Guid? predecessorReceiptId = null;
+        Guid? predecessorAcceptanceId = null;
+        string? predecessorEvidenceDigest = null;
+        byte[]? predecessorEvidence = null;
+        byte[]? predecessorAcceptance = null;
         using (var row = next.ExecuteReader())
         {
-            claim = row.Read() ? new RelaySendClaim(Guid.Parse(row.GetString(0)), Guid.NewGuid(), row.GetString(3),
-                Guid.Parse(row.GetString(1)), row.GetInt32(2), now.Add(duration)) : null;
+            if (row.Read())
+            {
+                claim = new RelaySendClaim(Guid.Parse(row.GetString(0)), Guid.NewGuid(), row.GetString(3),
+                    Guid.Parse(row.GetString(1)), row.GetInt32(2), now.Add(duration));
+                if (claim.Revision > 1)
+                {
+                    if (row.IsDBNull(4) || row.IsDBNull(5) || row.IsDBNull(6) || row.IsDBNull(7) ||
+                        row.IsDBNull(8) || row.IsDBNull(9) || row.IsDBNull(10))
+                        return null;
+                    predecessorEventId = Guid.Parse(row.GetString(4));
+                    predecessorHandoffId = Guid.Parse(row.GetString(5));
+                    predecessorReceiptId = Guid.Parse(row.GetString(6));
+                    predecessorAcceptanceId = Guid.Parse(row.GetString(7));
+                    predecessorEvidenceDigest = row.GetString(8);
+                    predecessorEvidence = (byte[])row[9];
+                    predecessorAcceptance = (byte[])row[10];
+                }
+            }
+            else claim = null;
         }
+        if (claim is { Revision: > 1 } && !HasVerifiedCorrectionPredecessor(claim.ResultId, claim.Revision,
+            predecessorEventId!.Value, predecessorHandoffId!.Value, predecessorReceiptId!.Value,
+            predecessorAcceptanceId!.Value, predecessorEvidenceDigest!, predecessorEvidence!, predecessorAcceptance!))
+            return null;
         if (claim is not null)
         {
             using var save = Command(db, tx, """
@@ -54,6 +89,29 @@ public sealed partial class RelayInbox
         return claim;
     }
 
+    private bool HasVerifiedCorrectionPredecessor(Guid resultId, int revision, Guid eventId, Guid handoffId,
+        Guid receiptId, Guid cloudAcceptanceId, string evidenceDigest, byte[] archivedEvidence,
+        byte[] archivedAcceptance)
+    {
+        try
+        {
+            var notice = ReadProtected<RelayApplicationNotice>(archivedEvidence, eventId, "application-evidence");
+            var acceptance = ReadProtected<RelayCloudApplicationAcceptanceV2>(archivedAcceptance, eventId, "cloud-application");
+            var reverified = verifier.Verify(Binding, notice.ExactAuthenticatedEvidence);
+            return notice.Evidence is { Outcome: "APPLICATION_CONFIRMED" } evidence && reverified == evidence && evidence.Binding == Binding &&
+                evidence.EventId == eventId && evidence.ResultId == resultId && evidence.Revision == revision - 1 &&
+                evidence.ApplicationReceiptId == receiptId && notice.AuthenticatedEvidenceSha256 == evidenceDigest &&
+                WireJson.Sha256(notice.ExactAuthenticatedEvidence) == evidenceDigest &&
+                acceptance is { SchemaVersion: "2.0" } && acceptance.Binding == Binding && acceptance.EventId == eventId &&
+                acceptance.ApplicationReceiptId == receiptId && acceptance.CloudAcceptanceId == cloudAcceptanceId &&
+                acceptance.AuthenticatedEvidenceSha256 == evidenceDigest && WireJson.IsUtc(acceptance.CloudAcceptedAtUtc);
+        }
+        catch (Exception error) when (error is CryptographicException or JsonException or FormatException)
+        {
+            return false;
+        }
+    }
+
     public RelaySendIntent? PrepareSend(RelaySendClaim claim)
     {
         ArgumentNullException.ThrowIfNull(claim);
@@ -67,8 +125,8 @@ public sealed partial class RelayInbox
         var eventBytes = Unprotect(row.Event, claim.EventId, "event");
         var representation = Unprotect(row.Representation, claim.EventId, "revision");
         var item = JsonSerializer.Deserialize<CanonicalCaptureEventV2>(eventBytes, WireJson.Options);
-        if (item is null || !item.IsEligibleFor(Binding.DestinationId) || item.EventId != claim.EventId ||
-            WireJson.Sha256(eventBytes) != row.EventDigest || item.ReadEligibleRepresentation(representation) is null)
+        if (item is null || !item.IsDeliverableFor(Binding.DestinationId) || item.EventId != claim.EventId ||
+            WireJson.Sha256(eventBytes) != row.EventDigest || item.ReadDeliverableRepresentation(representation) is null)
         {
             CryptographicOperations.ZeroMemory(eventBytes);
             CryptographicOperations.ZeroMemory(representation);

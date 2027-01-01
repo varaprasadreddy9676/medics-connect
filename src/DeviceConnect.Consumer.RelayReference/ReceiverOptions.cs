@@ -9,7 +9,8 @@ namespace DeviceConnect.Consumer.RelayReference;
 internal sealed record ReceiverOptions(string SchemaVersion, bool SyntheticOnly, Guid TenantId, Guid FacilityId, Guid RelayId,
     Guid RouteId, Guid DestinationId, string GrantEpoch, Guid EventId, Guid ResultId, string RepresentationSha256,
     string RelayCertificateSha256, string OperatorCertificateSha256, string TargetSignerSha256, string RelayCloudKeySha256,
-    string StateDirectory, string ListenAddress, int Port, string ExpiresAtUtc, Uri? WorkspaceOrigin = null)
+    string StateDirectory, string ListenAddress, int Port, string ExpiresAtUtc, Uri? WorkspaceOrigin = null,
+    ReceiverCorrectionOptions? Correction = null)
 {
     internal static ReceiverOptions Read(string directory)
     {
@@ -22,6 +23,8 @@ internal sealed record ReceiverOptions(string SchemaVersion, bool SyntheticOnly,
             !WireJson.IsDigest(settings.RelayCertificateSha256) || !WireJson.IsDigest(settings.OperatorCertificateSha256) ||
             !WireJson.IsDigest(settings.TargetSignerSha256) || settings.RelayCertificateSha256 == settings.OperatorCertificateSha256 ||
             settings.TargetSignerSha256 == settings.RelayCertificateSha256 || settings.TargetSignerSha256 == settings.OperatorCertificateSha256 ||
+            (settings.Correction is { } correction &&
+                (correction.EventId == Guid.Empty || correction.EventId == settings.EventId || !WireJson.IsDigest(correction.RepresentationSha256))) ||
             (!ValidWorkspace(settings.WorkspaceOrigin, settings.Port)) || !PrivateFiles.IsSyntheticAddress(settings.ListenAddress) || !WireJson.IsUtc(settings.ExpiresAtUtc) ||
             settings.ExpiresAt <= DateTimeOffset.UtcNow || settings.ExpiresAt - DateTimeOffset.UtcNow > TimeSpan.FromDays(2))
             throw new InvalidDataException("Invalid synthetic target fixture configuration.");
@@ -29,6 +32,12 @@ internal sealed record ReceiverOptions(string SchemaVersion, bool SyntheticOnly,
         PrivateFiles.VerifyDirectory(settings.StateDirectory);
         return settings;
     }
+
+    internal ReceiverEventSlot? Slot(Guid eventId) => eventId == EventId
+        ? new ReceiverEventSlot(EventId, 1, RepresentationSha256, false)
+        : Correction is { } correction && eventId == correction.EventId
+            ? new ReceiverEventSlot(correction.EventId, 2, correction.RepresentationSha256, true)
+            : null;
 
     private static bool ValidWorkspace(Uri? value, int port) => value is null ||
         (value.IsAbsoluteUri && value.Scheme == Uri.UriSchemeHttps && value.HostNameType == UriHostNameType.Dns &&
@@ -38,6 +47,9 @@ internal sealed record ReceiverOptions(string SchemaVersion, bool SyntheticOnly,
     internal DateTimeOffset ExpiresAt => DateTimeOffset.ParseExact(ExpiresAtUtc, WireJson.UtcFormat,
         System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal);
 }
+
+internal sealed record ReceiverCorrectionOptions(Guid EventId, string RepresentationSha256);
+internal sealed record ReceiverEventSlot(Guid EventId, int Revision, string RepresentationSha256, bool IsCorrection);
 
 internal static class PrivateFiles
 {

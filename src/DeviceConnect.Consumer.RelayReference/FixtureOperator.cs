@@ -8,7 +8,8 @@ using DeviceConnect.Contracts;
 
 namespace DeviceConnect.Consumer.RelayReference;
 
-internal sealed record OperatorSettings(string SchemaVersion, bool SyntheticOnly, Guid EventId, string Address, string ServerSha256);
+internal sealed record OperatorSettings(string SchemaVersion, bool SyntheticOnly, Guid EventId, string Address, string ServerSha256,
+    Guid? CorrectionEventId = null);
 
 internal static class FixtureOperator
 {
@@ -17,9 +18,14 @@ internal static class FixtureOperator
     private const string ServerUsage = "1.3.6.1.5.5.7.3.1";
 
     internal static async Task<int> RunAsync(string folder, bool save)
+        => await RunAsync(folder, save, correction: false);
+
+    internal static async Task<int> RunAsync(string folder, bool save, bool correction)
     {
         var options = JsonSerializer.Deserialize<OperatorSettings>(PrivateFiles.Read(folder, "operator.json", 8192), WireJson.Options);
         if (options is not { SchemaVersion: "2.0", SyntheticOnly: true } || options.EventId == Guid.Empty ||
+            (options.CorrectionEventId is { } correctionId && (correctionId == Guid.Empty || correctionId == options.EventId)) ||
+            (correction && options.CorrectionEventId is null) ||
             !PrivateFiles.IsSyntheticAddress(options.Address) || !WireJson.IsDigest(options.ServerSha256))
             return 2;
         var target = IPAddress.Parse(options.Address);
@@ -54,7 +60,8 @@ internal static class FixtureOperator
             }
         };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(6) };
-        var path = save ? $"/api/v2/reference-relay/fixture-save/{options.EventId:D}" : "/health/live";
+        var eventId = correction ? options.CorrectionEventId!.Value : options.EventId;
+        var path = save ? $"/api/v2/reference-relay/fixture-save/{eventId:D}" : "/health/live";
         using var request = new HttpRequestMessage(save ? HttpMethod.Post : HttpMethod.Get, $"https://{ReceiverHost}:{ReceiverPort}{path}");
         if (save)
             request.Content = new ByteArrayContent([]);

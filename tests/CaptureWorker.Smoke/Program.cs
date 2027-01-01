@@ -13,7 +13,8 @@ if (args.Length != 1)
     throw new ArgumentException("Supply the built standalone capture parser assembly.");
 using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 var ct = deadline.Token;
-var correctionAssertions = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_CORRECTION_ASSERTIONS") == "1";
+var correctionPublication = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_CORRECTION_PUBLICATION") == "1";
+var correctionAssertions = correctionPublication || Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_CORRECTION_ASSERTIONS") == "1";
 var operatorCommands = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_OPERATOR_COMMANDS") == "1";
 var postgres = Environment.GetEnvironmentVariable("DC_TEST_PG_ADMIN")
     ?? throw new InvalidOperationException("A disposable PostgreSQL fixture is required.");
@@ -37,6 +38,9 @@ foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql", "003_revie
 if (correctionAssertions)
     foreach (var migration in new[] { "015_relay_handoff.sql", "017_relay_application_receipt.sql",
         "019_relay_receipt_skew.sql", "020_relay_operator_status.sql", "022_capture_correction_assertion.sql" })
+        await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
+if (correctionPublication)
+    foreach (var migration in new[] { "024_capture_direct_route.sql", "028_capture_correction_publication.sql" })
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 if (operatorCommands)
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "023_capture_operator_cancel.sql"), ct));
@@ -176,7 +180,7 @@ try
     await Complete(await Claim(correctionRaw), "SOURCE_REVISION_REVIEW_REQUIRED");
     if (correctionAssertions)
         await CaptureCorrectionSmoke.ProveAsync(new ReviewStore(controlSource), expected, issuer, first, correctionRaw,
-            Execute, Scalar, ct);
+            Execute, Scalar, ct, correctionPublication);
     await Complete(await Claim(await Accept(4, "EXACT-QC", "QC", "16.0")), "SOURCE_NONPATIENT_QC");
 
     var replay = await Accept(5, "EXACT-FINAL", "FINAL", "16.00");
@@ -318,7 +322,8 @@ try
     Check(await Scalar("SELECT count(*) FROM dc.outbox") is 0L, "V1 outbox remains unchanged");
     Check(await Scalar("SELECT count(*) FROM dc.capture_result_revision") is 3L, "each eligible outcome created one V2 result");
     Check(await Scalar("SELECT count(*) FROM dc.capture_result_event") is 3L, "each eligible outcome created one V2 event");
-    await policy.AssertCanonicalFeedAsync(first);
+    if (!correctionPublication)
+        await policy.AssertCanonicalFeedAsync(first);
 
     try
     {

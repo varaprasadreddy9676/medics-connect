@@ -37,7 +37,7 @@ browser() {
     local mode=$1
     local args=(/operator "$mode")
     if [[ $mode == save ]]; then args+=(/proof/publication.json); fi
-    timeout 100 docker run --rm --network "container:$consumer" --user "$(id -u):$(id -g)" \
+    timeout 150 docker run --rm --network "container:$consumer" --user "$(id -u):$(id -g)" \
         --cap-drop ALL --security-opt no-new-privileges -e NODE_EXTRA_CA_CERTS=/operator/server-ca.pem \
         --mount "type=bind,src=$PWD/.dev/capture/direct/operator,dst=/operator,readonly" \
         --mount "type=bind,src=$scratch,dst=/proof,readonly" \

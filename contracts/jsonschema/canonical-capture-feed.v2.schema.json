@@ -48,14 +48,20 @@
             "pattern": "^[1-9][0-9]{0,18}$"
           },
           "eventType": {
-            "const": "CAPTURE_RESULT_ELIGIBLE"
+            "enum": [
+              "CAPTURE_RESULT_ELIGIBLE",
+              "CAPTURE_RESULT_CORRECTED"
+            ]
           },
           "resultId": {
             "type": "string",
             "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
           },
           "revision": {
-            "const": 1
+            "enum": [
+              1,
+              2
+            ]
           },
           "representationSha256": {
             "type": "string",
@@ -63,14 +69,45 @@
           },
           "resourcePath": {
             "type": "string",
-            "pattern": "^/api/v2/results/[0-9a-f-]{36}/revisions/1$"
+            "pattern": "^/api/v2/results/[0-9a-f-]{36}/revisions/[12]$"
           },
           "createdAtUtc": {
             "type": "string",
             "format": "date-time",
             "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "revision": {
+                  "const": 2
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "eventType": {
+                  "const": "CAPTURE_RESULT_CORRECTED"
+                },
+                "resourcePath": {
+                  "pattern": "/2$"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "eventType": {
+                  "const": "CAPTURE_RESULT_ELIGIBLE"
+                },
+                "resourcePath": {
+                  "pattern": "/1$"
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "nextCursor": {

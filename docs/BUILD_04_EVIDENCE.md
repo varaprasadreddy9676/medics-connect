@@ -38,8 +38,27 @@ describes the request and safe response. The source supplies its own
 evidence digest. The service independently matches the held parser
 attempt, active issuance and subject, original result revision, and
 archived application-confirmed relay evidence. The assertion leaves the
-correction held. Approval, publication, delivery and retraction still
-require separate implementation and verification.
+correction held.
+
+The opt-in private path adds migration 028 through
+`./scripts/migrate.sh --build-04-correction-publication`. With assertion
+intake enabled, set `DC_ENABLE_CAPTURE_CORRECTION_PUBLICATION_V2=1`. A
+facility-scoped human reviewer with `technical:approve` can approve the
+exact assertion digest under an active MANUAL policy. Publication retains
+revision 1 and appends revision 2. The relay waits for the exact signed
+predecessor receipt and its durable cloud acknowledgement. The reference
+receiver requires its retained original proof before committing the
+corrected revision.
+
+The affected executables and tests compiled. The optional smoke uses a
+seeded predecessor receipt to exercise approval and stable replay. The
+relay test checks that missing confirmation blocks the successor across
+restart. Both checks and the combined corrected delivery journey still
+need execution. Automated retraction remains open.
+
+```sh
+DC_TEST_CAPTURE_CORRECTION_PUBLICATION=1 ./scripts/test-build-02.sh capture-worker
+```
 
 After building the Capture Worker smoke application and parser plugin
 in Release mode, run the opt-in phase using

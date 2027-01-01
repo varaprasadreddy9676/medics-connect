@@ -41,7 +41,7 @@ public sealed partial class RelayInbox
             for (var index = 0; index < feed.Items.Length; index++)
             {
                 var item = feed.Items[index];
-                if (item is null || !item.IsEligibleFor(Binding.DestinationId))
+                if (item is null || !item.IsDeliverableFor(Binding.DestinationId))
                     return Refusal(RelayFeedDisposition.InvalidPage);
                 if (!RelayWire.Cursor(item.Cursor, out var cursor) || position >= long.MaxValue - 1 || cursor != position + 1)
                     return Refusal(RelayFeedDisposition.CursorGap);
@@ -52,10 +52,13 @@ public sealed partial class RelayInbox
                     return Refusal(RelayFeedDisposition.InvalidPage);
 
                 var exactRevision = revision.ExactBody.ToArray();
-                if (item.ReadEligibleRepresentation(exactRevision) is null)
+                var capture = item.ReadDeliverableRepresentation(exactRevision);
+                if (capture is null || (capture.Correction is { } correction &&
+                    (correction.RouteId != Binding.RouteId || correction.DestinationId != Binding.DestinationId ||
+                     correction.PredecessorEventId == item.EventId)))
                     return Refusal(RelayFeedDisposition.InvalidPage);
                 var exactEvent = Encoding.UTF8.GetBytes(originals[index].GetRawText());
-                validated.Add(new FeedItem(cursor, item, exactEvent, exactRevision, WireJson.Sha256(exactEvent)));
+                validated.Add(new FeedItem(cursor, item, exactEvent, exactRevision, WireJson.Sha256(exactEvent), capture.Correction));
             }
             if (next != position)
                 return Refusal(RelayFeedDisposition.CursorGap);
@@ -103,6 +106,8 @@ public sealed partial class RelayInbox
                 }
                 if (entry.Cursor <= head || entry.Cursor != newHead + 1)
                     return Refusal(RelayFeedDisposition.CursorGap, head);
+                if (entry.Correction is { } correction && !HasExactDurablePredecessor(db, tx, entry, correction))
+                    return Refusal(RelayFeedDisposition.IdentityConflict, head);
 
                 var receipt = new RelayDurableHandoffV2("2.0", Binding, Guid.NewGuid(), item.EventId, item.ResultId,
                     item.Revision, item.Cursor, entry.EventDigest, item.RepresentationSha256, WireJson.Utc(clock.GetUtcNow()));
@@ -114,12 +119,23 @@ public sealed partial class RelayInbox
 
                 using var insert = Command(db, tx, """
                     INSERT INTO relay_inbox_event (cursor,event_id,result_id,revision,event_digest,representation_digest,
-                        handoff_id,stored_at,original_event,representation,idempotency_key)
-                    VALUES ($cursor,$event,$result,$revision,$eventDigest,$representationDigest,$handoff,$stored,$body,$data,$key)
+                        handoff_id,stored_at,original_event,representation,idempotency_key,correction_assertion_id,
+                        correction_assertion_sha256,predecessor_event_id,predecessor_handoff_id,
+                        predecessor_application_receipt_id,predecessor_cloud_acceptance_id,
+                        predecessor_application_evidence_sha256)
+                    VALUES ($cursor,$event,$result,$revision,$eventDigest,$representationDigest,$handoff,$stored,$body,$data,$key,
+                        $assertion,$assertionDigest,$predecessor,$predecessorHandoff,$receipt,$acceptance,$evidenceDigest)
                     """, ("$cursor", entry.Cursor), ("$event", item.EventId.ToString("D")), ("$result", item.ResultId.ToString("D")),
                     ("$revision", item.Revision), ("$eventDigest", receipt.EventSha256),
                     ("$representationDigest", receipt.RepresentationSha256), ("$handoff", receipt.HandoffId.ToString("D")),
-                    ("$stored", receipt.StoredAtUtc), ("$body", eventCipher), ("$data", revisionCipher), ("$key", TargetKey(item.EventId)));
+                    ("$stored", receipt.StoredAtUtc), ("$body", eventCipher), ("$data", revisionCipher), ("$key", TargetKey(item.EventId)),
+                    ("$assertion", entry.Correction?.AssertionId.ToString("D")),
+                    ("$assertionDigest", entry.Correction?.AssertionSha256),
+                    ("$predecessor", entry.Correction?.PredecessorEventId.ToString("D")),
+                    ("$predecessorHandoff", entry.Correction?.PredecessorHandoffId.ToString("D")),
+                    ("$receipt", entry.Correction?.PredecessorApplicationReceiptId.ToString("D")),
+                    ("$acceptance", entry.Correction?.PredecessorCloudAcceptanceId.ToString("D")),
+                    ("$evidenceDigest", entry.Correction?.PredecessorApplicationEvidenceSha256));
                 insert.ExecuteNonQuery();
                 durable.Add(receipt);
                 newHead = entry.Cursor;
@@ -223,6 +239,19 @@ public sealed partial class RelayInbox
         }
     }
 
+    private static bool HasExactDurablePredecessor(SqliteConnection db, SqliteTransaction tx, FeedItem entry,
+        CanonicalCaptureCorrectionV2 correction)
+    {
+        using var query = Command(db, tx, """
+            SELECT cursor,result_id,revision,representation_digest,handoff_id
+            FROM relay_inbox_event WHERE event_id=$event
+            """, ("$event", correction.PredecessorEventId.ToString("D")));
+        using var row = query.ExecuteReader();
+        return row.Read() && row.GetInt64(0) < entry.Cursor && row.GetString(1) == correction.PredecessorResultId.ToString("D") &&
+            row.GetInt32(2) == correction.PredecessorRevision && row.GetString(3) == correction.PredecessorRepresentationSha256 &&
+            row.GetString(4) == correction.PredecessorHandoffId.ToString("D") && !row.Read();
+    }
+
     private sealed record FeedItem(long Cursor, CanonicalCaptureEventV2 Event, byte[] EventBytes, byte[] RevisionBytes,
-        string EventDigest);
+        string EventDigest, CanonicalCaptureCorrectionV2? Correction);
 }

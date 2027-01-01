@@ -28,7 +28,7 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
                 var result = row.GetGuid(2);
                 var revision = row.GetInt32(3);
                 events.Add(new("2.0", row.GetGuid(0), scope.Destination, Decimal(row.GetInt64(1)),
-                    CanonicalCaptureEventV2.EligibleEventType, result, revision, row.GetString(4),
+                    CanonicalCaptureEventV2.TypeForRevision(revision), result, revision, row.GetString(4),
                     CanonicalCaptureEventV2.PathFor(result, revision), WireJson.Utc(row.GetDateTime(5))));
             }
             var page = events.Take(limit).ToArray();

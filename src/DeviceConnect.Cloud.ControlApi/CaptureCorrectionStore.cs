@@ -131,7 +131,7 @@ internal sealed partial class ReviewStore
         if (identity.Id != Guid.Empty)
         {
             await AuditAsync(tx, principal, identity.Id, "CAPTURE_CORRECTION_ASSERTION_RECORDED", ct);
-            return CorrectionRecorded(201, identity.Id, request.RawId, identity.At);
+            return CorrectionRecorded(201, identity.Id, request.RawId, identity.At, exact);
         }
 
         var existing = (await Rows(tx, """
@@ -142,13 +142,13 @@ internal sealed partial class ReviewStore
             ct, scope)).SingleOrDefault();
         if (existing.Id != Guid.Empty)
             return existing.Actor == principal.Actor && existing.Digest == exact
-                ? CorrectionRecorded(200, existing.Id, request.RawId, existing.At)
+                ? CorrectionRecorded(200, existing.Id, request.RawId, existing.At, exact)
                 : Reply.Error(409, "CORRECTION_ASSERTION_CONFLICT");
 
         return Reply.Error(404, "CORRECTION_EVIDENCE_UNAVAILABLE");
     }
 
-    private static Reply CorrectionRecorded(int status, Guid assertionId, string rawId, DateTime at) =>
+    private static Reply CorrectionRecorded(int status, Guid assertionId, string rawId, DateTime at, string assertionSha256) =>
         Reply.Body(status, new { schemaVersion = "2.0", assertionId, rawId, state = "ASSERTION_RECORDED_HELD",
-            recordedAtUtc = WireJson.Utc(at) });
+            recordedAtUtc = WireJson.Utc(at), assertionSha256 });
 }

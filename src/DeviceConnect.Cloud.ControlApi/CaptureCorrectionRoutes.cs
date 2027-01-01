@@ -10,6 +10,21 @@ internal static partial class ControlRoutes
                     request => request.IsValid(),
                     (tx, principal, request, key) => ReviewStore.AssertCaptureCorrectionAsync(tx, principal, request, key, ct), ct));
     }
+
+    private static void MapCaptureCorrectionPublication(RouteGroupBuilder scoped)
+    {
+        scoped.MapPost("/v2/capture-correction-assertions/{id}/approve",
+            (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
+                WithId(http, id, assertionId => Write<CaptureCorrectionApproval>(http, store, "technical:approve", "HUMAN", true,
+                    request => request.IsValid(), (tx, principal, request, key) =>
+                        ReviewStore.ApproveCaptureCorrectionAsync(tx, principal, assertionId, request, key, ct), ct)));
+    }
+}
+
+internal sealed record CaptureCorrectionApproval(string ExpectedAssertionSha256, string Reason)
+{
+    internal bool IsValid() => WireJson.IsDigest(ExpectedAssertionSha256) && Reason is { Length: > 0 and <= 512 } &&
+        !string.IsNullOrWhiteSpace(Reason) && Reason.All(c => !char.IsControl(c));
 }
 
 internal sealed record CaptureCorrectionAssertion(string SchemaVersion, string Issuer, string ContextId,

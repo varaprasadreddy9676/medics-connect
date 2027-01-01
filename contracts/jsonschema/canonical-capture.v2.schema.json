@@ -22,7 +22,10 @@
       "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
     },
     "revision": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
     },
     "recordType": {
       "const": "SYNTHETIC_CAPTURE"
@@ -243,7 +246,10 @@
           "maxLength": 64
         },
         "status": {
-          "const": "FINAL"
+          "enum": [
+            "FINAL",
+            "CORRECTED"
+          ]
         },
         "mode": {
           "enum": [
@@ -391,7 +397,10 @@
       ],
       "properties": {
         "disposition": {
-          "const": "TECHNICALLY_ELIGIBLE"
+          "enum": [
+            "TECHNICALLY_ELIGIBLE",
+            "TECHNICALLY_CORRECTED"
+          ]
         },
         "evaluationId": {
           "type": "string",
@@ -425,6 +434,134 @@
           "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
         }
       }
+    },
+    "correction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assertionId",
+        "routeId",
+        "destinationId",
+        "predecessorEventId",
+        "predecessorResultId",
+        "predecessorHandoffId",
+        "predecessorApplicationReceiptId",
+        "predecessorCloudAcceptanceId",
+        "assertionSha256",
+        "predecessorRepresentationSha256",
+        "predecessorApplicationEvidenceSha256",
+        "predecessorRevision"
+      ],
+      "properties": {
+        "assertionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "routeId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "destinationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "predecessorEventId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "predecessorResultId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "predecessorHandoffId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "predecessorApplicationReceiptId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "predecessorCloudAcceptanceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "assertionSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "predecessorRepresentationSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "predecessorApplicationEvidenceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "predecessorRevision": {
+          "const": 1
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "revision": {
+            "const": 2
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "correction"
+        ],
+        "properties": {
+          "source": {
+            "properties": {
+              "status": {
+                "const": "CORRECTED"
+              },
+              "mode": {
+                "const": "UNSOLICITED"
+              },
+              "commandId": {
+                "type": "null"
+              }
+            }
+          },
+          "decision": {
+            "properties": {
+              "disposition": {
+                "const": "TECHNICALLY_CORRECTED"
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "not": {
+          "required": [
+            "correction"
+          ]
+        },
+        "properties": {
+          "source": {
+            "properties": {
+              "status": {
+                "const": "FINAL"
+              }
+            }
+          },
+          "decision": {
+            "properties": {
+              "disposition": {
+                "const": "TECHNICALLY_ELIGIBLE"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

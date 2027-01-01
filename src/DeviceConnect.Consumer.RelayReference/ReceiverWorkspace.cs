@@ -32,11 +32,16 @@ internal static class ReceiverWorkspace
         {
             if (!Operator(http))
                 return Results.StatusCode(403);
+            var requested = http.Request.Query["eventId"];
+            if (requested.Count > 1 || (requested.Count == 1 &&
+                (!WireJson.IsId(requested[0]) || options.Slot(Guid.ParseExact(requested[0]!, "D")) is null)))
+                return Results.NotFound();
+            var eventId = requested.Count == 1 ? Guid.ParseExact(requested[0]!, "D") : options.EventId;
             http.Response.Headers.ContentSecurityPolicy =
                 "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
             http.Response.Headers["Referrer-Policy"] = "same-origin";
             http.Response.Headers["X-Frame-Options"] = "DENY";
-            var observed = store.ReadWorkspace();
+            var observed = store.ReadWorkspace(eventId);
             var token = observed is { Representation: not null, ReceiptId: null } ? antiforgery.GetAndStoreTokens(http) : null;
             return Results.Content(Render(options, observed, token), "text/html; charset=utf-8");
         });
@@ -62,9 +67,19 @@ internal static class ReceiverWorkspace
                 return Results.StatusCode(403);
             }
 
-            if (store.CommitApplication() is null)
+            var eventId = options.EventId;
+            if (options.Correction is not null)
+            {
+                var form = await http.Request.ReadFormAsync();
+                var requested = form["eventId"];
+                if (requested.Count != 1 || !WireJson.IsId(requested[0]) ||
+                    options.Slot(Guid.ParseExact(requested[0]!, "D")) is null)
+                    return Results.BadRequest();
+                eventId = Guid.ParseExact(requested[0]!, "D");
+            }
+            if (store.CommitApplication(eventId) is null)
                 return Results.Conflict();
-            http.Response.Headers.Location = Path;
+            http.Response.Headers.Location = options.Correction is null ? Path : $"{Path}?eventId={eventId:D}";
             return Results.StatusCode(StatusCodes.Status303SeeOther);
         });
     }
@@ -72,12 +87,17 @@ internal static class ReceiverWorkspace
     private static string Render(ReceiverOptions options, ReceiverWorkspaceSnapshot observed, AntiforgeryTokenSet? token)
     {
         var committed = observed.ReceiptId is not null;
+        var correctionMode = options.Correction is not null;
+        var corrected = observed.Revision == 2;
         var status = committed ? "Application committed" : observed.Representation is null ? "Waiting for transport" : "Staged for review";
         var intro = committed
-            ? "The receiving application committed this exact result and recorded its signed receipt."
+            ? corrected ? "The receiving application committed this corrected revision and recorded its signed receipt."
+                : "The receiving application committed this exact result and recorded its signed receipt."
             : observed.Representation is null
-                ? "The relay has not staged the configured result."
-                : "The relay staged the original bytes. Save commits the result in this receiving application and records its signed receipt.";
+                ? corrected ? "The relay has not staged the configured corrected revision."
+                    : "The relay has not staged the configured result."
+                : corrected ? "The relay staged the exact corrected revision. Save commits this revision and records its signed receipt."
+                    : "The relay staged the original bytes. Save commits the result in this receiving application and records its signed receipt.";
         var page = new StringBuilder($"""
             <!doctype html>
             <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -88,10 +108,21 @@ internal static class ReceiverWorkspace
             <section aria-labelledby="result-heading" class="card"><div class="result-head"><h2 id="result-heading">Incoming result</h2>
             <strong class="state{(committed ? " committed" : "")}" role="status">{H(status)}</strong></div>
             """);
+        if (correctionMode)
+            page.Append($"""
+                <nav class="revisions" aria-label="Result revision">
+                <a href="{Path}?eventId={options.EventId:D}"{(corrected ? "" : " aria-current=\"page\"")}>Original revision 1</a>
+                <a href="{Path}?eventId={options.Correction!.EventId:D}"{(corrected ? " aria-current=\"page\"" : "")}>Corrected revision 2</a>
+                </nav>
+                """);
         if (observed.Representation is { } result)
         {
             page.Append("""
-                <table><caption>Original observations</caption><thead><tr><th scope="col">Source field</th><th scope="col">Laterality</th>
+                <table><caption>
+                """);
+            page.Append(correctionMode ? corrected ? "Corrected revision observations" : "Original revision observations" : "Original observations");
+            page.Append("""
+                </caption><thead><tr><th scope="col">Source field</th><th scope="col">Laterality</th>
                 <th scope="col">Value</th><th scope="col">Original unit</th></tr></thead><tbody>
                 """);
             foreach (var observation in result.Panel.Observations)
@@ -105,7 +136,8 @@ internal static class ReceiverWorkspace
             page.Append($"""
                 <form class="action" method="post" action="/workspace/save">
                 <input type="hidden" name="{H(token.FormFieldName)}" value="{H(token.RequestToken)}">
-                <button type="submit">Save result</button></form>
+                {(correctionMode ? $"<input type=\"hidden\" name=\"eventId\" value=\"{observed.EventId:D}\">" : "")}
+                <button type="submit">{(corrected ? "Save corrected revision" : "Save result")}</button></form>
                 """);
 
         page.Append($"""
@@ -114,8 +146,8 @@ internal static class ReceiverWorkspace
             <dt>Tenant</dt><dd>{options.TenantId:D}</dd><dt>Facility</dt><dd>{options.FacilityId:D}</dd>
             <dt>Relay</dt><dd>{options.RelayId:D}</dd><dt>Grant epoch</dt><dd>{H(options.GrantEpoch)}</dd>
             <dt>Route</dt><dd>{options.RouteId:D}</dd><dt>Destination</dt><dd>{options.DestinationId:D}</dd>
-            <dt>Event</dt><dd>{options.EventId:D}</dd><dt>Result revision</dt><dd>{options.ResultId:D} / 1</dd>
-            <dt>Representation SHA-256</dt><dd>{H(options.RepresentationSha256)}</dd>
+            <dt>Event</dt><dd>{observed.EventId:D}</dd><dt>Result revision</dt><dd>{options.ResultId:D} / {observed.Revision}</dd>
+            <dt>Representation SHA-256</dt><dd>{H(corrected ? options.Correction!.RepresentationSha256 : options.RepresentationSha256)}</dd>
             </dl></details></main></body></html>
             """);
         return page.ToString();
@@ -137,7 +169,8 @@ internal static class ReceiverWorkspace
         .state { font-size: .85rem; color: #624316; background: #f9ecd0; border-radius: 2rem; padding: .2rem .75rem; }
         .state.committed { color: #155046; background: #dcefe9; }
         .action { display: flex; gap: .45rem 1rem; flex-wrap: wrap; align-items: center; border-top: 1px solid #d6dfe5; }
-        .action code { overflow-wrap: anywhere; }
+        .action code { overflow-wrap: anywhere; } .revisions { display: flex; gap: .75rem; padding: 1rem clamp(.9rem, 4vw, 1.75rem) 0; }
+        .revisions a { color: #17496f; padding: .42rem .65rem; border-radius: .35rem; } .revisions a[aria-current] { font-weight: 700; background: #edf2f7; }
         table { width: 100%; border-collapse: collapse; text-align: left; } caption { text-align: left; font-weight: 650; padding: .7rem .9rem; }
         td, th { border-top: 1px solid #d6dfe5; padding: .65rem clamp(.25rem, 1.6vw, 1rem); overflow-wrap: anywhere; }
         thead { background: #edf2f7; font-size: .9rem; } .value { font-family: ui-monospace, monospace; font-weight: 650; }

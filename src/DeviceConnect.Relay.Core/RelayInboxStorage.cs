@@ -85,6 +85,9 @@ public sealed partial class RelayInbox : IDisposable
                 attempt_count INTEGER NOT NULL DEFAULT 0, attempt_id TEXT, expires_at_ms INTEGER, due_at_ms INTEGER NOT NULL DEFAULT 0,
                 reason TEXT, application_receipt_id TEXT UNIQUE, application_digest TEXT, application_evidence BLOB,
                 application_notification BLOB,
+                correction_assertion_id TEXT, correction_assertion_sha256 TEXT, predecessor_event_id TEXT,
+                predecessor_handoff_id TEXT, predecessor_application_receipt_id TEXT,
+                predecessor_cloud_acceptance_id TEXT, predecessor_application_evidence_sha256 TEXT,
                 UNIQUE (result_id,revision)
             );
             CREATE INDEX IF NOT EXISTS relay_pending_handoff ON relay_inbox_event(cursor) WHERE cloud_handoff IS NULL;
@@ -96,6 +99,14 @@ public sealed partial class RelayInbox : IDisposable
             );
             """);
         schema.ExecuteNonQuery();
+
+        EnsureColumn(db, tx, "correction_assertion_id", "TEXT");
+        EnsureColumn(db, tx, "correction_assertion_sha256", "TEXT");
+        EnsureColumn(db, tx, "predecessor_event_id", "TEXT");
+        EnsureColumn(db, tx, "predecessor_handoff_id", "TEXT");
+        EnsureColumn(db, tx, "predecessor_application_receipt_id", "TEXT");
+        EnsureColumn(db, tx, "predecessor_cloud_acceptance_id", "TEXT");
+        EnsureColumn(db, tx, "predecessor_application_evidence_sha256", "TEXT");
 
         var scope = HMACSHA256.HashData(identityKey, Encoding.UTF8.GetBytes(bindingText));
         using var read = Command(db, tx, "SELECT scope_proof FROM relay_inbox_state WHERE id=1");
@@ -110,6 +121,18 @@ public sealed partial class RelayInbox : IDisposable
             seed.ExecuteNonQuery();
         }
         tx.Commit();
+    }
+
+    private static void EnsureColumn(SqliteConnection db, SqliteTransaction tx, string column, string type)
+    {
+        using var columns = Command(db, tx, "PRAGMA table_info(relay_inbox_event)");
+        using var row = columns.ExecuteReader();
+        while (row.Read())
+            if (string.Equals(row.GetString(1), column, StringComparison.Ordinal))
+                return;
+        row.Close();
+        using var add = Command(db, tx, $"ALTER TABLE relay_inbox_event ADD COLUMN {column} {type}");
+        add.ExecuteNonQuery();
     }
 
     private SqliteConnection Open()

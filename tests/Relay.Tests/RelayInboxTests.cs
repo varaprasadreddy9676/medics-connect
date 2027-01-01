@@ -208,6 +208,61 @@ public sealed class RelayInboxTests : IDisposable
     }
 
     [Fact]
+    public void CorrectionHasExactPredecessorAndWaitsForCloudApplicationConfirmationAfterRestart()
+    {
+        var original = MakeItem(1);
+        using var inbox = Open();
+        var originalHandoff = Assert.Single(Commit(inbox, "0", original).Handoffs);
+        Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(originalHandoff)));
+        var originalClaim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+        Assert.NotNull(inbox.PrepareSend(originalClaim));
+        Assert.True(inbox.RecordTransportAccepted(originalClaim));
+        Assert.True(inbox.RecordUncertain(originalClaim));
+
+        var acceptedApplication = Application(original.Event, originalClaim);
+        var evidence = verifier.Sign(acceptedApplication);
+        var evidenceDigest = WireJson.Sha256(evidence);
+        var acceptanceId = Guid.NewGuid();
+        var lineage = new CanonicalCaptureCorrectionV2(Guid.NewGuid(), WireJson.Sha256("assertion"u8),
+            binding.RouteId, binding.DestinationId, original.Event.EventId, original.Event.ResultId, 1,
+            original.Event.RepresentationSha256, originalHandoff.HandoffId, acceptedApplication.ApplicationReceiptId,
+            acceptanceId, evidenceDigest);
+        var source = JsonSerializer.Deserialize<CanonicalCaptureV2>(original.Body, WireJson.Options)!;
+        var correction = source with
+        {
+            Revision = 2,
+            Source = source.Source with { RawId = Guid.NewGuid(), Status = "CORRECTED" },
+            Decision = source.Decision with { Disposition = CanonicalCaptureEventV2.CorrectedDisposition },
+            Correction = lineage
+        };
+        var nextBody = Serialize(correction);
+        var next = original.Event with
+        {
+            Cursor = "2", EventId = Guid.NewGuid(), Revision = 2,
+            EventType = CanonicalCaptureEventV2.CorrectedEventType,
+            ResourcePath = CanonicalCaptureEventV2.PathFor(source.ResultId, 2), RepresentationSha256 = WireJson.Sha256(nextBody)
+        };
+        var wrongBody = Serialize(correction with { Correction = lineage with { PredecessorHandoffId = Guid.NewGuid() } });
+        Assert.Equal(RelayFeedDisposition.IdentityConflict, Commit(inbox, "1",
+            new FixtureItem(next with { RepresentationSha256 = WireJson.Sha256(wrongBody) }, wrongBody)).Disposition);
+        var following = Assert.Single(Commit(inbox, "1", new FixtureItem(next, nextBody)).Handoffs);
+        Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(following)));
+        Assert.Null(inbox.ClaimNext());
+        Assert.True(inbox.RecordApplicationEvidence(evidence));
+        Assert.Null(inbox.ClaimNext());
+
+        using var restarted = Open();
+        Assert.Null(restarted.ClaimNext());
+        var cloudProof = new RelayCloudApplicationAcceptanceV2("2.0", binding, original.Event.EventId,
+            acceptedApplication.ApplicationReceiptId, acceptanceId, evidenceDigest, WireJson.Utc(clock.GetUtcNow()));
+        Assert.True(restarted.ConfirmCloudApplicationNotice(cloudProof));
+        var correctionClaim = Assert.IsType<RelaySendClaim>(restarted.ClaimNext());
+        Assert.Equal(next.EventId, correctionClaim.EventId);
+        var intent = Assert.IsType<RelaySendIntent>(restarted.PrepareSend(correctionClaim));
+        Assert.Equal(nextBody, intent.Representation);
+    }
+
+    [Fact]
     public void PreflightRefusalsLeaveTargetAttemptBudgetAvailable()
     {
         var item = MakeItem(1);

@@ -15,8 +15,9 @@ if (!OperatingSystem.IsLinux() || args.Length != 2)
 
 try
 {
-    if (args[0] is "--save" or "--probe")
-        return await FixtureOperator.RunAsync(args[1], save: args[0] == "--save");
+    if (args[0] is "--save" or "--save-correction" or "--probe")
+        return await FixtureOperator.RunAsync(args[1], save: args[0] is "--save" or "--save-correction",
+            correction: args[0] == "--save-correction");
     if (args[0] == "--assert-isolated")
         return await FixtureOperator.AssertIsolatedAsync(args[1]);
     if (args[0] != "--serve")
@@ -86,22 +87,22 @@ try
             !Header(http, "X-DeviceConnect-Route", options.RouteId.ToString("D")) ||
             !Header(http, "X-DeviceConnect-Destination", options.DestinationId.ToString("D")) ||
             !Header(http, "X-DeviceConnect-Grant-Epoch", options.GrantEpoch) ||
-            !Header(http, "X-DeviceConnect-Event", options.EventId.ToString("D")) ||
+            !ReadId(http, "X-DeviceConnect-Event", out var eventId) || options.Slot(eventId) is not { } slot ||
             !Header(http, "X-DeviceConnect-Result", options.ResultId.ToString("D")) ||
-            !Header(http, "X-DeviceConnect-Revision", "1") ||
-            !Header(http, "X-DeviceConnect-Representation-Sha256", options.RepresentationSha256) ||
+            !Header(http, "X-DeviceConnect-Revision", slot.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture)) ||
+            !Header(http, "X-DeviceConnect-Representation-Sha256", slot.RepresentationSha256) ||
             !ReadId(http, "X-DeviceConnect-Handoff", out var handoff) || !ReadId(http, "X-DeviceConnect-Attempt", out var attempt))
             return Results.NotFound();
 
         var key = RelayTargetReceiptV2.ExpectedIdempotencyKey(options.TenantId, options.FacilityId, options.RouteId,
-            options.DestinationId, options.EventId);
+            options.DestinationId, eventId);
         if (!Header(http, "Idempotency-Key", key))
             return Results.NotFound();
         var bytes = new byte[65_537];
         var count = await http.Request.Body.ReadAtLeastAsync(bytes, bytes.Length, false, ct);
         if (count is < 1 or > 65_536)
             return Results.StatusCode(413);
-        var accepted = store.Stage(new TransportSubmission(handoff, attempt, key), bytes[..count]);
+        var accepted = store.Stage(new TransportSubmission(eventId, handoff, attempt, key), slot, bytes[..count]);
         return accepted is null ? Results.Conflict() : Results.Json(accepted, WireJson.Options, statusCode: 202);
     });
 
@@ -109,10 +110,11 @@ try
     {
         if (!Peer(http, options.RelayCertificateSha256, options.ExpiresAt))
             return Results.StatusCode(403);
-        if (eventId != options.EventId.ToString("D") || !Header(http, "X-DeviceConnect-Reference", "2.0") ||
+        if (!WireJson.IsId(eventId) || options.Slot(Guid.ParseExact(eventId, "D")) is null ||
+            !Header(http, "X-DeviceConnect-Reference", "2.0") ||
             !Header(http, "X-DeviceConnect-Route", options.RouteId.ToString("D")))
             return Results.NotFound();
-        var receipt = store.ReadReceipt();
+        var receipt = store.ReadReceipt(Guid.ParseExact(eventId, "D"));
         return receipt is null ? Results.NotFound() : Results.Bytes(receipt, "application/json");
     });
 
@@ -120,10 +122,11 @@ try
     {
         if (!Peer(http, options.OperatorCertificateSha256, options.ExpiresAt))
             return Results.StatusCode(403);
-        if (eventId != options.EventId.ToString("D") || !Header(http, "X-DeviceConnect-Reference", "2.0") ||
+        if (!WireJson.IsId(eventId) || options.Slot(Guid.ParseExact(eventId, "D")) is null ||
+            !Header(http, "X-DeviceConnect-Reference", "2.0") ||
             http.Request.ContentLength != 0 || http.Request.Headers.ContainsKey("Content-Encoding"))
             return Results.NotFound();
-        var receipt = store.CommitApplication();
+        var receipt = store.CommitApplication(Guid.ParseExact(eventId, "D"));
         return receipt is null ? Results.Conflict() : Results.NoContent();
     });
     if (options.WorkspaceOrigin is not null)
