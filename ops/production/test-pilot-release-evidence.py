@@ -31,7 +31,7 @@ class ReleaseEvidenceTests(unittest.TestCase):
                           "completedStages": ["install", "repair", "uninstall", "reinstall"]}
 
     def check(self):
-        return release.check_reports(self.inventory, self.running, self.preflight, self.installer, "0.2.1")
+        return release.check_reports(self.inventory, self.running, self.preflight, self.installer, "0.2.1", "e" * 40)
 
     def test_same_release_and_successful_upgrade(self):
         self.assertEqual(self.check(), (self.revision, "direct", 4))
@@ -72,6 +72,12 @@ class ReleaseEvidenceTests(unittest.TestCase):
     def test_rejects_dirty_windows_preflight(self):
         self.preflight["workingTreeHasChanges"] = True
         with self.assertRaisesRegex(release.EvidenceRefused, "modified"):
+            self.check()
+
+    def test_rejects_two_artifacts_signed_by_the_same_unapproved_certificate(self):
+        for artifact in self.candidate["artifacts"]:
+            artifact["signerThumbprint"] = "a" * 40
+        with self.assertRaisesRegex(release.EvidenceRefused, "approved Windows signer"):
             self.check()
 
     def test_rejects_unverified_installed_revision(self):

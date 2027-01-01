@@ -8,6 +8,7 @@ import re
 
 SHA256 = re.compile(r"sha256:[a-f0-9]{64}")
 REVISION = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
+SIGNER_THUMBPRINT = re.compile(r"[a-fA-F0-9]{40}")
 PREFLIGHT_STAGES = {"captureRegression", "captureV2Spool", "enrollmentProtection", "installedService"}
 INSTALLER_FILES = {"DeviceConnect.msi", "DeviceConnectSetup.exe"}
 
@@ -35,7 +36,8 @@ def load_report(path):
     return report
 
 
-def check_reports(inventory, running, preflight, installer, version):
+def check_reports(inventory, running, preflight, installer, version, expected_signer):
+    require(SIGNER_THUMBPRINT.fullmatch(expected_signer), "An explicit approved Windows signer thumbprint is required.")
     revision = inventory["sourceRevision"]
     route = inventory["route"]
     require(REVISION.fullmatch(revision) and route in ("direct", "relay"), "The image inventory scope is invalid.")
@@ -81,11 +83,11 @@ def check_reports(inventory, running, preflight, installer, version):
             "The installer evidence must identify both the MSI and Setup EXE.")
     for artifact in artifacts:
         require(re.fullmatch(r"[a-f0-9]{64}", artifact["sha256"]) and
-                re.fullmatch(r"[a-fA-F0-9]{40}", artifact["signerThumbprint"]) and
+                SIGNER_THUMBPRINT.fullmatch(artifact["signerThumbprint"]) and
                 type(artifact["byteLength"]) is int and artifact["byteLength"] > 0,
                 "An installer artifact is missing its hash, size or verified signer.")
-    require(len({artifact["signerThumbprint"].lower() for artifact in artifacts}) == 1,
-            "The MSI and Setup EXE evidence use different signers.")
+    require(all(artifact["signerThumbprint"].lower() == expected_signer.lower() for artifact in artifacts),
+            "The MSI and Setup EXE must use the approved Windows signer.")
     return revision, route, len(services)
 
 
@@ -96,13 +98,16 @@ def main():
     parser.add_argument("--windows-preflight", required=True, type=Path)
     parser.add_argument("--windows-installer", required=True, type=Path)
     parser.add_argument("--version", required=True, help="Expected final Windows installer version.")
+    parser.add_argument("--expected-windows-signer", required=True,
+                        help="Approved Windows signing certificate thumbprint from the site release approval.")
     args = parser.parse_args()
     try:
         require(re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,5}", args.version),
                 "An explicit Windows installer version is required.")
         revision, route, role_count = check_reports(
             load_report(args.image_inventory), load_report(args.running_evidence),
-            load_report(args.windows_preflight), load_report(args.windows_installer), args.version)
+            load_report(args.windows_preflight), load_report(args.windows_installer),
+            args.version, args.expected_windows_signer)
     except EvidenceRefused as error:
         parser.exit(1, f"Release evidence refused. {error}\n")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):

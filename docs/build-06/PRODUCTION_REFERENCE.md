@@ -629,11 +629,13 @@ HIS receipt and recovery evidence during site acceptance.
 
 After the [Windows preflight and installer rehearsal](../../README.md#windows-pilot-handoff)
 and the live cloud image check, compare the reports with the reviewed OCI
-inventory. Select the final installed Windows version. If the run includes
-an upgrade, the check matches the upgraded candidate.
+inventory. Supply the final installed Windows version and the signer thumbprint
+from the site release approval. If the run includes an upgrade, the check
+matches the upgraded candidate.
 
 ```bash
 python3 -B ops/production/check-pilot-release-evidence.py --version 0.2.1 \
+  --expected-windows-signer "$APPROVED_WINDOWS_SIGNER_THUMBPRINT" \
   --image-inventory /protected/device-connect-candidate/pilot-image-inventory.json \
   --running-evidence /protected/pilot-running-images.json \
   --windows-preflight /protected/windows-pilot-preflight.json \
