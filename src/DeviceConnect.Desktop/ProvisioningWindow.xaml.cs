@@ -14,16 +14,20 @@ public partial class ProvisioningWindow : Window
 {
     private readonly bool allowed;
     private SyntheticProvisioningPackage? selected;
+    private string? expectedPending;
+    private static bool HasDurableBinding() => File.Exists(LocalMaintenanceContract.EffectiveAssignment) ||
+        File.Exists(LocalMaintenanceContract.LegacyAssignment);
 
     internal ProvisioningWindow(bool authorized, string? effectivePackage)
     {
         InitializeComponent();
-        allowed = authorized && string.IsNullOrEmpty(effectivePackage) &&
+        var alreadyBound = !string.IsNullOrEmpty(effectivePackage) || HasDurableBinding();
+        allowed = authorized && !alreadyBound &&
             File.Exists(LocalMaintenanceContract.AssignmentAuthority) &&
             Directory.Exists(LocalMaintenanceContract.ProvisioningDirectory);
         Readiness.Text = !authorized
             ? "Windows requires the Device Connect Service Operators role for first-run setup."
-            : !string.IsNullOrEmpty(effectivePackage)
+            : alreadyBound
                 ? "A signed assignment is already effective. Its binding is retained."
                 : !File.Exists(LocalMaintenanceContract.AssignmentAuthority)
                     ? "A Windows administrator must provision the approved public assignment signer."
@@ -32,9 +36,21 @@ public partial class ProvisioningWindow : Window
                         : "Choose a signed local TCP simulator package. Stop Edge in Windows service maintenance before staging it.";
         Preview.Text = "Choose a ZIP containing assignment.json, assignment.p7s, and profile-lock.json.";
         Pick.IsEnabled = allowed;
-        Discard.IsEnabled = allowed && File.Exists(LocalMaintenanceContract.PendingAssignment);
-        if (Discard.IsEnabled)
-            Feedback.Text = "A first-run package is staged. Starting Edge verifies it again before activation.";
+        if (allowed)
+        {
+            try
+            {
+                expectedPending = SyntheticProvisioningPackage.PendingFingerprint();
+                Discard.IsEnabled = expectedPending is not null;
+                if (Discard.IsEnabled)
+                    Feedback.Text = "A first-run package is staged. Starting Edge verifies it again before activation.";
+            }
+            catch (Exception error) when (IsPackageError(error))
+            {
+                Pick.IsEnabled = false;
+                Feedback.Text = "The staged package could not be read safely.";
+            }
+        }
     }
 
     private async void Choose(object sender, RoutedEventArgs args)
@@ -85,6 +101,8 @@ public partial class ProvisioningWindow : Window
         {
             using var coordination = new FileStream(LocalMaintenanceContract.CoordinationPath,
                 FileMode.Open, FileAccess.Read, FileShare.None);
+            using var provisioning = new FileStream(LocalMaintenanceContract.ProvisioningLock,
+                FileMode.Open, FileAccess.Read, FileShare.None);
             using var service = new ServiceController(StatusPipeClient.ServiceName, ".");
             if (service.Status != ServiceControllerStatus.Stopped)
             {
@@ -94,9 +112,25 @@ public partial class ProvisioningWindow : Window
 
             if ((File.GetAttributes(LocalMaintenanceContract.ProvisioningDirectory) & FileAttributes.ReparsePoint) != 0)
                 throw new UnauthorizedAccessException("The pending assignment directory is invalid.");
+            if (HasDurableBinding())
+            {
+                Feedback.Text = "A signed assignment is already effective. Its binding is retained.";
+                Stage.IsEnabled = false;
+                Discard.IsEnabled = false;
+                return;
+            }
+            if (SyntheticProvisioningPackage.PendingFingerprint() != expectedPending)
+            {
+                Feedback.Text = "The staged package changed. Reopen setup to review the current package.";
+                Stage.IsEnabled = false;
+                Discard.IsEnabled = false;
+                return;
+            }
+
             change(selected);
+            expectedPending = requiresSelection ? selected!.Fingerprint : null;
             Feedback.Text = result;
-            Discard.IsEnabled = File.Exists(LocalMaintenanceContract.PendingAssignment);
+            Discard.IsEnabled = expectedPending is not null;
         }
         catch (Exception error) when (IsPackageError(error) || error is InvalidOperationException or Win32Exception)
         {
@@ -105,5 +139,5 @@ public partial class ProvisioningWindow : Window
     }
 
     private static bool IsPackageError(Exception error) =>
-        error is IOException or CryptographicException or UnauthorizedAccessException or JsonException or ArgumentException;
+        error is IOException or InvalidDataException or CryptographicException or UnauthorizedAccessException or JsonException or ArgumentException;
 }

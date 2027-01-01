@@ -318,6 +318,12 @@ public sealed class EdgeJournal : IDisposable
         }
 
         using var transaction = connection.BeginTransaction(deferred: false);
+        using var incompatible = Command(connection, transaction, "SELECT 1 FROM sqlite_master WHERE name='capture_state' AND type='table'");
+        if (incompatible.ExecuteScalar() is not null)
+        {
+            throw new InvalidDataException("The V2 evidence journal requires its original signed capture mode.");
+        }
+
         using var ddl = Command(connection, transaction, """
             CREATE TABLE IF NOT EXISTS journal_state (
                 id INTEGER PRIMARY KEY CHECK (id = 1),

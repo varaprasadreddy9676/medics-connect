@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DeviceConnect.Edge.Core;
 using DeviceConnect.Edge.LocalStatus;
+using DeviceConnect.Edge.Ownership;
 using DeviceConnect.Workstation;
 using Microsoft.Data.Sqlite;
 
@@ -21,13 +22,80 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
     private volatile string acquisitionIssue = "";
     private volatile string cloudIssue = "";
     private volatile string heartbeatIssue = "";
+    private volatile string ownershipState = "NOT_CONFIGURED";
+    private volatile AuthorizedOwnership? activeOwnership;
+    private volatile WindowsCaptureObservation? captureStatus;
 
     protected override async Task ExecuteAsync(CancellationToken shutdown)
     {
+        if (PrepareBinding() is not { } prepared)
+            return;
+        var (assignment, active) = prepared;
+        configurationState = "BOUND";
+        lock (journalAccess)
+            journal = active;
+
+        using var lease = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        var remaining = assignment.ExpiresAtUtc - DateTimeOffset.UtcNow;
+        lease.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        try
+        {
+            var capture = WindowsCaptureWorkflow.IsConfigured(assignment);
+            if (capture)
+            {
+                if (!WindowsOwnershipBinding.IsRequired)
+                {
+                    captureStatus = WindowsCaptureObservation.Held("CAPTURE_OWNERSHIP_REQUIRED");
+                    return;
+                }
+
+                var previous = active.GetStatus();
+                if (previous.PendingCount != 0 || previous.LastReceiptAtUtc is not null)
+                {
+                    captureStatus = WindowsCaptureObservation.Held("CAPTURE_V1_HISTORY_REQUIRES_NEW_GENERATION");
+                    return;
+                }
+                await AcquireWithOwnershipAsync(assignment, active, lease.Token, capture: true);
+            }
+            else
+            {
+                await Task.WhenAll(WindowsOwnershipBinding.IsRequired
+                        ? AcquireWithOwnershipAsync(assignment, active, lease.Token, capture: false)
+                        : AcquireAsync(assignment, active, lease.Token),
+                    UploadAsync(assignment, active, lease.Token));
+            }
+        }
+        catch (OperationCanceledException) when (lease.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            lock (journalAccess)
+            {
+                journal = null;
+                active.Dispose();
+            }
+            if (!shutdown.IsCancellationRequested && lease.IsCancellationRequested)
+                configurationState = "ASSIGNMENT_EXPIRED";
+            acquisitionState = "INACTIVE";
+            cloudState = "UNAVAILABLE";
+        }
+    }
+
+    private (Assignment Assignment, EdgeJournal Journal)? PrepareBinding()
+    {
         Assignment assignment;
         SyntheticProvisioningPackage? bootstrap = null;
-        string effectivePath = Path.Combine(InstallerStorage.DataDirectory, "effective-assignment.zip");
+        var effectivePath = LocalMaintenanceContract.EffectiveAssignment;
         var settings = InstallerStorage.ConfigDirectory;
+        using var provisioning = OpenProvisioningLock();
+        if (provisioning is null && File.Exists(LocalMaintenanceContract.ProvisioningLock))
+        {
+            configurationState = "ASSIGNMENT_REFUSED";
+            acquisitionIssue = "PROVISIONING_BUSY";
+            return null;
+        }
+
         try
         {
             foreach (string file in new[] { "assignment-authority.cer", "assignment.json", "assignment.p7s", "profile-lock.json" })
@@ -47,21 +115,31 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             else if (File.Exists(LocalMaintenanceContract.PendingAssignment))
             {
                 InstallerStorage.VerifyProvisioningDirectory();
+                if (provisioning is null)
+                    throw new InvalidDataException("The first-run coordination lock is missing.");
                 bootstrap = SyntheticProvisioningPackage.Read(LocalMaintenanceContract.PendingAssignment);
                 assignment = bootstrap.Assignment;
+
+                using var certificate = FindGatewayCertificate(assignment.GatewayCertificateSha256);
+                if (certificate is null || !CanUsePrivateKey(certificate))
+                {
+                    cloudState = "CLIENT_CERT_UNAVAILABLE";
+                    configurationState = "ASSIGNMENT_REFUSED";
+                    return null;
+                }
             }
             else
             {
                 configurationState = "NEEDS_SIGNED_ASSIGNMENT";
-                return;
+                return null;
             }
         }
         catch (Exception error) when (error is CryptographicException or IOException or JsonException
-            or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
+            or ArgumentException or UnauthorizedAccessException or InvalidOperationException or InvalidDataException)
         {
             configurationState = "ASSIGNMENT_REFUSED";
             logger.LogWarning("The signed synthetic assignment failed validation.");
-            return;
+            return null;
         }
 
         EdgeJournal active;
@@ -89,14 +167,14 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             configurationState = effectiveAssignmentFingerprint.Length > 0
                 ? "BOUND_JOURNAL_UNAVAILABLE" : "ASSIGNMENT_REFUSED";
             logger.LogWarning("The encrypted journal is unavailable.");
-            return;
+            return null;
         }
 
         if (bootstrap is not null)
         {
             try
             {
-                bootstrap.SaveAtomically(effectivePath, overwrite: false);
+                bootstrap.SaveAtomically(effectivePath, overwrite: false, protect: InstallerStorage.GrantBindingFileVisibility);
                 effectiveAssignmentFingerprint = bootstrap.Fingerprint;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -104,46 +182,77 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
                 active.Dispose();
                 configurationState = "ASSIGNMENT_REFUSED";
                 logger.LogWarning("The synthetic assignment could not be activated.");
-                return;
+                return null;
             }
         }
 
-        configurationState = "BOUND";
-        lock (journalAccess)
-            journal = active;
+        if (provisioning is not null && effectiveAssignmentFingerprint.Length == 64)
+        {
+            try
+            {
+                if (SyntheticProvisioningPackage.PendingFingerprint() == effectiveAssignmentFingerprint)
+                    File.Delete(LocalMaintenanceContract.PendingAssignment);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                logger.LogWarning("The effective package was retained and its pending copy could not be cleaned up.");
+            }
+        }
 
-        using var lease = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
-        var remaining = assignment.ExpiresAtUtc - DateTimeOffset.UtcNow;
-        lease.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        return (assignment, active);
+    }
+
+    private static FileStream? OpenProvisioningLock()
+    {
         try
         {
-            await Task.WhenAll(AcquireAsync(assignment, active, lease.Token), UploadAsync(assignment, active, lease.Token));
+            if ((File.GetAttributes(LocalMaintenanceContract.ProvisioningLock) & FileAttributes.ReparsePoint) != 0)
+                return null;
+            return new FileStream(LocalMaintenanceContract.ProvisioningLock, FileMode.Open, FileAccess.Read, FileShare.None);
         }
-        catch (OperationCanceledException) when (lease.IsCancellationRequested)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            return null;
         }
-        finally
+    }
+
+    private static bool CanUsePrivateKey(X509Certificate2 certificate)
+    {
+        // A store record can advertise a key the service token cannot open or use.
+        Span<byte> challenge = stackalloc byte[32];
+        RandomNumberGenerator.Fill(challenge);
+        try
         {
-            lock (journalAccess)
+            using var rsa = certificate.GetRSAPrivateKey();
+            if (rsa is not null)
             {
-                journal = null;
-                active.Dispose();
+                var signature = rsa.SignData(challenge, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                return rsa.VerifyData(challenge, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
             }
-            if (!shutdown.IsCancellationRequested && lease.IsCancellationRequested)
-                configurationState = "ASSIGNMENT_EXPIRED";
-            acquisitionState = "INACTIVE";
-            cloudState = "UNAVAILABLE";
+
+            using var ecdsa = certificate.GetECDsaPrivateKey();
+            return ecdsa is not null &&
+                ecdsa.VerifyData(challenge, ecdsa.SignData(challenge, HashAlgorithmName.SHA256), HashAlgorithmName.SHA256);
+        }
+        catch (Exception error) when (error is CryptographicException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
     private async Task AcquireAsync(Assignment assignment, EdgeJournal active, CancellationToken cancellationToken)
     {
+        ownershipState = "LEGACY_V1";
         var reconnectSeconds = 1;
         while (!cancellationToken.IsCancellationRequested)
         {
             acquisitionState = "CONNECTING";
             try
             {
+                InstallerStorage.VerifyEvidence(Path.Combine(InstallerStorage.DataDirectory,
+                    WindowsOwnershipBinding.TransportFingerprint(assignment) + ".lock"));
+                using var physicalLock = ProcessHeldDeviceLock.Acquire(InstallerStorage.DataDirectory,
+                    WindowsOwnershipBinding.TransportFingerprint(assignment));
                 if (assignment.Serial is { } serial)
                 {
                     await using var stream = SerialDeviceStream.Open(serial);
@@ -156,6 +265,10 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
                     await RunSessionAsync(client.GetStream());
                 }
                 reconnectSeconds = 1;
+            }
+            catch (OwnershipRefusedException refusal)
+            {
+                acquisitionIssue = refusal.Code;
             }
             catch (Exception error) when (error is SocketException or IOException or UnauthorizedAccessException or TimeoutException)
             {
@@ -173,6 +286,131 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             acquisitionIssue = "";
             await ReferenceDeviceSession.RunAsync(stream, active, TimeSpan.FromSeconds(2),
                 code => acquisitionIssue = code, cancellationToken);
+        }
+    }
+
+    private async Task AcquireWithOwnershipAsync(Assignment assignment, EdgeJournal journal,
+        CancellationToken shutdown, bool capture)
+    {
+        ownershipState = "WAITING_FOR_FRESHNESS";
+        while (!shutdown.IsCancellationRequested)
+        {
+            try
+            {
+                using var binding = WindowsOwnershipBinding.Load(assignment);
+                using var cert = FindGatewayCertificate(assignment.GatewayCertificateSha256);
+                if (cert is null || !CanUsePrivateKey(cert))
+                    throw new OwnershipRefusedException("OWNERSHIP_CLIENT_KEY_UNAVAILABLE");
+
+                using var handler = new HttpClientHandler
+                {
+                    AllowAutoRedirect = false,
+                    UseProxy = false,
+                    ClientCertificateOptions = ClientCertificateOption.Manual,
+                    CheckCertificateRevocationList = true
+                };
+                handler.ClientCertificates.Add(cert);
+                using var http = new HttpClient(handler, disposeHandler: false);
+                var (ownership, stream) = await binding.OpenAsync(assignment, http, shutdown);
+                using (ownership)
+                using (var sessionLifetime = CancellationTokenSource.CreateLinkedTokenSource(shutdown))
+                {
+                    activeOwnership = ownership;
+                    ownershipState = "AUTHORIZED_SYNTHETIC";
+                    acquisitionState = "SESSION_OPEN";
+                    acquisitionIssue = "";
+
+                    var monitor = WatchLeaseAsync(sessionLifetime.Token);
+                    try
+                    {
+                        if (capture)
+                        {
+                            await WindowsCaptureWorkflow.RunAsync(assignment, binding, ownership, stream, http,
+                                update => captureStatus = update, sessionLifetime.Token);
+                        }
+                        else
+                        {
+                            await ReferenceDeviceSession.RunAsync(stream, journal, TimeSpan.FromSeconds(2),
+                            code => acquisitionIssue = code, sessionLifetime.Token, ownership.PhysicalSessionId,
+                            () => Permit(AcquisitionOperation.Receive),
+                            raw => Permit(AcquisitionOperation.AcknowledgeDurableFrame,
+                                new DurableCaptureCommit(raw, ownership.AssignmentId, ownership.Generation,
+                                    ownership.PhysicalSessionId)));
+                        }
+                    }
+                    catch (CaptureCloudException error)
+                    {
+                        captureStatus = WindowsCaptureObservation.Held(error.Code);
+                    }
+                    catch (Exception error) when (!shutdown.IsCancellationRequested &&
+                        (error is ObjectDisposedException or IOException or SocketException or OperationCanceledException))
+                    {
+                        if (acquisitionIssue.Length == 0)
+                            acquisitionIssue = "OWNERSHIP_TRANSPORT_CLOSED";
+                    }
+                    finally
+                    {
+                        activeOwnership = null;
+                        if (capture && captureStatus is { } previous)
+                            captureStatus = previous with { Session = Guid.Empty };
+                        await sessionLifetime.CancelAsync();
+                        await monitor;
+                    }
+
+                    bool Permit(AcquisitionOperation operation, DurableCaptureCommit? commit = null)
+                    {
+                        var permit = ownership.Permit(operation, commit);
+                        if (permit.Allowed)
+                            return true;
+                        ownershipState = "HELD";
+                        acquisitionIssue = permit.Reason;
+                        return false;
+                    }
+
+                    async Task WatchLeaseAsync(CancellationToken cancellation)
+                    {
+                        try
+                        {
+                            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                            while (await timer.WaitForNextTickAsync(cancellation))
+                            {
+                                if (!Permit(AcquisitionOperation.Receive))
+                                    return;
+                            }
+                        }
+                        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                        {
+                        }
+                    }
+                }
+            }
+            catch (OwnershipRefusedException refusal)
+            {
+                ownershipState = "HELD";
+                acquisitionIssue = refusal.Code;
+                if (capture)
+                    captureStatus = WindowsCaptureObservation.Held(refusal.Code);
+            }
+            catch (Exception error) when (!shutdown.IsCancellationRequested && (error is HttpRequestException or OperationCanceledException))
+            {
+                ownershipState = "HELD";
+                acquisitionIssue = "OWNERSHIP_FRESHNESS_UNAVAILABLE";
+                if (capture)
+                    captureStatus = WindowsCaptureObservation.Held(acquisitionIssue);
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or FormatException or JsonException
+                or CryptographicException or SqliteException or UnauthorizedAccessException or SocketException)
+            {
+                ownershipState = "HELD";
+                acquisitionIssue = "OWNERSHIP_CONFIG_OR_TRANSPORT_UNAVAILABLE";
+                if (capture)
+                    captureStatus = WindowsCaptureObservation.Held(acquisitionIssue);
+            }
+
+            acquisitionState = "RECONNECT_WAIT";
+            if (ownershipState == "AUTHORIZED_SYNTHETIC")
+                ownershipState = "WAITING_FOR_FRESHNESS";
+            await Task.Delay(TimeSpan.FromSeconds(5), shutdown);
         }
     }
 
@@ -206,12 +444,24 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
                     "CONNECTING" or "RECONNECT_WAIT" => "DISCONNECTED",
                     _ => "UNKNOWN"
                 },
-                code => heartbeatIssue = code, cancellationToken));
+                code =>
+                {
+                    heartbeatIssue = code;
+                    activeOwnership?.MarkCloudDisconnected();
+                }, cancellationToken));
             return;
 
             async Task RunUploadAsync()
             {
-                await uploader.RunAsync(code => cloudIssue = code, cancellationToken);
+                await uploader.RunAsync(code =>
+                {
+                    cloudIssue = code;
+                    if (code is "AUTHORIZATION_DENIED" or "GATEWAY_REVOKED" or "ASSIGNMENT_INACTIVE"
+                        or "GATEWAY_UNAUTHORIZED" or "INVALID_IDENTITY" or "ASSIGNMENT_FORBIDDEN" or "FENCE_STALE")
+                        activeOwnership?.MarkTrustRevoked();
+                    else
+                        activeOwnership?.MarkCloudDisconnected();
+                }, cancellationToken);
                 cloudState = "UPLOAD_HELD";
             }
         }
@@ -276,6 +526,9 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             }
         }
 
+        var observation = captureStatus;
+        if (observation is not null)
+            measurements = observation.Journal;
         var snapshot = new StatusSnapshot
         {
             SampledAtUtc = DateTimeOffset.UtcNow.ToString("O"),
@@ -283,6 +536,14 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             ConfigurationState = configurationState,
             EffectiveAssignmentFingerprint = effectiveAssignmentFingerprint,
             AcquisitionState = acquisitionState,
+            OwnershipState = ownershipState,
+            CaptureSessionId = observation is { Session: var session } && session != Guid.Empty ? session.ToString("D") : "",
+            CaptureCommandId = observation?.Command?.ToString("D") ?? "",
+            CaptureState = observation?.State ?? "",
+            CaptureCommandVersion = observation?.Version ?? 0,
+            CaptureEvidenceState = observation?.Evidence ?? "",
+            CaptureObservedAtUtc = observation?.ObservedAt.ToString("O") ?? "",
+            CaptureIssueCode = observation?.Issue ?? "",
             CloudState = cloudState,
             IssueCode = measurements?.LastErrorCode ?? FirstIssue()
         };

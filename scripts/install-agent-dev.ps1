@@ -2,7 +2,8 @@
 param(
     [string]$PublishedDirectory = (Join-Path $PSScriptRoot '../artifacts/windows/edge-service'),
     [string]$ProvisioningDirectory,
-    [string]$AssignmentAuthorityCertificate
+    [string]$AssignmentAuthorityCertificate,
+    [string]$OwnershipDirectory
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
@@ -76,6 +77,11 @@ try {
             Copy-Item -LiteralPath (Join-Path $config $file) -Destination $target
             $permissions = Get-Acl -LiteralPath $target
             $permissions.SetOwner([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+            if ($file -eq 'assignment.json') {
+                $operatorSid = (Get-LocalGroup -Name $OperatorGroup).SID
+                $permissions.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+                    $operatorSid, 'ReadAttributes', 'Allow'))
+            }
             Set-Acl -LiteralPath $target -AclObject $permissions
         }
     }
@@ -89,6 +95,37 @@ try {
         $authorityAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
             $operatorSid, 'Read', 'Allow'))
         Set-Acl -LiteralPath $authorityPath -AclObject $authorityAcl
+    }
+
+    if ($OwnershipDirectory) {
+        $ownershipSource = (Resolve-Path -LiteralPath $OwnershipDirectory).Path
+        Assert-OrdinaryItem $ownershipSource
+        $ownershipFiles = [ordered]@{
+            'ownership-assignment-authority.cer' = 8192
+            'ownership-freshness-authority.cer' = 8192
+            'ownership-grant.json' = 16384
+            'ownership-grant.p7s' = 32768
+            'ownership-v2.json' = 4096
+        }
+        if (Test-Path -LiteralPath (Join-Path $ownershipSource 'capture-command-authority.cer')) {
+            $ownershipFiles['capture-command-authority.cer'] = 8192
+        }
+        foreach ($file in $ownershipFiles.Keys) {
+            $inputFile = Join-Path $ownershipSource $file
+            Assert-OrdinaryItem $inputFile
+            $entry = Get-Item -LiteralPath $inputFile
+            if ($entry.PSIsContainer -or $entry.Length -lt 1 -or $entry.Length -gt $ownershipFiles[$file] -or
+                (Test-Path -LiteralPath (Join-Path $RuntimeConfig $file))) {
+                throw 'Ownership provisioning requires bounded signed inputs and a fresh protected configuration.'
+            }
+        }
+        foreach ($file in $ownershipFiles.Keys) {
+            $destination = Join-Path $RuntimeConfig $file
+            Copy-Item -LiteralPath (Join-Path $ownershipSource $file) -Destination $destination
+            $permissions = Get-Acl -LiteralPath $destination
+            $permissions.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+            Set-Acl -LiteralPath $destination -AclObject $permissions
+        }
     }
 
     if (-not [System.Diagnostics.EventLog]::SourceExists($ServiceName)) {

@@ -24,6 +24,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     private DateTimeOffset? lastValidSample;
     private ServiceControllerStatus? observedState;
     private StatusSnapshot? latestSnapshot;
+    private string? knownEffectiveBinding;
     private DateTimeOffset? lastScmCheck;
     private double? localRpcMs;
 
@@ -37,6 +38,16 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     public partial string Configuration { get; private set; } = Unmeasured;
     [ObservableProperty]
     public partial string Acquisition { get; private set; } = Unmeasured;
+    [ObservableProperty]
+    public partial string OwnershipStatus { get; private set; } = Unmeasured;
+    [ObservableProperty]
+    public partial bool HasCaptureStatus { get; private set; }
+    [ObservableProperty]
+    public partial string CaptureStatus { get; private set; } = Unmeasured;
+    [ObservableProperty]
+    public partial string CaptureEvidence { get; private set; } = Unmeasured;
+    [ObservableProperty]
+    public partial string CaptureSession { get; private set; } = Unmeasured;
     [ObservableProperty]
     public partial string Cloud { get; private set; } = Unmeasured;
     [ObservableProperty]
@@ -91,6 +102,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
 
             if (latestSnapshot is { EffectiveAssignmentFingerprint.Length: > 0 } effective)
             {
+                knownEffectiveBinding = effective.EffectiveAssignmentFingerprint;
                 BindingStatus = effective.EffectiveAssignmentFingerprint == "LEGACY_SIGNED_ASSIGNMENT"
                     ? "Effective binding · Administrator-provisioned signed assignment"
                     : $"Effective package · {effective.EffectiveAssignmentFingerprint}";
@@ -175,6 +187,30 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             "INACTIVE" => "Inactive",
             _ => Unmeasured
         };
+        OwnershipStatus = snapshot.OwnershipState switch
+        {
+            "LEGACY_V1" => "Legacy V1 acquisition",
+            "WAITING_FOR_FRESHNESS" => "Waiting for renewed ownership",
+            "AUTHORIZED_SYNTHETIC" => "Synthetic session authorized",
+            "HELD" => "Ownership held",
+            _ => Unmeasured
+        };
+        HasCaptureStatus = snapshot.CaptureState.Length > 0;
+        CaptureStatus = snapshot.CaptureCommandId.Length > 0
+            ? $"{snapshot.CaptureState} · revision {snapshot.CaptureCommandVersion}\nCommand {snapshot.CaptureCommandId}"
+            : snapshot.CaptureState;
+        CaptureSession = snapshot.CaptureSessionId.Length > 0
+            ? $"Authorized session {snapshot.CaptureSessionId}"
+            : "No registered capture session";
+        CaptureEvidence = snapshot.CaptureEvidenceState switch
+        {
+            "SIGNED_CONTEXT_BOUND" => "The command is bound to an exact signed issuance.",
+            "FRAME_DURABLE_LOCAL" => "Correlated evidence is stored locally. Cloud receipt is pending.",
+            "FRAME_DURABLE_CLOUD" => "Cloud accepted the exact correlated evidence.",
+            _ => "No correlated evidence observed."
+        };
+        if (snapshot.CaptureIssueCode.Length > 0)
+            CaptureEvidence += $" · {snapshot.CaptureIssueCode.Replace('_', ' ')}";
         Cloud = snapshot.CloudState switch
         {
             "CLIENT_CERT_UNAVAILABLE" => "Client certificate unavailable",
@@ -192,7 +228,9 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
 
     private void ApplyOffline(ScmObservation observation)
     {
-        Configuration = Acquisition = Cloud = LastReceipt = PendingRecords = PendingPayload = RemainingCapacity = Unmeasured;
+        Configuration = Acquisition = OwnershipStatus = Cloud = LastReceipt = PendingRecords = PendingPayload = RemainingCapacity = Unmeasured;
+        HasCaptureStatus = false;
+        CaptureStatus = CaptureEvidence = CaptureSession = Unmeasured;
         Sample = lastValidSample is { } time ? $"Last available sample at {DisplayTime(time)}" : "No verified service sample";
         ServiceStatus = observation.Missing ? "Windows service not installed" : observation.State switch
         {
@@ -211,7 +249,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private void OpenProvisioning() =>
-        new ProvisioningWindow(authorizedOperator, latestSnapshot?.EffectiveAssignmentFingerprint)
+        new ProvisioningWindow(authorizedOperator, knownEffectiveBinding)
         {
             Owner = Application.Current.MainWindow
         }.ShowDialog();
@@ -333,7 +371,9 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             },
             local = snapshot is null ? null : new
             {
-                snapshot.ConfigurationState, snapshot.AcquisitionState, snapshot.CloudState, snapshot.IssueCode,
+                snapshot.ConfigurationState, snapshot.AcquisitionState, snapshot.CloudState, snapshot.IssueCode, snapshot.OwnershipState,
+                snapshot.CaptureState, snapshot.CaptureEvidenceState, snapshot.CaptureIssueCode,
+                snapshot.CaptureCommandVersion, snapshot.CaptureObservedAtUtc,
                 pendingRecords = snapshot.HasPendingRecords ? (long?)snapshot.PendingRecords : null,
                 pendingPayloadBytes = snapshot.HasPendingBytes ? (long?)snapshot.PendingBytes : null,
                 availableSpoolBytes = snapshot.HasAvailableSpoolBytes ? (long?)snapshot.AvailableSpoolBytes : null,

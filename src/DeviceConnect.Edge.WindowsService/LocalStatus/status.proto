@@ -22,4 +22,12 @@ message StatusSnapshot {
   string last_cloud_receipt_at_utc = 10;
   string issue_code = 11;
   string effective_assignment_fingerprint = 12;
+  string ownership_state = 13;
+  string capture_session_id = 14;
+  string capture_command_id = 15;
+  string capture_state = 16;
+  string capture_evidence_state = 17;
+  string capture_observed_at_utc = 18;
+  int32 capture_command_version = 19;
+  string capture_issue_code = 20;
 }

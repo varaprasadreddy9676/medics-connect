@@ -61,6 +61,11 @@
           "Grpc.Core.Api": "2.85.0"
         }
       },
+      "jose-jwt": {
+        "type": "Transitive",
+        "resolved": "5.4.0",
+        "contentHash": "21ihwYWNTw+86Uj5cvOGZTsIxf/Sy1IX+ra4/EyrTQ349jd9vviO+t9PUrrRGwTnU1g+etkGDBfKEzZdrgpCAA=="
+      },
       "Microsoft.Data.Sqlite.Core": {
         "type": "Transitive",
         "resolved": "10.0.16",
@@ -220,6 +225,12 @@
       "deviceconnect.contracts": {
         "type": "Project"
       },
+      "deviceconnect.edge.capture": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Edge.Core": "[1.0.0, )"
+        }
+      },
       "deviceconnect.edge.core": {
         "type": "Project",
         "dependencies": {
@@ -235,6 +246,16 @@
           "Google.Protobuf": "[3.37.1, )",
           "Grpc.Core.Api": "[2.85.0, )",
           "Grpc.Net.Client": "[2.85.0, )"
+        }
+      },
+      "deviceconnect.edge.ownership": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )",
+          "Microsoft.Data.Sqlite.Core": "[10.0.16, )",
+          "SQLitePCLRaw.bundle_e_sqlite3": "[3.0.5, )",
+          "System.Security.Cryptography.Pkcs": "[10.0.16, )",
+          "jose-jwt": "[5.4.0, )"
         }
       }
     },

@@ -43,9 +43,14 @@ internal static class InstallerStorage
             step = "JOURNAL";
             CreateProtectedDirectory(DataDirectory, service, FileSystemRights.Modify);
             step = "CONTROL_PATH";
-            PrepareControlPath(operators);
+            PrepareControlPath(operators, service);
             step = "PROVISIONING";
             PrepareProvisioning(service, operators);
+            if (System.Equals(caller))
+            {
+                step = "PACKAGED_AUTHORITY";
+                InstallPackagedAuthority(operators);
+            }
             step = "SCM";
             // MSI registers an auto-start service before this action. The dev installer
             // keeps it disabled here and sets delayed-auto only after provisioning.
@@ -64,7 +69,7 @@ internal static class InstallerStorage
         }
     }
 
-    private static void PrepareControlPath(SecurityIdentifier operators)
+    private static void PrepareControlPath(SecurityIdentifier operators, SecurityIdentifier service)
     {
         var root = new DirectoryInfo(Root);
         var rootSecurity = root.GetAccessControl();
@@ -74,7 +79,19 @@ internal static class InstallerStorage
         root.SetAccessControl(rootSecurity);
 
         CreateProtectedDirectory(LocalMaintenanceContract.ControlDirectory, operators, FileSystemRights.ReadAndExecute);
-        var file = new FileInfo(LocalMaintenanceContract.CoordinationPath);
+        PrepareLock(LocalMaintenanceContract.CoordinationPath, operators);
+        var control = new DirectoryInfo(LocalMaintenanceContract.ControlDirectory);
+        var security = control.GetAccessControl();
+        security.SetAccessRule(new FileSystemAccessRule(service, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+        control.SetAccessControl(security);
+        PrepareLock(LocalMaintenanceContract.ProvisioningLock, operators, service);
+        GrantKnownBindingVisibility(new DirectoryInfo(DataDirectory), operators);
+        GrantKnownBindingVisibility(new DirectoryInfo(ConfigDirectory), operators);
+    }
+
+    private static void PrepareLock(string path, SecurityIdentifier operators, SecurityIdentifier? service = null)
+    {
+        var file = new FileInfo(path);
         if (!file.Exists)
         {
             var security = new FileSecurity();
@@ -83,6 +100,8 @@ internal static class InstallerStorage
             security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl, AccessControlType.Allow));
             security.AddAccessRule(new FileSystemAccessRule(System, FileSystemRights.FullControl, AccessControlType.Allow));
             security.AddAccessRule(new FileSystemAccessRule(operators, FileSystemRights.Read, AccessControlType.Allow));
+            if (service is not null)
+                security.AddAccessRule(new FileSystemAccessRule(service, FileSystemRights.Read, AccessControlType.Allow));
             using var stream = file.Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
                 4096, FileOptions.None, security);
             stream.Flush(flushToDisk: true);
@@ -94,9 +113,9 @@ internal static class InstallerStorage
     private static void PrepareProvisioning(SecurityIdentifier service, SecurityIdentifier operators)
     {
         var directory = new DirectoryInfo(LocalMaintenanceContract.ProvisioningDirectory);
-        CreateProtectedDirectory(directory.FullName, operators, FileSystemRights.Modify);
+        CreateProtectedDirectory(directory.FullName, operators, FileSystemRights.Modify, service);
         var security = directory.GetAccessControl();
-        security.SetAccessRule(new FileSystemAccessRule(service, FileSystemRights.ReadAndExecute,
+        security.SetAccessRule(new FileSystemAccessRule(service, FileSystemRights.Modify,
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None, AccessControlType.Allow));
         directory.SetAccessControl(security);
@@ -107,7 +126,56 @@ internal static class InstallerStorage
     {
         var operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
             .Translate(typeof(SecurityIdentifier));
-        VerifyDirectory(new DirectoryInfo(LocalMaintenanceContract.ProvisioningDirectory), operators);
+        var service = (SecurityIdentifier)new NTAccount(@"NT SERVICE", StatusPipeClient.ServiceName)
+            .Translate(typeof(SecurityIdentifier));
+        VerifyDirectory(new DirectoryInfo(LocalMaintenanceContract.ProvisioningDirectory), operators, service);
+    }
+
+    private static void GrantKnownBindingVisibility(DirectoryInfo directory, SecurityIdentifier operators)
+    {
+        var security = directory.GetAccessControl();
+        security.SetAccessRule(new FileSystemAccessRule(operators,
+            FileSystemRights.Traverse | FileSystemRights.ReadAttributes, AccessControlType.Allow));
+        directory.SetAccessControl(security);
+    }
+
+    internal static void GrantBindingFileVisibility(string path)
+    {
+        var operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
+            .Translate(typeof(SecurityIdentifier));
+        var file = new FileInfo(path);
+        var security = file.GetAccessControl();
+        security.SetAccessRule(new FileSystemAccessRule(operators, FileSystemRights.ReadAttributes, AccessControlType.Allow));
+        file.SetAccessControl(security);
+    }
+
+    private static void InstallPackagedAuthority(SecurityIdentifier operators)
+    {
+        var packaged = Path.Combine(AppContext.BaseDirectory, "approved-assignment-authority.cer");
+        using var input = new FileStream(packaged, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length is < 1 or > 8192)
+            throw new StoragePolicyException("AUTHORITY_SIZE");
+        var bytes = new byte[(int)input.Length];
+        input.ReadExactly(bytes);
+        var file = new FileInfo(LocalMaintenanceContract.AssignmentAuthority);
+        if (!file.Exists)
+        {
+            var security = new FileSecurity();
+            security.SetOwner(Administrators);
+            security.AddAccessRule(new FileSystemAccessRule(operators, FileSystemRights.Read, AccessControlType.Allow));
+            using var output = file.Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
+                4096, FileOptions.None, security);
+            output.Write(bytes);
+            output.Flush(flushToDisk: true);
+        }
+        VerifyConfiguration(file.FullName);
+        using var installed = file.OpenRead();
+        if (installed.Length != bytes.Length)
+            throw new StoragePolicyException("AUTHORITY_CHANGE_REFUSED");
+        var existing = new byte[bytes.Length];
+        installed.ReadExactly(existing);
+        if (!existing.AsSpan().SequenceEqual(bytes))
+            throw new StoragePolicyException("AUTHORITY_CHANGE_REFUSED");
     }
 
     internal static void VerifyConfiguration(string path)
@@ -136,7 +204,8 @@ internal static class InstallerStorage
         VerifyPermissions(file.GetAccessControl(), owner: actor.User, writer: actor.User);
     }
 
-    private static void CreateProtectedDirectory(string path, SecurityIdentifier service, FileSystemRights rights)
+    private static void CreateProtectedDirectory(string path, SecurityIdentifier service, FileSystemRights rights,
+        SecurityIdentifier? additionalWriter = null)
     {
         var directory = new DirectoryInfo(path);
         var security = new DirectorySecurity();
@@ -150,19 +219,19 @@ internal static class InstallerStorage
         security.AddAccessRule(new FileSystemAccessRule(service, rights,
             children, PropagationFlags.None, AccessControlType.Allow));
         directory.Create(security);
-        VerifyDirectory(directory, rights == FileSystemRights.Modify ? service : null);
+        VerifyDirectory(directory, rights == FileSystemRights.Modify ? service : null, additionalWriter);
     }
 
-    private static void VerifyDirectory(DirectoryInfo directory, SecurityIdentifier? writer)
+    private static void VerifyDirectory(DirectoryInfo directory, SecurityIdentifier? writer, SecurityIdentifier? additionalWriter = null)
     {
         RejectReparse(directory);
         var permissions = directory.GetAccessControl();
         if (!permissions.AreAccessRulesProtected)
             throw new StoragePolicyException("INHERITED_DACL");
-        VerifyPermissions(permissions, owner: null, writer);
+        VerifyPermissions(permissions, owner: null, writer, additionalWriter);
     }
 
-    private static void VerifyPermissions(FileSystemSecurity permissions, SecurityIdentifier? owner, SecurityIdentifier? writer)
+    private static void VerifyPermissions(FileSystemSecurity permissions, SecurityIdentifier? owner, SecurityIdentifier? writer, SecurityIdentifier? additionalWriter = null)
     {
         var actual = permissions.GetOwner(typeof(SecurityIdentifier));
         if (!Administrators.Equals(actual) && !System.Equals(actual) && !(owner?.Equals(actual) ?? false))
@@ -172,7 +241,8 @@ internal static class InstallerStorage
         {
             if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & CanChange) != 0
                 && !Administrators.Equals(rule.IdentityReference) && !System.Equals(rule.IdentityReference)
-                && !(writer?.Equals(rule.IdentityReference) ?? false))
+                && !(writer?.Equals(rule.IdentityReference) ?? false)
+                && !(additionalWriter?.Equals(rule.IdentityReference) ?? false))
                 throw new StoragePolicyException("UNAUTHORIZED_WRITER");
         }
     }

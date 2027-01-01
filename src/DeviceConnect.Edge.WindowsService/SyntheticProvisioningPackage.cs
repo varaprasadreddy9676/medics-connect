@@ -53,7 +53,11 @@ internal sealed class SyntheticProvisioningPackage
         }
     }
 
-    public void SaveAtomically(string destination, bool overwrite)
+    internal static string? PendingFingerprint() => File.Exists(LocalMaintenanceContract.PendingAssignment)
+        ? Convert.ToHexStringLower(SHA256.HashData(ReadBounded(LocalMaintenanceContract.PendingAssignment, 114_688)))
+        : null;
+
+    public void SaveAtomically(string destination, bool overwrite, Action<string>? protect = null)
     {
         var temp = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -64,6 +68,7 @@ internal sealed class SyntheticProvisioningPackage
                 output.Flush(flushToDisk: true);
             }
 
+            protect?.Invoke(temp);
             File.Move(temp, destination, overwrite);
         }
         finally

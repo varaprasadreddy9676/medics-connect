@@ -5,12 +5,24 @@ namespace DeviceConnect.Edge.Core;
 
 public static class ReferenceDeviceSession
 {
+    public static Task RunAsync(
+        Stream stream,
+        EdgeJournal journal,
+        TimeSpan partialFrameTimeout,
+        Action<string>? report,
+        CancellationToken cancellationToken) =>
+        RunAsync(stream, journal, partialFrameTimeout, report, cancellationToken,
+            Guid.NewGuid(), static () => true, static _ => true);
+
     public static async Task RunAsync(
         Stream stream,
         EdgeJournal journal,
         TimeSpan partialFrameTimeout,
         Action<string>? report,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Guid epoch,
+        Func<bool> permitReceive,
+        Func<Guid, bool> permitAck)
     {
         if (partialFrameTimeout <= TimeSpan.Zero)
         {
@@ -19,11 +31,13 @@ public static class ReferenceDeviceSession
 
         var frame = new byte[SimulatorLine.MaximumBytes];
         var input = new byte[SimulatorLine.MaximumBytes];
-        var epoch = Guid.NewGuid();
         var startedAt = 0L;
         var frameLength = 0;
         while (true)
         {
+            if (!permitReceive())
+                return;
+
             int read;
             try
             {
@@ -77,7 +91,8 @@ public static class ReferenceDeviceSession
                 if (frameLength == frame.Length)
                 {
                     Incomplete("FRAME_TOO_LONG");
-                    await WriteReplyAsync("NAK||BAD_FRAME\n");
+                    if (permitReceive())
+                        await WriteReplyAsync("NAK||BAD_FRAME\n");
                     return;
                 }
 
@@ -87,12 +102,20 @@ public static class ReferenceDeviceSession
                     continue;
                 }
 
+                if (!permitReceive())
+                    return;
+
                 var capture = journal.Capture(frame.AsSpan(0, frameLength), epoch);
                 if (capture.ErrorCode is not null)
                 {
                     report?.Invoke(capture.ErrorCode);
                 }
 
+                var mayReply = capture.Reply.StartsWith("ACK|", StringComparison.Ordinal)
+                    ? capture.RawId is { } raw && permitAck(raw)
+                    : permitReceive();
+                if (!mayReply)
+                    return;
                 await WriteReplyAsync(capture.Reply);
                 frameLength = 0;
                 if (capture.ErrorCode == "STORAGE")
@@ -104,6 +127,8 @@ public static class ReferenceDeviceSession
 
         void Incomplete(string reason)
         {
+            if (!permitReceive())
+                return;
             var saved = journal.RecordIncomplete(frame.AsSpan(0, frameLength), epoch, reason);
             report?.Invoke(saved ? reason : "STORAGE");
         }

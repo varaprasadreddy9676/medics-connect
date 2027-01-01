@@ -4,7 +4,11 @@ param(
     [switch]$Lifecycle,
     [switch]$DisposableWindowsHost,
     [switch]$RequireDelegatedRole,
-    [string]$SyntheticProvisioningPackage
+    [string]$SyntheticProvisioningPackage,
+    [string]$UnusableClientPackage,
+    [guid]$ExpectedCaptureCommand = [Guid]::Empty,
+    [ValidateSet('COMPLETED', 'UNCERTAIN')]
+    [string]$ExpectedCaptureState = 'COMPLETED'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -125,6 +129,18 @@ try {
     Find-DesktopElement -Id ScmStatus -Text 'Local service reachable' | Out-Null
     Invoke-DesktopButton -Id RefreshStatus
 
+    if ($ExpectedCaptureCommand -ne [Guid]::Empty) {
+        Find-DesktopElement -Id CaptureState -Text $ExpectedCaptureCommand.ToString('D') -TimeoutSeconds 90 | Out-Null
+        $reported = Find-DesktopElement -Id CaptureState -Text $ExpectedCaptureState -TimeoutSeconds 90
+        if (-not $reported.Current.Name.Contains($ExpectedCaptureCommand.ToString('D'))) {
+            throw 'The reported terminal capture state did not belong to the expected exact command.'
+        }
+        if ($ExpectedCaptureState -eq 'COMPLETED') {
+            Find-DesktopElement -Id CaptureEvidence -Text 'Cloud accepted the exact correlated evidence.' | Out-Null
+        }
+        Write-Host "The native Desktop showed the exact scoped capture command in state $ExpectedCaptureState."
+    }
+
     if ($Lifecycle) {
         Find-DesktopElement -Id AssignmentStatus -Text 'Assignment needed' | Out-Null
         Invoke-DesktopButton -Id StopService
@@ -183,6 +199,24 @@ try {
         Confirm-MaintenanceDialog
         Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
 
+        if ($UnusableClientPackage) {
+            Invoke-DesktopButton -Id OpenProvisioning
+            Select-ProvisioningZip -Package $UnusableClientPackage
+            Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified' | Out-Null
+            Invoke-DesktopButton -Id StageProvisioningPackage
+            Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
+            Invoke-DesktopButton -Id CloseProvisioning
+            Invoke-DesktopButton -Id StartService
+            Find-DesktopElement -Id AssignmentStatus -Text 'Assignment refused' -TimeoutSeconds 40 | Out-Null
+            if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DeviceConnectEdge\data\effective-assignment.zip')) {
+                throw 'A signed assignment with no usable client key became durable.'
+            }
+            Invoke-DesktopButton -Id StopService
+            Confirm-MaintenanceDialog
+            Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
+            Write-Host 'The service refused a validly signed package with no usable client key.'
+        }
+
         Invoke-DesktopButton -Id OpenProvisioning
         Select-ProvisioningZip -Package $SyntheticProvisioningPackage
         Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified' | Out-Null
@@ -198,7 +232,26 @@ try {
         Find-DesktopElement -Id MaintenanceStatus -Text 'local status responded.' -TimeoutSeconds 40 | Out-Null
         $sha = (Get-FileHash -LiteralPath $SyntheticProvisioningPackage -Algorithm SHA256).Hash.ToLowerInvariant()
         Find-DesktopElement -Id EffectiveBinding -Text $sha | Out-Null
-        Write-Host 'Graphical preflight, staging, discard, restaging, and exact service activation passed.'
+        if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DeviceConnectEdge\provisioning\pending.zip')) {
+            throw 'The pending package survived its verified durable activation.'
+        }
+        Invoke-DesktopButton -Id StopService
+        Confirm-MaintenanceDialog
+        Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
+        $process.CloseMainWindow() | Out-Null
+        if (-not $process.WaitForExit(10000)) { throw 'The native desktop did not close before the stopped-state test.' }
+        $process.Dispose()
+        $process = Start-Process -FilePath $exe -PassThru
+        Find-DesktopElement -Id ScmStatus -Text 'Windows service stopped' | Out-Null
+        Invoke-DesktopButton -Id OpenProvisioning
+        Find-DesktopElement -Id ProvisioningReadiness -Text 'A signed assignment is already effective.' | Out-Null
+        if ((Find-DesktopElement -Id ChooseProvisioningPackage).Current.IsEnabled) {
+            throw 'A fresh desktop offered to stage an assignment over a durable binding while Edge was stopped.'
+        }
+        Invoke-DesktopButton -Id CloseProvisioning
+        Invoke-DesktopButton -Id StartService
+        Find-DesktopElement -Id EffectiveBinding -Text $sha | Out-Null
+        Write-Host 'Graphical preflight, staging, discard, restaging, exact activation, and stopped-state binding protection passed.'
     }
 
     $process.CloseMainWindow() | Out-Null

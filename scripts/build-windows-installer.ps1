@@ -5,7 +5,9 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '../artifacts/windows/installer'),
     [ValidatePattern('^[a-fA-F0-9]{40}$')]
     [string]$SigningCertificateThumbprint,
-    [string]$SigningTool
+    [string]$SigningTool,
+    [Parameter(Mandatory)]
+    [string]$AssignmentAuthorityCertificate
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -42,6 +44,18 @@ function Invoke-DotNet {
 Push-Location $repo
 try {
     & (Join-Path $PSScriptRoot 'build-agent.ps1') -OutputDirectory $edge -Version $Version
+    $authorityPath = (Resolve-Path -LiteralPath $AssignmentAuthorityCertificate).Path
+    $authority = [Security.Cryptography.X509Certificates.X509CertificateLoader]::LoadCertificateFromFile($authorityPath)
+    try {
+        $keyUsage = $authority.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509KeyUsageExtension] }
+        if (@($keyUsage).Count -ne 1 -or -not ($keyUsage.KeyUsages -band
+            [Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature) -or
+            $authority.RawData.Length -gt 8192) {
+            throw 'Provide an approved public assignment-signing certificate with digital signature usage.'
+        }
+        [IO.File]::WriteAllBytes((Join-Path $edge 'approved-assignment-authority.cer'), $authority.RawData)
+    }
+    finally { $authority.Dispose() }
     $project = 'src/DeviceConnect.Desktop/DeviceConnect.Desktop.csproj'
     Invoke-DotNet @('restore', $project, '-r', 'win-x64', '--locked-mode', '-p:SelfContained=true', '-p:UseCurrentRuntimeIdentifier=false',
         '-p:NuGetLockFilePath=packages.win-x64.lock.json', '--artifacts-path', $desktopBuild)
