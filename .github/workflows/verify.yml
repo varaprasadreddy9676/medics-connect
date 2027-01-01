@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-operators, reference, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-operators, reference, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -171,7 +171,7 @@ jobs:
         run: ./ops/compose.sh down --volumes --remove-orphans
   capture-reference:
     name: Build 02 HTTPS capture and isolated parser
-    if: inputs.selection == 'build-02-reference' || inputs.selection == 'build-03-web'
+    if: inputs.selection == 'build-02-reference' || inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -192,7 +192,7 @@ jobs:
           DC_CAPTURE_PLUGIN_TEST_TRX="$PWD/artifacts/build-02/capture-plugin.trx" ./scripts/package-capture-parser.sh
           python3 -B ops/capture/setup.py
       - name: Prepare the browser client for real authorization code login
-        if: inputs.selection == 'build-03-web'
+        if: inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
         run: python3 -B ops/web/setup.py --capture-review
       - name: Start the disposable authenticated capture stack
         run: |
@@ -211,13 +211,26 @@ jobs:
       - name: Verify original capture bytes and scoped receipt
         run: ./scripts/test-capture-reference.sh
       - name: Verify the real web console against the captured evidence
-        if: inputs.selection == 'build-03-web'
+        if: inputs.selection == 'build-03-web' || inputs.selection == 'web-navigation'
+        env:
+          WEB_SELECTION: ${{ inputs.selection }}
         run: |
           ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
             -f ops/compose.web.yaml up -d --build web
           curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 \
             --cacert .dev/pki/tls-ca.pem https://localhost:8448/runtime-config.json >/dev/null
-          node ops/browser/web-console.mjs --v2
+          if [[ "$WEB_SELECTION" == web-navigation ]]; then
+            node ops/browser/web-console.mjs --v2 "$RUNNER_TEMP/device-connect-web-navigation.json"
+          else
+            node ops/browser/web-console.mjs --v2
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.selection == 'web-navigation'
+        with:
+          name: device-connect-web-navigation
+          path: ${{ runner.temp }}/device-connect-web-navigation.json
+          if-no-files-found: error
+          retention-days: 14
       - name: Remove the disposable capture stack
         if: always()
         run: |

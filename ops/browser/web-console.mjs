@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { arch, cpus, release, tmpdir, totalmem } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -11,8 +11,11 @@ const consoleOrigin = 'https://localhost:8448';
 const authority = 'https://localhost:8543';
 const realm = '/realms/device-connect/';
 const allowedOrigins = new Set([consoleOrigin, authority]);
-const v2 = process.argv[2] === '--v2';
-if (process.argv.slice(2).some(arg => arg !== '--v2')) throw Error('Only the optional --v2 fixture switch is supported.');
+const [variant, output, ...extra] = process.argv.slice(2);
+const v2 = variant === '--v2';
+const measure = output !== undefined;
+if ((variant !== undefined && !v2) || (measure && (!path.isAbsolute(output) || extra.length !== 0)))
+  throw Error('Use the V2 fixture with an optional absolute path to a new timing report.');
 const view = v2 ? 'Capture review' : 'Technical review';
 if (process.platform !== 'linux') throw Error('The web console proof requires the isolated Linux browser runner.');
 
@@ -102,8 +105,61 @@ async function withOperator(label, viewport, task) {
   }
 }
 
+async function measureNavigation(page) {
+  await page.evaluate(() => {
+    if (PerformanceObserver.supportedEntryTypes.includes('longtask')) {
+      const tasks = [];
+      const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(entry => entry.duration)));
+      observer.observe({ type: 'longtask' });
+      window.__dcMeasureLongTasks = tasks;
+    }
+  });
+  async function navigate(name, ready) {
+    const started = performance.now();
+    await page.getByRole('link', { name, exact: true }).click();
+    await page.getByRole('heading', { name, exact: true }).waitFor();
+    await ready.waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    return performance.now() - started;
+  }
+  const evidence = page.locator('.selector-list button').first();
+  const acquisition = page.getByLabel('V1 acquisition summary');
+  const firstReviewMs = await navigate(view, evidence);
+  const firstReturnMs = await navigate('Operations', acquisition);
+  const captureReview = [];
+  const operations = [];
+  for (let sample = 0; sample < 30; sample++) {
+    captureReview.push(await navigate(view, evidence));
+    operations.push(await navigate('Operations', acquisition));
+  }
+  function summarize(samples) {
+    const sorted = [...samples].sort((a, b) => a - b);
+    const quantile = q => Number(sorted[Math.ceil(sorted.length * q) - 1].toFixed(1));
+    return { count: sorted.length, p50Ms: quantile(.5), p95Ms: quantile(.95), p99Ms: quantile(.99),
+      valuesMs: samples.map(value => Number(value.toFixed(1))) };
+  }
+  const renderer = await page.evaluate(() => ({
+    browser: navigator.userAgent,
+    longTasksMs: window.__dcMeasureLongTasks ?? null,
+  }));
+  const report = {
+    fixture: 'KEYCLOAK_AUTHENTICATED_SYNTHETIC_CONSOLE',
+    host: { release: release(), architecture: arch(), cpuCount: cpus().length, totalMemoryBytes: totalmem() },
+    sourceCommit: process.env.GITHUB_SHA ?? null,
+    browser: renderer.browser,
+    viewport: page.viewportSize(),
+    timingBoundary: 'Playwright action through heading and real content visibility and the next animation frame',
+    firstReviewMs, firstReturnMs,
+    warmedCaptureReview: summarize(captureReview), warmedOperations: summarize(operations),
+    longTasksMs: renderer.longTasksMs,
+  };
+  await writeFile(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+}
+
 let reviewId;
-await withOperator('a', { width: 1440, height: 950 }, async page => {
+const desktop = measure ? { width: 1920, height: 1080 } : { width: 1440, height: 950 };
+await withOperator('a', desktop, async page => {
+  if (measure) await measureNavigation(page);
   await page.getByRole('link', { name: view, exact: true }).click();
   const record = page.locator('.selector-list button').first();
   await record.waitFor();
