@@ -19,13 +19,17 @@ The registry preserves the normalized deterministic draft lock, ordered
 synthetic fixture evidence, and the exact replay output. Their SHA-256 values
 form the review proof. Preview differences can be saved and independently
 rejected. Approval and publication replay the fixture and recheck the active
-matching reference parser package and mapping. Persistent input accepts
-approved synthetic source identifiers and structured reference capture bytes,
-or the fixed malformed fixture `DC2|BAD=synthetic` with a trailing newline.
-Only synthetic numeric expected observations are stored.
+matching reference parser package and mapping. Use `DC_STUDIO_APPROVED_FIXTURES_FILE`
+to point the service to a trusted absolute path containing up to 256 distinct
+lowercase SHA-256 digests, one per line. Register only known synthetic fixture
+bytes. Preview and Save verify the original bytes against that list in both
+capture modes. Missing configuration approves zero fixtures. The reviewer
+sees the stored expected and observed fixture values and dispositions,
+including their exact decimal scale.
 
 A version's author, reviewer, publisher, and deployment handoff actor are
-distinct. The publisher supplies a configured signing certificate and private
+distinct. Migration `021_studio_handoff_actor.sql` also enforces independent
+handoff actors in PostgreSQL. The publisher supplies a configured signing certificate and private
 key through `DC_STUDIO_SIGNER_CERT` and `DC_STUDIO_SIGNER_KEY`. Trusted
 provisioning grants the exact public certificate fingerprint for the tenant
 and facility in `dc.studio_signer_grant`. Publication requires an active
@@ -72,8 +76,8 @@ studio_compose up -d --build keycloak control web
 
 The console binds to loopback port 8448 and Keycloak to loopback port 8543.
 The control surface uses the existing loopback port 8444. PostgreSQL stays on
-the private Compose network. The Studio fixture mounts only its dedicated
-publication signer into the control service. The fixture seeds the approved
+the private Compose network. The Studio fixture mounts its dedicated publication signer and the generated
+synthetic fixture digest allowlist into the control service. The fixture seeds the approved
 reference parser identity from the staged signed V2 package and adds four
 scoped human actors plus an account in a different tenant. The browser
 authoring path uses the actual Studio reference preview and registry APIs

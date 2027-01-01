@@ -108,6 +108,7 @@ COMMIT;""")
 
     evidence = (f"DC2|MODE=UNSOLICITED|MID=STUDIO-BROWSER-01|CMD=-|SESS={guid()}|CTX={guid()}|ISS={guid()}|REV=1"
                 f"|CORR={sha256(b'dc-studio-browser-correlation')}|STATUS=FINAL|R=15.0|L=16.000\n").encode("ascii")
+    bootstrap.write(work / "approved-fixtures.txt", sha256(evidence) + "\n")
     observations = [
         dict(position=1, code="reference.right", sourceField="R", laterality="RIGHT", valueOriginal="15.0",
              valueDecimal="15.0", decimalScale=1, unitOriginal=None),

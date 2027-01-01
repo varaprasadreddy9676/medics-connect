@@ -18,7 +18,7 @@ if phase is not None:
         FILES = (*FILES, "015_relay_handoff.sql", "017_relay_application_receipt.sql",
                  "019_relay_receipt_skew.sql", "020_relay_operator_status.sql")
     if phase >= 5:
-        FILES = (*FILES, "018_studio_registry.sql")
+        FILES = (*FILES, "018_studio_registry.sql", "021_studio_handoff_actor.sql")
 elif selection:
     raise SystemExit("Usage: ./scripts/migrate.sh [--build-02|--build-03|--build-04|--build-05]")
 print("""BEGIN;

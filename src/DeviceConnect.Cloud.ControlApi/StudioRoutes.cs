@@ -29,15 +29,11 @@ internal static partial class ControlRoutes
             }, ct);
         });
 
-        scoped.MapPost("/v1/studio/reference-preview", (HttpContext http, ReviewStore store, CancellationToken ct) =>
+        scoped.MapPost("/v1/studio/reference-preview", (HttpContext http, ReviewStore store,
+            StudioFixtureApproval approval, CancellationToken ct) =>
             Write<ReferenceStudioRequest>(http, store, "studio:preview", "HUMAN", false,
-                request => request.IsValid(), async (tx, principal, request, _) =>
-                {
-                    var parser = await ReviewStore.StudioReferenceAsync(tx, principal, request.ReferenceProfileLockSha256, ct);
-                    if (parser is null)
-                        return Reply.Error(404, "STUDIO_REFERENCE_UNAVAILABLE");
-                    return Reply.Body(200, ReferenceStudio.Preview(request.Draft, parser, request.Fixtures));
-                }, ct));
+                request => request.IsValid(), (tx, principal, request, _) =>
+                    ReviewStore.PreviewStudioAsync(tx, principal, request, approval, ct), ct));
     }
 }
 
@@ -50,6 +46,17 @@ internal sealed record ReferenceStudioRequest(string SchemaVersion, string Refer
 
 internal sealed partial class ReviewStore
 {
+    internal static async Task<Reply> PreviewStudioAsync(NpgsqlTransaction tx, Principal principal,
+        ReferenceStudioRequest request, StudioFixtureApproval approval, CancellationToken ct)
+    {
+        if (approval.Normalize(request.Fixtures) is not { } fixtures)
+            return Reply.Error(422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
+
+        var parser = await StudioReferenceAsync(tx, principal, request.ReferenceProfileLockSha256, ct);
+        return parser is not null ? Reply.Body(200, ReferenceStudio.Preview(request.Draft, parser, fixtures)) :
+            Reply.Error(404, "STUDIO_REFERENCE_UNAVAILABLE");
+    }
+
     internal static async Task<StudioReferenceParserV1?> StudioReferenceAsync(NpgsqlTransaction tx, Principal principal,
         string profile, CancellationToken ct)
     {

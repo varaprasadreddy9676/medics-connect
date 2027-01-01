@@ -101,7 +101,8 @@ export default function Studio({ api }: { api: Api }) {
             <span>{stateLabel(submitted.reasonCode)}</span></div>
           {submitted.draftSha256 && <dl className="details"><div><dt>Draft SHA-256</dt>
             <dd className="opaque">{submitted.draftSha256}</dd></div></dl>}
-          {authority.data?.scopes.includes('studio:draft') && unchanged && review && submitted.reasonCode === 'FIXTURES_MATCH' &&
+          {authority.data?.scopes.includes('studio:draft') && unchanged && review && submitted.state === 'DRAFT_ONLY' &&
+            (submitted.reasonCode === 'FIXTURES_MATCH' || submitted.reasonCode === 'FIXTURES_DIFFER') &&
             <Button variant="outlined" disabled={save.isPending || save.isSuccess} onClick={() => {
               const fingerprint = JSON.stringify(review.request)
               const key = draftKey.current?.proof === fingerprint ? draftKey.current.key : crypto.randomUUID()

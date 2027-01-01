@@ -34,7 +34,10 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 builder.Services.AddSingleton<ReviewStore>();
 if (enableStudio)
+{
+    builder.Services.AddSingleton(StudioFixtureConfiguration.Read(builder.Configuration));
     StudioPublicationSigner.AddConfigured(builder.Services, builder.Configuration);
+}
 if (enableArtifacts)
     builder.Services.AddReferenceArtifactAttachments(builder.Configuration);
 if (enableCapture)

@@ -9,7 +9,11 @@ export const studioVersionsKey = ['studio-profile-versions']
 export type StudioAuthority = { actorId: string; scopes: string[] }
 type Proof = { draftSha256: string; fixtureSetSha256: string; previewSha256: string }
 type Version = { versionId: string; profileId: string; state: string; draftSha256: string; createdAtUtc: string }
-type Detail = { versionId: string; authoredBy: string; createdAtUtc: string; proof: Proof;
+type Observation = { position: number; code: string; sourceField: string; laterality: string;
+  valueOriginal: string; valueDecimal: string; decimalScale: number; unitOriginal: string | null }
+type Fixture = { fixtureId: string; evidenceSha256: string; expectedDisposition: string; expectedObservations: Observation[] }
+type FixtureRun = { fixtureId: string; evidenceSha256: string; disposition: string; observations: Observation[]; matchesExpected: boolean }
+type Detail = { fixtures: Fixture[]; preview: { reasonCode: string; fixtures: FixtureRun[] } | null; versionId: string; authoredBy: string; createdAtUtc: string; proof: Proof;
   review: { id: string; actor: string; approved: boolean; reasonCode: string; at: string } | null;
   publication: { publicationId: string; publishedBy: string; manifestSha256: string; certificateSha256: string; publishedAtUtc: string } | null }
 type Action = { versionId: string; operation: 'review' | 'publish' | 'deployment-authorizations'; body: object; key: string }
@@ -47,6 +51,12 @@ export default function StudioRegistry({ api, authority }: { api: Api; authority
   const validReason = /^[A-Z][A-Z0-9_]{0,63}$/.test(reasonCode)
   const canReview = selected && !selected.review && authority.actorId !== selected.authoredBy &&
     authority.scopes.includes('studio:review')
+  const observed = new Map(selected?.preview?.fixtures.map(fixture => [fixture.fixtureId, fixture]))
+  const fixturesMatch = selected?.preview?.reasonCode === 'FIXTURES_MATCH' && selected.fixtures.length > 0 &&
+    observed.size === selected.fixtures.length && selected.fixtures.every(fixture => {
+      const run = observed.get(fixture.fixtureId)
+      return run?.matchesExpected === true && run.evidenceSha256 === fixture.evidenceSha256
+    })
   const canPublish = selected?.review?.approved && !selected.publication && authority.actorId !== selected.authoredBy &&
     authority.actorId !== selected.review.actor && authority.scopes.includes('studio:publish')
   const canAuthorize = selected?.publication && authority.scopes.includes('studio:deploy') &&
@@ -93,6 +103,24 @@ export default function StudioRegistry({ api, authority }: { api: Api; authority
             {' · '}{stateLabel(selected.review.reasonCode)}</dd></div>}
           {selected.publication && <div><dt>Signed manifest SHA-256</dt><dd className="opaque">{selected.publication.manifestSha256}</dd></div>}
         </dl>
+        <section aria-label="Saved fixture evidence">
+          <h3>Saved fixture evidence</h3>
+          {selected.fixtures.map(fixture => {
+            const run = observed.get(fixture.fixtureId)
+            const exact = run?.evidenceSha256 === fixture.evidenceSha256 ? run : undefined
+            return <section className="delivery-record" key={fixture.fixtureId} aria-label={`Fixture ${fixture.fixtureId}`}>
+              <div className="status-heading">
+                <span className="pill">{exact ? exact.matchesExpected ? 'Fixture verified' : 'Fixture output differs' : 'Saved output unavailable'}</span>
+              </div>
+              <dl className="details">
+                <div><dt>Fixture ID</dt><dd className="opaque">{fixture.fixtureId}</dd></div>
+                <div><dt>Evidence SHA-256</dt><dd className="opaque">{fixture.evidenceSha256}</dd></div>
+              </dl>
+              <FixtureOutput label="Expected output" disposition={fixture.expectedDisposition} observations={fixture.expectedObservations} />
+              {exact && <FixtureOutput label="Observed output" disposition={exact.disposition} observations={exact.observations} />}
+            </section>
+          })}
+        </section>
         {canReview &&
           <TextField fullWidth label="Review reason code" value={reason}
             onChange={event => setReason(event.target.value)} slotProps={{ htmlInput: { maxLength: 64, spellCheck: false } }} />}
@@ -100,8 +128,10 @@ export default function StudioRegistry({ api, authority }: { api: Api; authority
           {canReview && <>
             <Button color="error" variant="outlined" disabled={!validReason || write.isPending}
               onClick={() => submit('review', { schemaVersion: '1.0', proof: selected.proof, approve: false, reasonCode })}>Reject</Button>
-            <Button variant="contained" disabled={!validReason || write.isPending}
-              onClick={() => submit('review', { schemaVersion: '1.0', proof: selected.proof, approve: true, reasonCode })}>Approve fixtures</Button>
+            <Button variant="contained" disabled={!fixturesMatch || !validReason || write.isPending}
+              onClick={() => {
+                if (fixturesMatch) submit('review', { schemaVersion: '1.0', proof: selected.proof, approve: true, reasonCode })
+              }}>Approve fixtures</Button>
           </>}
           {canPublish && selected.review && <Button variant="contained" disabled={write.isPending}
             onClick={() => submit('publish', { schemaVersion: '1.0', reviewId: selected.review!.id, proof: selected.proof })}>Sign and publish</Button>}
@@ -113,5 +143,21 @@ export default function StudioRegistry({ api, authority }: { api: Api; authority
       {write.error && <Alert severity="error">{write.error.message}</Alert>}
       {write.data && <Alert severity="success">{stateLabel(write.data.state)}</Alert>}
     </section>
+  </div>
+}
+
+function FixtureOutput({ label, disposition, observations }: { label: string; disposition: string; observations: Observation[] }) {
+  return <div role="group" aria-label={label}>
+    <h4>{label}</h4>
+    <p>{stateLabel(disposition)}</p>
+    {observations.length === 0 ? <p>No observations</p> : <ul className="status-list">
+      {observations.map((observation, index) => <li key={`${observation.position}-${index}`}>
+        <span>{observation.position}. {stateLabel(observation.laterality)} · {observation.sourceField} · {observation.code}</span>
+        <span><strong>{observation.valueOriginal}</strong> · scale {observation.decimalScale}
+          {observation.unitOriginal && <> · {observation.unitOriginal}</>}
+          {observation.valueDecimal !== observation.valueOriginal && <> · Decimal value {observation.valueDecimal}</>}
+        </span>
+      </li>)}
+    </ul>}
   </div>
 }

@@ -7,19 +7,20 @@ using Npgsql;
 internal sealed partial class ReviewStore
 {
     internal static Task<Reply> CreateStudioVersionAsync(NpgsqlTransaction tx, Principal p,
-        ReferenceStudioRequest request, string key, CancellationToken ct) =>
-        IdempotentAsync(tx, p, "studio_create_version", key, request, async () =>
+        ReferenceStudioRequest request, string key, StudioFixtureApproval approval, CancellationToken ct)
+    {
+        if (approval.Normalize(request.Fixtures) is not { } fixtures)
+            return Task.FromResult(Reply.Error(422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED"));
+
+        return IdempotentAsync(tx, p, "studio_create_version", key, request, async () =>
         {
             var reference = await LockedStudioReferenceAsync(tx, p, request.ReferenceProfileLockSha256, ct);
             if (reference is null)
                 return Reply.Error(404, "STUDIO_REFERENCE_UNAVAILABLE");
 
-            var fixtures = request.Fixtures.OrderBy(fixture => fixture?.FixtureId, StringComparer.Ordinal).ToArray();
             var preview = ReferenceStudio.Preview(request.Draft, reference, fixtures);
             if (preview is not { State: "DRAFT_ONLY", DeterministicLockBase64: { } lockBase64, DraftSha256: { } lockHash })
                 return Reply.Error(422, preview.ReasonCode);
-            if (fixtures.Any(fixture => !SafeStudioFixture(fixture)))
-                return Reply.Error(422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
 
             var draft = Convert.FromBase64String(lockBase64);
             var fixtureBytes = JsonSerializer.SerializeToUtf8Bytes(fixtures, WireJson.Options);
@@ -38,9 +39,10 @@ internal sealed partial class ReviewStore
             await AuditAsync(tx, p, version, "STUDIO_DRAFT_CREATED", ct);
             return Reply.Body(201, new { schemaVersion = "1.0", versionId = version, state = "DRAFT", proof, preview });
         }, ct);
+    }
 
     internal static Task<Reply> ReviewStudioVersionAsync(NpgsqlTransaction tx, Principal p, Guid version,
-        StudioReviewRequest request, string key, CancellationToken ct) =>
+        StudioReviewRequest request, string key, StudioFixtureApproval approval, CancellationToken ct) =>
         IdempotentAsync(tx, p, "studio_review_version", key, new { version, request }, async () =>
         {
             await LockStudioVersionAsync(tx, p, version, ct);
@@ -51,7 +53,7 @@ internal sealed partial class ReviewStore
                 return Reply.Error(403, "STUDIO_SELF_REVIEW_FORBIDDEN");
             if (draft.Proof != request.Proof || await ReadStudioReviewAsync(tx, p, version, ct) is not null)
                 return Reply.Error(409, "STUDIO_REVIEW_CONFLICT");
-            var supported = await ReplayStudioProofAsync(tx, p, draft, ct);
+            var supported = await ReplayStudioProofAsync(tx, p, draft, approval, ct);
             if (supported is null || (request.Approve && supported.ReasonCode != "FIXTURES_MATCH"))
                 return Reply.Error(409, "STUDIO_APPROVED_FIXTURE_PROOF_REQUIRED");
 
@@ -68,7 +70,7 @@ internal sealed partial class ReviewStore
         }, ct);
 
     internal static Task<Reply> PublishStudioVersionAsync(NpgsqlTransaction tx, Principal p, Guid version,
-        StudioPublishRequest request, string key, StudioPublicationSigner? signer, CancellationToken ct) =>
+        StudioPublishRequest request, string key, StudioPublicationSigner? signer, StudioFixtureApproval approval, CancellationToken ct) =>
         IdempotentAsync(tx, p, "studio_publish_version", key, new { version, request }, async () =>
         {
             await LockStudioVersionAsync(tx, p, version, ct);
@@ -81,7 +83,7 @@ internal sealed partial class ReviewStore
                 return Reply.Error(409, "STUDIO_APPROVAL_CONFLICT");
             if (p.Actor == draft.Author || p.Actor == review.Actor)
                 return Reply.Error(403, "STUDIO_PUBLICATION_ACTOR_FORBIDDEN");
-            if ((await ReplayStudioProofAsync(tx, p, draft, ct))?.ReasonCode != "FIXTURES_MATCH")
+            if ((await ReplayStudioProofAsync(tx, p, draft, approval, ct))?.ReasonCode != "FIXTURES_MATCH")
                 return Reply.Error(409, "STUDIO_APPROVED_FIXTURE_PROOF_REQUIRED");
 
             var now = await StudioTimeAsync(tx, ct);
@@ -118,7 +120,7 @@ internal sealed partial class ReviewStore
         }, ct);
 
     internal static async Task<Reply> AuthorizeStudioHandoffAsync(NpgsqlTransaction tx, Principal p, Guid version,
-        StudioDeploymentRequest request, string key, StudioPublicationSigner? signer, CancellationToken ct)
+        StudioDeploymentRequest request, string key, StudioPublicationSigner? signer, StudioFixtureApproval approval, CancellationToken ct)
     {
         await LockStudioVersionAsync(tx, p, version, ct);
         var draft = await ReadStudioVersionAsync(tx, p, version, ct);
@@ -131,7 +133,7 @@ internal sealed partial class ReviewStore
             return Reply.Error(409, "STUDIO_DEPLOYMENT_PROOF_CONFLICT");
         if (p.Actor == draft.Author || p.Actor == review.Actor || p.Actor == publication.Actor)
             return Reply.Error(403, "STUDIO_DEPLOYMENT_ACTOR_FORBIDDEN");
-        if ((await ReplayStudioProofAsync(tx, p, draft, ct))?.ReasonCode != "FIXTURES_MATCH")
+        if ((await ReplayStudioProofAsync(tx, p, draft, approval, ct))?.ReasonCode != "FIXTURES_MATCH")
             return Reply.Error(409, "STUDIO_APPROVED_FIXTURE_PROOF_REQUIRED");
 
         var now = await StudioTimeAsync(tx, ct);
@@ -186,36 +188,6 @@ internal sealed partial class ReviewStore
         return Reply.Body(200, new { schemaVersion = "1.0", versions });
     }
 
-    private static bool SafeStudioFixture(StudioFixtureV1 fixture)
-    {
-        if (fixture.ExpectedObservations.Any(row => row is null || row.Position is not (1 or 2) ||
-            row.Code is not ("reference.right" or "reference.left") || row.SourceField is not ("R" or "L") ||
-            row.Laterality is not ("RIGHT" or "LEFT") || row.UnitOriginal is not null || row.DecimalScale is < 0 or > 6 ||
-            !SafeStudioDecimal(row.ValueOriginal) || !SafeStudioDecimal(row.ValueDecimal)))
-            return false;
-        var bytes = Convert.FromBase64String(fixture.EvidenceBase64);
-        try
-        {
-            var frame = ReferenceCaptureFrameV2.Parse(bytes);
-            return frame.Mode == ReferenceCaptureFrameV2.OnDemand ||
-                new[] { "SIM-", "SIMULATED-", "TEST-", "STUDIO-", "TWIN-" }
-                    .Any(prefix => frame.SourceMessageId.StartsWith(prefix, StringComparison.Ordinal));
-        }
-        catch (WireException)
-        {
-            return bytes.AsSpan().SequenceEqual("DC2|BAD=synthetic\n"u8);
-        }
-    }
-
-    private static bool SafeStudioDecimal(string? value)
-    {
-        if (value is not { Length: >= 1 and <= 13 })
-            return false;
-        var point = value.IndexOf('.');
-        return (point < 0 ? value.Length <= 6 : point is >= 1 and <= 6 && value.Length - point is >= 2 and <= 7) &&
-            value.Where((_, index) => index != point).All(char.IsAsciiDigit);
-    }
-
     private static object PublicationBody(Guid version, byte[] draftLock, StudioPublication publication) => new
     {
         schemaVersion = "1.0", state = "PUBLISHED", versionId = version, publicationId = publication.Id, publishedBy = publication.Actor,
@@ -245,14 +217,14 @@ internal sealed partial class ReviewStore
             DateTimeStyles.AssumeUniversal);
 
     private static async Task<StudioDraftPreviewV1?> ReplayStudioProofAsync(NpgsqlTransaction tx, Principal p,
-        StudioStoredVersion evidence, CancellationToken ct)
+        StudioStoredVersion evidence, StudioFixtureApproval approval, CancellationToken ct)
     {
         var reference = await LockedStudioReferenceAsync(tx, p, evidence.Reference, ct);
         var draft = JsonSerializer.Deserialize<StudioReferenceDraftV1>(evidence.Lock, WireJson.Options);
         var fixtures = JsonSerializer.Deserialize<StudioFixtureV1[]>(evidence.Fixtures, WireJson.Options);
-        if (reference is null || draft is null || fixtures is null)
+        if (reference is null || draft is null || approval.Normalize(fixtures) is not { } approved)
             return null;
-        var replay = ReferenceStudio.Preview(draft, reference, fixtures);
+        var replay = ReferenceStudio.Preview(draft, reference, approved);
         return replay.DraftSha256 == evidence.Proof.DraftSha256 &&
             JsonSerializer.SerializeToUtf8Bytes(replay, WireJson.Options).AsSpan().SequenceEqual(evidence.Preview) ? replay : null;
     }

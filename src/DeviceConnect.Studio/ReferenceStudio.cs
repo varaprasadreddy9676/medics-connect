@@ -92,7 +92,7 @@ public static partial class ReferenceStudio
         second is { SourceField: "R" or "L", Position: 1 or 2 } &&
         first.Position != second.Position && first.SourceField != second.SourceField;
 
-    private static byte[]? Decode(string? content)
+    internal static byte[]? Decode(string? content)
     {
         if (content is not { Length: >= 4 and <= 5464 })
             return null;

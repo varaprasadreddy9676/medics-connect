@@ -21,25 +21,26 @@ await Command("""
     GRANT dc_control TO studio_fixture_control
     """);
 foreach (var name in new[] { "001_ingress.sql", "002_parse.sql", "003_review.sql", "005_issuance.sql", "006_artifacts.sql",
-    "007_ownership.sql", "009_capture_commands.sql", "010_v2_parsing.sql", "018_studio_registry.sql" })
+    "007_ownership.sql", "009_capture_commands.sql", "010_v2_parsing.sql", "018_studio_registry.sql", "021_studio_handoff_actor.sql" })
     await Command(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, name), ct));
 
 var tenant = Guid.NewGuid();
 var facility = Guid.NewGuid();
 var foreign = Guid.NewGuid();
 var foreignFacility = Guid.NewGuid();
+var siblingFacility = Guid.NewGuid();
 const string issuer = "https://synthetic.example.invalid/studio";
 var profile = new string('1', 64);
 var approved = new StudioReferenceParserV1("dc.parser.sim-capture", "2.0.0", new string('2', 64), new string('3', 64), "2.0.0");
 await Command("""
-    INSERT INTO dc.facility (tenant_id,facility_id) VALUES (@tenant,@facility),(@foreign,@foreign_facility);
+    INSERT INTO dc.facility (tenant_id,facility_id) VALUES (@tenant,@facility),(@foreign,@foreign_facility),(@tenant,@sibling_facility);
     INSERT INTO dc.profile_lock (tenant_id,facility_id,profile_lock,plugin_id,package_version,manifest_sha256,
         parser_package_sha256,mapping_version,context_issuer)
     VALUES (@tenant,@facility,@profile,'dc.parser.sim-capture','2.0.0',@manifest,@archive,'2.0.0','urn:dc:demo:order');
     INSERT INTO dc.capture_parse_profile (tenant_id,facility_id,profile_lock,plugin_id,package_version,parser_manifest_sha256,
         parser_package_sha256,mapping_version,context_issuer)
     VALUES (@tenant,@facility,@profile,'dc.parser.sim-capture','2.0.0',@manifest,@archive,'2.0.0','urn:dc:demo:order')
-    """, ("tenant", tenant), ("facility", facility), ("foreign", foreign), ("foreign_facility", foreignFacility),
+    """, ("tenant", tenant), ("facility", facility), ("foreign", foreign), ("foreign_facility", foreignFacility), ("sibling_facility", siblingFacility),
     ("profile", profile), ("manifest", approved.ManifestSha256), ("archive", approved.ArchiveSha256));
 
 var author = await Actor("author", tenant, facility, "studio:draft", "studio:review", "studio:preview");
@@ -47,10 +48,12 @@ var reviewer = await Actor("reviewer", tenant, facility, "studio:review", "studi
 var publisher = await Actor("publisher", tenant, facility, "studio:publish", "studio:deploy");
 var deployer = await Actor("deployer", tenant, facility, "studio:deploy");
 var outsider = await Actor("outsider", foreign, foreignFacility, "studio:preview", "studio:review");
+var sibling = await Actor("sibling", tenant, siblingFacility, "studio:preview", "studio:review");
 
 await using var data = NpgsqlDataSource.Create(new NpgsqlConnectionStringBuilder(adminConnection) { Username = "studio_fixture_control" }.ConnectionString);
 var store = new ReviewStore(data);
 var original = Draft();
+var approval = new StudioFixtureApproval(original.Fixtures.Select(fixture => fixture.EvidenceSha256));
 var entered = await Create(author, original, "draft-1");
 Expect(entered, 201);
 var version = Value(entered).GetProperty("versionId").GetGuid();
@@ -64,6 +67,10 @@ Expect(await store.ScopedAsync(outsider, "studio:preview", "HUMAN",
     (tx, p) => ReviewStore.ReadStudioVersionReplyAsync(tx, p, version, ct), ct), 404, "STUDIO_VERSION_UNAVAILABLE");
 
 var self = new StudioReviewRequest("1.0", proof, true, "SYNTHETIC_FIXTURES_CONFIRMED");
+Expect(await store.ScopedAsync(sibling, "studio:preview", "HUMAN",
+    (tx, p) => ReviewStore.ReadStudioVersionReplyAsync(tx, p, version, ct), ct), 404, "STUDIO_VERSION_UNAVAILABLE");
+Expect(await Review(sibling, version, self, "cross-facility-review"), 404, "STUDIO_VERSION_UNAVAILABLE");
+Expect(await Review(outsider, version, self, "cross-tenant-review"), 404, "STUDIO_VERSION_UNAVAILABLE");
 Expect(await Review(author, version, self, "author-review"), 403, "STUDIO_SELF_REVIEW_FORBIDDEN");
 Expect(await Review(reviewer, version, self with { Proof = proof with { FixtureSetSha256 = new string('0', 64) } }, "wrong-fixture"),
     409, "STUDIO_REVIEW_CONFLICT");
@@ -87,6 +94,38 @@ var unsupported = original with
         EvidenceSha256 = WireJson.Sha256(foreignSample), ExpectedDisposition = "INVALID_REFERENCE_FRAME", ExpectedObservations = [] }]
 };
 Expect(await Create(author, unsupported, "unsupported-evidence"), 422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
+
+var commandId = Guid.NewGuid();
+var injected = new[]
+{
+    new ReferenceCaptureFrameV2(ReferenceCaptureFrameV2.OnDemand, ReferenceCaptureFrameV2.SourceIdForCommand(commandId), commandId,
+        Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1, new string('4', 64), "FINAL", "15.0", "16.00").Encode(),
+    new ReferenceCaptureFrameV2(ReferenceCaptureFrameV2.Unsolicited, "STUDIO-CALLER-ASSERTION", null,
+        Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1, new string('4', 64), "FINAL", "15.0", "16.00").Encode()
+};
+foreach (var (bytes, index) in injected.Select((value, index) => (value, index)))
+{
+    var unapproved = original with
+    {
+        Fixtures = [original.Fixtures[0] with
+        {
+            EvidenceBase64 = Convert.ToBase64String(bytes), EvidenceSha256 = WireJson.Sha256(bytes)
+        }]
+    };
+    Expect(await store.ScopedAsync(author, "studio:preview", "HUMAN",
+        (tx, p) => ReviewStore.PreviewStudioAsync(tx, p, unapproved, approval, ct), ct), 422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
+    Expect(await Create(author, unapproved, $"unapproved-fixture-{index}"), 422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
+}
+
+var forgedDigest = original with
+{
+    Fixtures = [original.Fixtures[0] with { EvidenceBase64 = Convert.ToBase64String(injected[0]) }]
+};
+Expect(await Create(author, forgedDigest, "forged-approved-digest"), 422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
+Expect(await store.ScopedAsync(author, "studio:preview", "HUMAN",
+    (tx, p) => ReviewStore.PreviewStudioAsync(tx, p, original, new StudioFixtureApproval([]), ct), ct),
+    422, "STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
+
 
 var acceptedReview = await Review(reviewer, version, self, "review-1");
 Expect(acceptedReview, 201);
@@ -142,6 +181,34 @@ try
     Expect(await Deploy(publisher, deployment, "own-deployment", signer), 403, "STUDIO_DEPLOYMENT_ACTOR_FORBIDDEN");
     Expect(await Deploy(deployer, deployment with { ManifestSha256 = new string('0', 64) }, "other-proof", signer),
         409, "STUDIO_DEPLOYMENT_PROOF_CONFLICT");
+    foreach (var previousActor in new[] { author, reviewer, publisher })
+    {
+        await using var scopedConnection = await data.OpenConnectionAsync(ct);
+        await using var narrowTransaction = await scopedConnection.BeginTransactionAsync(ct);
+        await using var direct = new NpgsqlCommand("""
+            SELECT set_config('dc.tenant_id',@tenant::text,true),set_config('dc.facility_id',@facility::text,true);
+            INSERT INTO dc.studio_deployment_handoff (tenant_id,facility_id,version_id,handoff_id,publication_id,
+                manifest_sha256,requested_by,created_at,expires_at)
+            SELECT p.tenant_id,p.facility_id,p.version_id,gen_random_uuid(),p.publication_id,p.manifest_sha256,
+                CASE @actor WHEN 'author' THEN p.authored_by WHEN 'reviewer' THEN p.reviewed_by ELSE p.published_by END,
+                instant,instant+interval '1 minute'
+            FROM dc.studio_profile_publication p CROSS JOIN (SELECT clock_timestamp() AS instant) t
+            WHERE p.version_id=@version;
+            """, scopedConnection, narrowTransaction);
+        direct.Parameters.AddWithValue("tenant", tenant);
+        direct.Parameters.AddWithValue("facility", facility);
+        direct.Parameters.AddWithValue("version", version);
+        direct.Parameters.AddWithValue("actor", previousActor.Subject);
+        try
+        {
+            await direct.ExecuteNonQueryAsync(ct);
+            throw new InvalidOperationException("The database allowed an involved Studio actor to authorize handoff.");
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.CheckViolation &&
+            ex.ConstraintName == "studio_handoff_independent_actor")
+        {
+        }
+    }
     var handoff = await Deploy(deployer, deployment, "deploy-1", signer);
     Expect(handoff, 201);
     var handoffReplay = await Deploy(deployer, deployment, "deploy-1", signer);
@@ -168,15 +235,15 @@ finally
 Console.WriteLine("PASS scoped draft, exact fixture review, independent signed publication, protected handoff and replay.");
 
 Task<Reply> Create(TokenActor actor, ReferenceStudioRequest body, string key) =>
-    store.ScopedAsync(actor, "studio:draft", "HUMAN", (tx, p) => ReviewStore.CreateStudioVersionAsync(tx, p, body, key, ct), ct);
+    store.ScopedAsync(actor, "studio:draft", "HUMAN", (tx, p) => ReviewStore.CreateStudioVersionAsync(tx, p, body, key, approval, ct), ct);
 Task<Reply> Review(TokenActor actor, Guid id, StudioReviewRequest body, string key) =>
-    store.ScopedAsync(actor, "studio:review", "HUMAN", (tx, p) => ReviewStore.ReviewStudioVersionAsync(tx, p, id, body, key, ct), ct);
+    store.ScopedAsync(actor, "studio:review", "HUMAN", (tx, p) => ReviewStore.ReviewStudioVersionAsync(tx, p, id, body, key, approval, ct), ct);
 Task<Reply> Publish(TokenActor actor, StudioPublishRequest body, string key, StudioPublicationSigner? signer) =>
     store.ScopedAsync(actor, "studio:publish", "HUMAN",
-        (tx, p) => ReviewStore.PublishStudioVersionAsync(tx, p, version, body, key, signer, ct), ct);
+        (tx, p) => ReviewStore.PublishStudioVersionAsync(tx, p, version, body, key, signer, approval, ct), ct);
 Task<Reply> Deploy(TokenActor actor, StudioDeploymentRequest body, string key, StudioPublicationSigner? signer) =>
     store.ScopedAsync(actor, "studio:deploy", "HUMAN",
-        (tx, p) => ReviewStore.AuthorizeStudioHandoffAsync(tx, p, version, body, key, signer, ct), ct);
+        (tx, p) => ReviewStore.AuthorizeStudioHandoffAsync(tx, p, version, body, key, signer, approval, ct), ct);
 
 ReferenceStudioRequest Draft()
 {

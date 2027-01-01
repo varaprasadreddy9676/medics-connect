@@ -87,17 +87,31 @@ async function withActor(role, run) {
 }
 
 let version;
+let mismatch;
+const mismatchProfile = fixture.profileId + '-mismatch';
 let review;
 let publication;
 
-async function selectVersion(page) {
-  const detail = responseFor(page, versions + '/' + version.versionId, 'GET');
-  await page.getByRole('button', { name: new RegExp(fixture.profileId.replaceAll('.', '\\.')) }).click();
+async function selectVersion(page, target = version, profileId = fixture.profileId) {
+  const detail = responseFor(page, versions + '/' + target.versionId, 'GET');
+  await page.getByRole('button').filter({ has: page.getByText(profileId, { exact: true }) }).click();
   const evidence = await successful(detail, 200);
-  assert.equal(evidence.versionId, version.versionId);
-  assert.deepEqual(evidence.proof, version.proof);
-  await page.getByText(version.versionId, { exact: true }).waitFor();
+  assert.equal(evidence.versionId, target.versionId);
+  assert.deepEqual(evidence.proof, target.proof);
+  await page.getByText(target.versionId, { exact: true }).waitFor();
   return evidence;
+}
+
+async function expectFixtureEvidence(page, expectedLeft, matchStatus) {
+  const evidence = page.getByRole('region', { name: 'Saved fixture evidence', exact: true });
+  const savedFixture = evidence.getByRole('region', { name: `Fixture ${fixture.fixtures[0].fixtureId}`, exact: true });
+  await savedFixture.getByText(matchStatus, { exact: true }).waitFor();
+  for (const [label, left] of [['Expected output', expectedLeft], ['Observed output', '16.000']]) {
+    const side = savedFixture.getByRole('group', { name: label, exact: true });
+    await side.getByText('Reference parsed', { exact: true }).waitFor();
+    await side.getByText('15.0', { exact: true }).waitFor();
+    await side.getByText(left, { exact: true }).waitFor();
+  }
 }
 
 await withActor('author', async page => {
@@ -120,9 +134,30 @@ await withActor('author', async page => {
   const evidence = await selectVersion(page);
   assert.equal(evidence.authoredBy, fixture.accounts.author.actorId);
   assert.equal(await page.getByRole('button', { name: 'Approve fixtures', exact: true }).count(), 0);
+
+  const mismatchingFixtures = structuredClone(fixture.fixtures);
+  Object.assign(mismatchingFixtures[0].expectedObservations[1], { valueOriginal: '16.00', valueDecimal: '16.00', decimalScale: 2 });
+  await page.getByRole('textbox', { name: /^Draft profile ID(?:\s*\*)?$/ }).fill(mismatchProfile);
+  await page.getByRole('textbox', { name: /^Synthetic fixture JSON(?:\s*\*)?$/ }).fill(JSON.stringify(mismatchingFixtures));
+  const mismatchPreview = responseFor(page, studio + '/reference-preview', 'POST');
+  await page.getByRole('button', { name: 'Run fixture preview', exact: true }).click();
+  assert.equal((await successful(mismatchPreview, 200)).reasonCode, 'FIXTURES_DIFFER');
+  const savedMismatch = responseFor(page, versions, 'POST');
+  await page.getByRole('button', { name: 'Save draft for review', exact: true }).click();
+  mismatch = await successful(savedMismatch, 201);
+  assert.equal(mismatch.state, 'DRAFT');
 });
 await withActor('reviewer', async page => {
+  await selectVersion(page, mismatch, mismatchProfile);
+  await expectFixtureEvidence(page, '16.00', 'Fixture output differs');
+  await page.getByLabel('Review reason code', { exact: true }).fill('SYNTHETIC_FIXTURE_DIFFERS');
+  assert.equal(await page.getByRole('button', { name: 'Approve fixtures', exact: true }).isEnabled(), false);
+  const rejected = responseFor(page, versions + '/' + mismatch.versionId + '/review', 'POST');
+  await page.getByRole('button', { name: 'Reject', exact: true }).click();
+  assert.equal((await successful(rejected, 201)).state, 'REJECTED');
+
   await selectVersion(page);
+  await expectFixtureEvidence(page, '16.000', 'Fixture verified');
   await page.getByLabel('Review reason code', { exact: true }).fill('SYNTHETIC_FIXTURE_VERIFIED');
   const reviewed = responseFor(page, versions + '/' + version.versionId + '/review', 'POST');
   await page.getByRole('button', { name: 'Approve fixtures', exact: true }).click();

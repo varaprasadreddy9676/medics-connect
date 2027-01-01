@@ -339,7 +339,7 @@ jobs:
               cat /tmp/history-report.json' | tee "$RUNNER_TEMP/device-connect-history-restore.log"
   studio-reference:
     name: Build 05 manual Studio and signed publication browser proof
-    if: inputs.selection == 'build-05-studio-web'
+    if: inputs.selection == 'build-05-studio-web' || inputs.selection == 'all' || startsWith(github.ref, 'refs/tags/build-05-checkpoint-')
     runs-on: ubuntu-24.04
     timeout-minutes: 26
     env:

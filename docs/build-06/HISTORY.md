@@ -61,3 +61,16 @@ The seeder generates no uploaded artifact objects. Its rate measures fixture
 generation. The 10M run, 24-hour sustained ingress, concurrent artifacts,
 archive/legal holds, live UI latency, full-system RPO/RTO and deployment costs
 require their own evidence.
+
+## Hosted subset results
+
+| Reference run | Measured result |
+| --- | --- |
+| PostgreSQL 18 on GitHub Ubuntu 24.04, `74913c5` | All 1,000 raw rows reconciled across four tenants. Five warm SQL query p95s ranged from 0.033 to 0.172 ms. Application tables and indexes used 6,176.77 bytes per raw record in this small fixture. [History run](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53124026281/job/164505527035) |
+| Same runner environment, `076c593` | A 10,000-row fixture produced a 6,571,678-byte dump in 0.264 s. Restore took 0.969 s, or 1.420 s through verification. Streaming checks matched every row in 27 tables. The restored unscoped ingress role saw zero raw rows. [Restore run](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53124247545/job/164506225302) |
+
+The small-fixture storage ratio includes fixed allocation costs. Use it as a
+measurement of this fixture only. The database restore used a second database
+within the disposable cluster. The full disaster-recovery drill still requires
+independent infrastructure, an older recovery point and reconciliation with
+object storage and edge and relay state.

@@ -24,7 +24,7 @@ public static class StudioSuggestions
 {
     public static async Task<StudioSuggestionV1> ProposeAsync(StudioReferenceDraftV1 baseline,
         StudioReferenceParserV1 approvedReference, IReadOnlyList<StudioFixtureV1> fixtures,
-        StudioSuggestionGrant? grant, IStudioDraftProvider? provider, TimeProvider clock,
+        StudioSuggestionGrant? grant, IStudioDraftProvider? provider, StudioFixtureApproval approval, TimeProvider clock,
         CancellationToken cancellationToken)
     {
         if (provider is null)
@@ -35,7 +35,10 @@ public static class StudioSuggestions
             grant.RequestsAlreadyCommitted >= grant.DailyRequestLimit)
             return Held("STUDIO_PROVIDER_NOT_APPROVED");
 
-        var prior = ReferenceStudio.Preview(baseline, approvedReference, fixtures);
+        if (approval.Normalize(fixtures) is not { } exactFixtures)
+            return Held("STUDIO_SYNTHETIC_FIXTURE_REQUIRED");
+
+        var prior = ReferenceStudio.Preview(baseline, approvedReference, exactFixtures);
         if (prior.State != "DRAFT_ONLY" || prior.Fixtures.All(fixture => fixture.Disposition != "REFERENCE_PARSED"))
             return Held("STUDIO_REFERENCE_BASELINE_UNAVAILABLE");
 
@@ -70,7 +73,7 @@ public static class StudioSuggestions
 
         var draft = baseline with { Fields = [new(proposal.FirstField, 1), new(proposal.FirstField == "R" ? "L" : "R", 2)] };
         return new("DRAFT_ONLY", "STUDIO_SUGGESTION_REVIEW_REQUIRED", draft,
-            ReferenceStudio.Preview(draft, approvedReference, fixtures));
+            ReferenceStudio.Preview(draft, approvedReference, exactFixtures));
     }
 
     private static StudioSuggestionV1 Held(string code) => new("HELD", code, null, null);

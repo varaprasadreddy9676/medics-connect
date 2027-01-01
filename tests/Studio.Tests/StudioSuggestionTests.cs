@@ -12,7 +12,7 @@ public sealed class StudioSuggestionTests
         var data = Fixture();
         var provider = new FixtureProvider("""{"schemaVersion":"1.0","firstField":"L","reasonCode":"REFERENCE_LEFT_FIRST"}""");
         var result = await StudioSuggestions.ProposeAsync(data.Draft, data.Draft.Parser, [data.Fixture], Grant(),
-            provider, TimeProvider.System, TestContextToken);
+            provider, Approved(data.Fixture), TimeProvider.System, TestContextToken);
         Assert.Equal("DRAFT_ONLY", result.State);
         Assert.Equal("STUDIO_SUGGESTION_REVIEW_REQUIRED", result.Code);
         Assert.Equal("L", result.Draft!.Fields[0].SourceField);
@@ -39,7 +39,7 @@ public sealed class StudioSuggestionTests
         })
         {
             var result = await StudioSuggestions.ProposeAsync(data.Draft, data.Draft.Parser, [data.Fixture], grant,
-                configured, TimeProvider.System, TestContextToken);
+                configured, Approved(data.Fixture), TimeProvider.System, TestContextToken);
             Assert.Equal(code, result.Code);
         }
         Assert.Null(provider.Request);
@@ -54,10 +54,23 @@ public sealed class StudioSuggestionTests
     {
         var data = Fixture();
         var result = await StudioSuggestions.ProposeAsync(data.Draft, data.Draft.Parser, [data.Fixture], Grant(),
-            new FixtureProvider(output), TimeProvider.System, TestContextToken);
+            new FixtureProvider(output), Approved(data.Fixture), TimeProvider.System, TestContextToken);
         Assert.Equal("STUDIO_PROVIDER_RESPONSE_INVALID", result.Code);
         Assert.Null(result.Draft);
     }
+
+    [Fact]
+    public async Task WellFormedUnapprovedFixtureNeverInvokesProvider()
+    {
+        var data = Fixture();
+        var provider = new FixtureProvider("{}");
+        var result = await StudioSuggestions.ProposeAsync(data.Draft, data.Draft.Parser, [data.Fixture], Grant(),
+            provider, new StudioFixtureApproval([]), TimeProvider.System, TestContextToken);
+        Assert.Equal("STUDIO_SYNTHETIC_FIXTURE_REQUIRED", result.Code);
+        Assert.Null(provider.Request);
+    }
+
+    private static StudioFixtureApproval Approved(StudioFixtureV1 fixture) => new([fixture.EvidenceSha256]);
 
     private static CancellationToken TestContextToken => CancellationToken.None;
 
