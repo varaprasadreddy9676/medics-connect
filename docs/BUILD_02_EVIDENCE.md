@@ -1,0 +1,16 @@
+# Build 02 evidence
+
+| Environment and source | Executed evidence |
+|---|---|
+| macOS 26.2 ARM64, `0cabbb5` | The phase batch passed 41 automated cases for signed ownership, capture transport, parser packaging, artifacts, and technical policy. A separate run of the 13 ready-file tests passed. |
+| macOS ARM64 and PostgreSQL 18, `0cabbb5` | The historical recovery HTTPS smoke covered distinct approvals, immutable historical receipt reconciliation, quarantined import, conflict rollback and revocation. |
+| macOS ARM64 and PostgreSQL 18, `0cabbb5` | Artifact metadata and stage cleanup passed with an isolated deterministic object fixture. The older database snapshot test preserved the object while its receipt was unresolved. Real S3 and ClamAV runtime remain unverified. |
+| macOS ARM64 and PostgreSQL 18, `345e465` | The targeted enrollment rerun passed scoped grants, nonce-bound CSR, malformed input refusal, atomic concurrent exact replay, rotation, revocation and storage permissions. |
+| macOS ARM64 and PostgreSQL 18, `345e465` | The targeted capture-worker rerun passed raw and receipt commits, independent gRPC parser, fenced leases, exact technical decisions, canonical result digest and destination cursor isolation, and preserved source holds. The test fixture now uses the required on-demand message ID. |
+
+Reproduce local cases with the [Build 02 batch](../scripts/test-build-02.sh).
+A selection runs one failing smoke after a fix. The separate
+[hosted HTTPS probe](../tests/CaptureReference.Smoke/README.md) exercises
+Keycloak, mutual TLS, the reference TCP simulator and the isolated parser
+runtime. Interactive Windows, signed installer installation and physical
+device qualification each require target evidence.
