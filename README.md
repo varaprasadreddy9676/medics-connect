@@ -46,6 +46,22 @@ The hosted phase workflow adds Linux Compose and native Windows service checks.
 
 ## Windows pilot handoff
 
+Before signing, run the preflight in elevated PowerShell 7.4 or later on a
+fresh disposable Windows x64 VM using the SDK in `global.json`. Supply the
+pilot's capture rate and backlog window:
+
+```powershell
+./scripts/test-windows-pilot-preflight.ps1 -DisposableWindowsHost `
+  -CaptureRate 0.05 -OfflineHours 72 -EvidenceDirectory ./artifacts/windows-preflight
+```
+
+The example inputs are synthetic. The command runs capture regressions, V2
+spool sizing, the native enrollment probe, and installed-service restart and
+retention checks. It records the source revision and each stage's result in
+`windows-pilot-preflight.json`, and saves a separate spool report. The
+installed-service stage leaves its synthetic journal on disk to prove retention.
+Use another fresh VM for the signed installer check.
+
 On the Windows x64 signing workstation, use the SDK in `global.json`, the
 approved public assignment-authority certificate, authorized WiX 7 build
 access and an authorized Windows SDK signing tool. The installer publishes
