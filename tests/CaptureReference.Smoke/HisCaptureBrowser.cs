@@ -14,6 +14,8 @@ internal sealed class HisCaptureBrowser(Process process, HisCaptureBrowser.Captu
             RedirectStandardInput = true,
             RedirectStandardOutput = true
         };
+        // Playwright's route.fetch uses Node's TLS store. Chromium trusts the same fixture CA through NSS.
+        start.Environment["NODE_EXTRA_CA_CERTS"] = Path.GetFullPath(".dev/pki/tls-ca.pem");
         var child = Process.Start(start) ?? throw new InvalidOperationException("Reference HIS browser did not start.");
         try
         {

@@ -72,6 +72,7 @@ try {
   // The actual upstream must commit before the browser loses its response.
   const captureRoute = new RegExp('^https://localhost:8448' + endpoint + '(?:[?].*)?$');
   let dropped;
+  let fault = 'no committed response';
   await page.route(captureRoute, async route => {
     try {
       assert.equal(route.request().method(), 'POST');
@@ -82,13 +83,15 @@ try {
         body: route.request().postDataJSON(),
         key: route.request().headers()['idempotency-key'],
       };
+    } catch (error) {
+      fault = /^[A-Z_]{1,64}$/.test(error?.code ?? '') ? error.code : 'fixture request failed';
     } finally {
       await route.abort('failed');
     }
   }, { times: 1 });
   await page.getByRole('button', { name: 'Request capture', exact: true }).click();
   await page.getByText('The command response is unavailable. Retry the same action to reconcile it.').waitFor();
-  assert.ok(dropped?.key);
+  assert.ok(dropped?.key, `The response-loss fixture could not verify the committed response (${fault}).`);
   await page.getByRole('link', { name: 'Operations', exact: true }).click();
   await page.getByRole('heading', { name: 'Operations', exact: true }).waitFor();
   await page.getByRole('link', { name: 'Reference HIS capture', exact: true }).click();
