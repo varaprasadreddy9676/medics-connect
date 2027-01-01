@@ -87,13 +87,19 @@ wait_for_sqlite staged
 [[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_application_receipt')" == "0" ]]
 
 step=network-isolation
-docker inspect -f '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$cloud" > "$scratch/cloud-networks"
-docker inspect -f '{{range $name, $value := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$receiver" > "$scratch/target-networks"
-[[ -s "$scratch/cloud-networks" && -s "$scratch/target-networks" ]]
-if grep -Fxf "$scratch/cloud-networks" "$scratch/target-networks" >/dev/null; then
-    printf '%s\n' 'Cloud and receiver share a network.' >&2
-    exit 1
-fi
+docker inspect --format '{{json .NetworkSettings.Networks}}' "$cloud" > "$scratch/cloud-networks.json"
+docker inspect --format '{{json .NetworkSettings.Networks}}' "$receiver" > "$scratch/target-networks.json"
+python3 - "$scratch" <<'NETWORKS'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+cloud = set(json.loads((root / "cloud-networks.json").read_text()))
+target = set(json.loads((root / "target-networks.json").read_text()))
+if not cloud or not target or cloud & target:
+    raise SystemExit("Cloud and receiver must have nonempty disjoint network memberships.")
+NETWORKS
 timeout 15 docker run --rm --network "container:$cloud" --cap-drop ALL --security-opt no-new-privileges \
     --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" --entrypoint dotnet "$receiver_image" \
     /app/DeviceConnect.Consumer.RelayReference.dll --assert-isolated 172.29.246.10
