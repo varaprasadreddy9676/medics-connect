@@ -1,0 +1,79 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using DeviceConnect.Contracts;
+
+namespace DeviceConnect.Edge.Core;
+
+public sealed record Assignment(
+    bool SyntheticOnly, Guid TenantId, Guid GatewayId, Guid AssignmentId, long Generation, Guid DeviceId,
+    string ProfileLockSha256, DateTimeOffset NotBeforeUtc, DateTimeOffset ExpiresAtUtc,
+    Uri CloudOrigin, string GatewayCertificateSha256, int? TcpPort = null, SerialSettings? Serial = null)
+{
+    public LaneIdentity Lane => new(TenantId, GatewayId, AssignmentId, Generation, DeviceId, ProfileLockSha256);
+
+    public static Assignment Read(string directory)
+    {
+        using var authority = X509CertificateLoader.LoadCertificate(ReadBounded(directory, "assignment-authority.cer", 8192));
+        var bytes = ReadBounded(directory, "assignment.json", 16_384);
+        var signature = new SignedCms(new ContentInfo(bytes), detached: true);
+        signature.Decode(ReadBounded(directory, "assignment.p7s", 16_384));
+        var now = DateTimeOffset.UtcNow;
+        if (signature.SignerInfos.Count != 1 || signature.SignerInfos[0].Certificate is not { } signer ||
+            !CryptographicOperations.FixedTimeEquals(signer.GetCertHash(HashAlgorithmName.SHA256),
+                authority.GetCertHash(HashAlgorithmName.SHA256)) ||
+            signature.SignerInfos[0].DigestAlgorithm.Value is not
+                ("2.16.840.1.101.3.4.2.1" or "2.16.840.1.101.3.4.2.2" or "2.16.840.1.101.3.4.2.3") ||
+            authority.Extensions.OfType<X509KeyUsageExtension>().SingleOrDefault() is not { } authorityUsage ||
+            !authorityUsage.KeyUsages.HasFlag(X509KeyUsageFlags.DigitalSignature) ||
+            now.UtcDateTime < authority.NotBefore.ToUniversalTime() ||
+            now.UtcDateTime >= authority.NotAfter.ToUniversalTime())
+            throw new CryptographicException("Assignment signer is not authorized.");
+        signature.CheckSignature(verifySignatureOnly: true);
+
+        var assignment = JsonSerializer.Deserialize<Assignment>(bytes, WireJson.Options)
+            ?? throw new InvalidDataException("Assignment body is missing.");
+        assignment.Validate(now);
+        var lockBytes = ReadBounded(directory, "profile-lock.json", 65_536);
+        if (!MatchesDigest(lockBytes, assignment.ProfileLockSha256))
+            throw new CryptographicException("Profile lock is not bound to the assignment.");
+        return assignment;
+    }
+
+    private static bool MatchesDigest(byte[] bytes, string expected) =>
+        CryptographicOperations.FixedTimeEquals(SHA256.HashData(bytes), Convert.FromHexString(expected));
+
+    private void Validate(DateTimeOffset now)
+    {
+        if (!SyntheticOnly || TenantId == Guid.Empty || GatewayId == Guid.Empty || AssignmentId == Guid.Empty ||
+            DeviceId == Guid.Empty || Generation < 1 || !WireJson.IsDigest(ProfileLockSha256) || !WireJson.IsDigest(GatewayCertificateSha256) ||
+            NotBeforeUtc.Offset != TimeSpan.Zero || ExpiresAtUtc.Offset != TimeSpan.Zero ||
+            NotBeforeUtc > now || ExpiresAtUtc <= now || ExpiresAtUtc - NotBeforeUtc > TimeSpan.FromDays(7) ||
+            CloudOrigin is null || !CloudOrigin.IsAbsoluteUri || CloudOrigin.Scheme != Uri.UriSchemeHttps ||
+            CloudOrigin.AbsolutePath != "/" || CloudOrigin.UserInfo.Length != 0 || CloudOrigin.Query.Length != 0 ||
+            CloudOrigin.Fragment.Length != 0 || TcpPort.HasValue == (Serial is not null) ||
+            (TcpPort is { } port && port is < 1 or > 65_535) ||
+            (Serial is { } serial && !serial.IsValid()))
+            throw new InvalidDataException("Assignment fields exceed the Build 01 service policy.");
+    }
+
+    private static byte[] ReadBounded(string directory, string file, int limit)
+    {
+        using var input = new FileStream(Path.Combine(directory, file), FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (input.Length < 1 || input.Length > limit)
+            throw new InvalidDataException("Assignment input crosses size bound.");
+        byte[] bytes = new byte[(int)input.Length];
+        input.ReadExactly(bytes);
+        return bytes;
+    }
+}
+
+public sealed record SerialSettings(string PortName, int BaudRate, int DataBits, int Parity, int StopBits)
+{
+    public bool IsValid() => PortName is not null &&
+        Regex.IsMatch(PortName, @"\ACOM[1-9][0-9]{0,3}\z", RegexOptions.NonBacktracking) &&
+        BaudRate is >= 300 and <= 115_200 && DataBits is >= 7 and <= 8 &&
+        Parity is >= 0 and <= 4 && StopBits is 1 or 2;
+}
