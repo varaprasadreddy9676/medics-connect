@@ -33,9 +33,17 @@ internal sealed class HisCaptureBrowser(Process process, HisCaptureBrowser.Captu
         }
     }
 
-    internal async Task VerifyCompletionAsync(CancellationToken ct)
+    internal async Task VerifyUnavailableAsync(CancellationToken ct)
     {
         await process.StandardInput.WriteLineAsync("verify-completion".AsMemory(), ct);
+        await process.StandardInput.FlushAsync(ct);
+        if (await process.StandardOutput.ReadLineAsync(ct) != "unavailable")
+            throw new InvalidDataException("The real Reference HIS browser did not verify pre-approval refusal.");
+    }
+
+    internal async Task VerifyResultAsync(JsonElement expected, CancellationToken ct)
+    {
+        await process.StandardInput.WriteLineAsync(expected.GetRawText().AsMemory(), ct);
         process.StandardInput.Close();
         var evidenceLine = await process.StandardOutput.ReadLineAsync(ct);
         await process.WaitForExitAsync(ct);
@@ -55,5 +63,5 @@ internal sealed class HisCaptureBrowser(Process process, HisCaptureBrowser.Captu
         }
     }
 
-    internal sealed record CaptureEvidence(JsonElement Command, RequestCaptureV2 Body, string IdempotencyKey);
+    internal sealed record CaptureEvidence(JsonElement Command, RequestCaptureV2 Body, string IdempotencyKey, Guid CancelledCommandId);
 }

@@ -130,12 +130,42 @@ try {
   const idempotencyKey = second.request().headers()['idempotency-key'];
   assert.ok(idempotencyKey);
   // Only synthetic command metadata returns to the existing gateway fixture. Keep browser credentials in Chromium.
-  process.stdout.write(JSON.stringify({ command, body, idempotencyKey }) + '\n');
+  process.stdout.write(JSON.stringify({ command, body, idempotencyKey, cancelledCommandId: cancelled.commandId }) + '\n');
   assert.equal((await messages.next()).value, 'verify-completion');
+  const resultPath = `${endpoint}/${command.commandId}/result`;
+  const beforeApproval = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.origin === origin && url.pathname === resultPath && response.request().method() === 'GET';
+  });
   const completed = await action('Refresh status', 'GET', `${endpoint}/${command.commandId}`, 200);
   assert.deepEqual(await completed.json(), { ...command, state: 'COMPLETED', version: 5, deadlineElapsed: false });
   await status.getByText('Completed', { exact: true }).waitFor();
   await status.getByText(command.commandId, { exact: true }).waitFor();
+  const unavailable = await beforeApproval;
+  assert.equal(unavailable.status(), 404);
+  assert.equal((await unavailable.json()).code, 'NOT_FOUND');
+  const result = page.getByRole('region', { name: 'Eligible capture result' });
+  await result.getByText('No eligible result is available for this command yet.', { exact: true }).waitFor();
+  assert.equal(await result.getByRole('table').count(), 0);
+  process.stdout.write('unavailable\n');
+
+  const expected = JSON.parse((await messages.next()).value);
+  assert.equal(expected.commandId, command.commandId);
+  const published = await action('Check eligible result', 'GET', resultPath, 200);
+  assert.deepEqual(await published.json(), expected);
+  await result.getByText('Eligible result available.', { exact: true }).waitFor();
+  await result.getByText(expected.resultId, { exact: true }).waitFor();
+  await result.getByText(expected.representationSha256, { exact: true }).waitFor();
+  const observations = result.getByRole('table', { name: 'Original capture observations' });
+  assert.equal(await observations.getByRole('row').count(), expected.observations.length + 1);
+  for (const observation of expected.observations) {
+    const row = observations.getByRole('row').filter({ has: page.getByRole('cell', {
+      name: observation.sourceField, exact: true,
+    }) });
+    for (const value of [observation.laterality, observation.valueOriginal, observation.unitProfileDeclared ?? 'Unspecified']) {
+      await row.getByRole('cell', { name: value, exact: true }).waitFor();
+    }
+  }
   process.stdout.write('confirmed\n');
 } finally {
   input.close();

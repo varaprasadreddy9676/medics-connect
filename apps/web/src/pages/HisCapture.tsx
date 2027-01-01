@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Alert, Button, Paper, Stack, TextField, Typography } from '@mui/material'
 import { ApiError, stateLabel, type Api } from '../api'
+import HisCaptureResult from './HisCaptureResult'
 import { canonicalId, emptyFields, fields, readCommand, readState, requestFields, storageKey, unresolved, validFields,
   type CaptureState, type Command, type Fields } from './HisCaptureState'
 
@@ -20,6 +21,7 @@ export default function HisCapture({ api, scope }: { api: Api; scope: string | n
   const { command, pending } = state
   const locked = !storage || busy
   const ongoing = unresolved(command)
+  const completedId = !locked && !pending && command?.state === 'COMPLETED' ? command.commandId : undefined
 
   useEffect(() => {
     let disposed = false
@@ -157,6 +159,7 @@ export default function HisCapture({ api, scope }: { api: Api; scope: string | n
           disabled={locked || Boolean(pending)} onClick={() => cancel(command)}>Cancel request</Button>}
       </Stack>
     </Paper>
+    <HisCaptureResult key={completedId} api={api} commandId={completedId} />
     <Alert severity="info">Result delivery, artifact preview, and receiving-system Save are unavailable in this capture view.</Alert>
   </Stack>
 }

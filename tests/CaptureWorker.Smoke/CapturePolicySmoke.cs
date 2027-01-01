@@ -7,11 +7,12 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
 {
     private const string TokenIssuer = "https://id.test.invalid/realms/capture";
     private const string Subject = "synthetic-reviewer";
+    private const string OtherOperator = "synthetic-other-operator";
     private const string Consumer = "synthetic-capture-consumer";
     private readonly Guid _destination = Guid.NewGuid();
     private readonly Guid _foreignDestination = Guid.NewGuid();
     private readonly CaptureWorkerScope _foreign = new(Guid.NewGuid(), Guid.NewGuid());
-    private TokenActor Human => new(TokenIssuer, Subject, ["technical:review", "technical:approve"], scope.FacilityId);
+    private TokenActor Human => new(TokenIssuer, Subject, ["technical:review", "technical:approve", "capture:request"], scope.FacilityId);
     private (string Name, object Value)[] Scope(params (string Name, object Value)[] values) =>
         [("tenant", scope.TenantId), ("facility", scope.FacilityId), .. values];
 
@@ -21,15 +22,17 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
         VALUES (@tenant,@facility,@destination,true,true,'https://example.invalid/','synthetic-reference'),
             (@foreign_tenant,@foreign_facility,@foreign_destination,true,true,'https://example.invalid/','synthetic-reference');
         INSERT INTO dc.control_principal (tenant_id,facility_id,actor_id,issuer,subject,actor_kind,allowed_scopes)
-        VALUES (@tenant,@facility,@actor,@issuer,@subject,'HUMAN',ARRAY['technical:review','technical:approve']),
-            (@foreign_tenant,@foreign_facility,@foreign_actor,@issuer,@subject,'HUMAN',ARRAY['technical:review','technical:approve']);
+        VALUES (@tenant,@facility,@actor,@issuer,@subject,'HUMAN',ARRAY['technical:review','technical:approve','capture:request']),
+            (@tenant,@facility,@other_actor,@issuer,@other_operator,'HUMAN',ARRAY['capture:request']),
+            (@foreign_tenant,@foreign_facility,@foreign_actor,@issuer,@subject,'HUMAN',ARRAY['technical:review','technical:approve','capture:request']);
         INSERT INTO dc.control_principal (tenant_id,facility_id,actor_id,issuer,subject,actor_kind,allowed_scopes,destination_id)
         VALUES (@tenant,@facility,@consumer_actor,@issuer,@consumer_subject,'DESTINATION_CLIENT',ARRAY['results:read'],@destination),
             (@foreign_tenant,@foreign_facility,@foreign_consumer,@issuer,@consumer_subject,'DESTINATION_CLIENT',
              ARRAY['results:read'],@foreign_destination);
         """, Scope(("foreign_tenant", _foreign.TenantId), ("foreign_facility", _foreign.FacilityId),
             ("foreign_actor", Guid.NewGuid()), ("destination", _destination), ("actor", actor), ("issuer", TokenIssuer),
-            ("subject", Subject), ("foreign_destination", _foreignDestination), ("consumer_actor", Guid.NewGuid()),
+            ("subject", Subject), ("other_actor", Guid.NewGuid()), ("other_operator", OtherOperator),
+            ("foreign_destination", _foreignDestination), ("consumer_actor", Guid.NewGuid()),
             ("foreign_consumer", Guid.NewGuid()), ("consumer_subject", Consumer)));
 
     public Task ApprovePolicyAsync(string mode) => sql("""
@@ -54,6 +57,20 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
         store.ScopedAsync(Human, "technical:approve", "HUMAN",
             (tx, p) => ReviewStore.EvaluateCaptureAsync(tx, p, raw, key,
                 new(evaluation, approve, "SYNTHETIC_CONFIRMATION"), ct), ct);
+
+    public Task<Reply> ReadOperatorResultAsync(Guid commandId) => ReadOperatorResultAsync(Human, commandId);
+
+    public async Task AssertOperatorResultScopeAsync(Guid commandId)
+    {
+        if ((await ReadOperatorResultAsync(Human with { Subject = OtherOperator }, commandId)).Status != 404 ||
+            (await ReadOperatorResultAsync(Human with { Facility = _foreign.FacilityId }, commandId)).Status != 404 ||
+            (await ReadOperatorResultAsync(Human with { Scopes = ["technical:review"] }, commandId)).Status != 403)
+            throw new InvalidOperationException("Command result leaked across originator, facility or scope.");
+    }
+
+    private Task<Reply> ReadOperatorResultAsync(TokenActor caller, Guid commandId) =>
+        store.ScopedAsync(caller, "capture:request", "HUMAN",
+            (tx, principal) => ReviewStore.ReadCaptureOperatorResultAsync(tx, principal, commandId, ct), ct);
 
     public async Task AssertCrossScopeDeniedAsync(Guid raw)
     {

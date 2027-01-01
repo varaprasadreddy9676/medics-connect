@@ -193,10 +193,41 @@ static async Task RunAsync(Credentials credentials, string simulator, string wor
         "completion reconciles with the original cloud event");
     Require((await capture.ReadQueueAsync(sessionId, ct)).Count == 0, "completed command is no longer in the queue");
 
-    if (browser is not null)
-        await browser.VerifyCompletionAsync(ct);
     await device.VerifyAsync(commandId, sessionId, Guid.Parse(pending.Evidence.RawId), payload, ct);
     await DatabaseProof.VerifyAsync(site, command, pending.Evidence, receipt, frame, payload, ct);
+
+    if (browser is not null)
+    {
+        await browser.VerifyUnavailableAsync(ct);
+        var raw = Guid.Parse(pending.Evidence.RawId);
+        await DatabaseProof.SeedManualPolicyAsync(site, command, ct);
+        Uri ReviewUri(string action) => new(control, $"/api/v2/capture-review-items/{raw:D}/{action}?facilityId={site.FacilityId:D}");
+        var evaluation = await PostAsync(web, ReviewUri("evaluate"), new { }, HttpStatusCode.Created, ct,
+            credentials.Human, Guid.NewGuid().ToString("D"));
+        var outcome = evaluation.GetProperty("outcome");
+        Require(evaluation.GetProperty("rawId").GetGuid() == raw &&
+            evaluation.GetProperty("receiptId").GetString() == receipt.ReceiptId &&
+            outcome.GetProperty("disposition").GetString() == "REVIEW_REQUIRED", "explicit technical approval is required");
+        var approved = await PostAsync(web, ReviewUri("decision"), new
+        {
+            evaluationId = outcome.GetProperty("evaluationId").GetGuid(), approve = true, reasonCode = "SYNTHETIC_SOURCE_VERIFIED",
+        }, HttpStatusCode.Created, ct, credentials.Human, Guid.NewGuid().ToString("D"));
+        var decision = approved.GetProperty("outcome");
+        Require(decision.GetProperty("disposition").GetString() == "ELIGIBLE", "authenticated technical decision is eligible");
+        var expected = await DatabaseProof.ReadApprovedResultAsync(site, command, pending.Evidence, receipt, frame,
+            decision.GetProperty("evaluationId").GetGuid(), ct);
+        var cancelled = browser.Evidence.CancelledCommandId;
+        Require(cancelled != Guid.Empty && cancelled != commandId, "the browser proved a different cancelled command");
+        var cancelledResultUri = new Uri(control, $"/api/v2/capture-commands/{cancelled:D}/result?facilityId={site.FacilityId:D}");
+        using var cancelledLookup = new HttpRequestMessage(HttpMethod.Get, cancelledResultUri);
+        cancelledLookup.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credentials.Human);
+        using var cancelledReply = await web.SendAsync(cancelledLookup, ct);
+        var problem = await cancelledReply.Content.ReadFromJsonAsync<JsonElement>(WireJson.Options, ct);
+        Require(cancelledReply.StatusCode == HttpStatusCode.NotFound && problem.GetProperty("code").GetString() == "NOT_FOUND",
+            "a different cancelled command in the same scope cannot retrieve the approved result");
+        await browser.VerifyResultAsync(expected, ct);
+        Console.WriteLine("Reference HIS result withheld until approval and exact published observations displayed in browser.");
+    }
 }
 
 static HttpClient TrustedHttp(X509Certificate2 root, X509Certificate2? client = null)

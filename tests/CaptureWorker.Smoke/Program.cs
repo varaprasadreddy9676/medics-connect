@@ -204,11 +204,12 @@ try
             clock_timestamp()-interval '1 second',clock_timestamp()+interval '2 minutes','EXECUTING',4);
         INSERT INTO dc.capture_command_event (tenant_id,facility_id,command_id,event_id,version,state,reason_code,
             actor_id,request_digest)
-        VALUES (@tenant,@facility,@command,@event,4,'EXECUTING','EXECUTION_RECORDED',@gateway,@proof);
+        VALUES (@tenant,@facility,@command,@command,1,'REQUESTED','OPERATOR_REQUEST',@actor,@proof),
+            (@tenant,@facility,@command,@event,4,'EXECUTING','EXECUTION_RECORDED',@gateway,@proof);
         COMMIT
         """, ("tenant", expected.TenantId), ("facility", expected.FacilityId), ("command", onDemandCommand),
         ("event", Guid.NewGuid()), ("session", session), ("assignment", assignment), ("gateway", gateway),
-        ("device", device), ("profile", profile), ("context", context), ("proof", correlation));
+        ("device", device), ("profile", profile), ("context", context), ("proof", correlation), ("actor", actor));
     var onDemandRaw = await Accept(10, ReferenceCaptureFrameV2.SourceIdForCommand(onDemandCommand),
         "FINAL", "16.20", commandId: onDemandCommand);
     Check(await worker.ClaimAsync(expected, ct) is null, "on-demand source awaits completed command");
@@ -218,8 +219,48 @@ try
         "2.0", session.ToString("D"), Guid.NewGuid().ToString("D"), 4, "COMPLETED", "FRAME_DURABLE"), ct);
     Check(completed.Status == 200, "completed command linked to exact durable frame");
     await Complete(await Claim(onDemandRaw), "AWAITING_POLICY");
+    Check((await policy.ReadOperatorResultAsync(onDemandCommand)).Status == 404,
+        "the completed command does not expose an unapproved result");
     CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(onDemandRaw, "after-command-complete"),
         201, "ELIGIBLE", "VERIFIED_CONTEXT_POLICY");
+    var operatorResult = await policy.ReadOperatorResultAsync(onDemandCommand);
+    var published = operatorResult.Payload ?? throw new InvalidOperationException($"Eligible projection unavailable ({operatorResult.Status}).");
+    var values = published.GetProperty("observations");
+    var exactRevision = await Scalar("""
+        SELECT result_id::text || ':' || revision || ':' || representation_sha256
+        FROM dc.capture_result_revision WHERE raw_id=@raw
+        """, ("raw", onDemandRaw));
+    Check(operatorResult.Status == 200 && published.GetProperty("commandId").GetGuid() == onDemandCommand &&
+        $"{published.GetProperty("resultId").GetGuid():D}:{published.GetProperty("revision").GetInt32()}:{published.GetProperty("representationSha256").GetString()}" == exactRevision as string &&
+        values[0].GetProperty("valueOriginal").GetString() == "15.0" && values[1].GetProperty("valueOriginal").GetString() == "16.20" &&
+        values[1].GetProperty("unitProfileDeclared").ValueKind == System.Text.Json.JsonValueKind.Null,
+        "originating operator reads the exact published revision, never inferred units");
+    await policy.AssertOperatorResultScopeAsync(onDemandCommand);
+    var originalRepresentation = (string)(await Scalar("""
+        SELECT encode(representation,'hex') FROM dc.capture_result_revision WHERE raw_id=@raw
+        """, ("raw", onDemandRaw)) ?? throw new InvalidOperationException("No exact revision to verify."));
+    try
+    {
+        await Execute("""
+            WITH altered AS (
+                SELECT convert_to(jsonb_set(convert_from(representation,'UTF8')::jsonb,
+                    '{panel,observations,0,valueOriginal}',to_jsonb('99.99'::text))::text,'UTF8') AS bytes
+                FROM dc.capture_result_revision WHERE raw_id=@raw
+            )
+            UPDATE dc.capture_result_revision SET representation=altered.bytes,
+                representation_sha256=encode(sha256(altered.bytes),'hex')
+            FROM altered WHERE raw_id=@raw
+            """, ("raw", onDemandRaw));
+        Check((await policy.ReadOperatorResultAsync(onDemandCommand)).Status == 404,
+            "a valid checksum cannot authorize a result with observations different from its source candidate");
+    }
+    finally
+    {
+        await Execute("""
+            UPDATE dc.capture_result_revision SET representation=decode(@original,'hex'),
+                representation_sha256=encode(sha256(decode(@original,'hex')),'hex') WHERE raw_id=@raw
+            """, ("raw", onDemandRaw), ("original", originalRepresentation));
+    }
 
     await policy.RevokePoliciesAsync();
     await policy.ApprovePolicyAsync("MANUAL");
@@ -258,6 +299,8 @@ try
         ("proof", correlation), ("actor", actor));
     Check((await policy.DecideAsync(superseded, staleEvaluation, true, "stale-review")).Code ==
         "ORIGINAL_CONTEXT_SUPERSEDED", "technical approval rechecks current issuance");
+    Check((await policy.ReadOperatorResultAsync(onDemandCommand)).Status == 404,
+        "superseded issuance no longer exposes an operator result even with the old command ID");
     CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(superseded, "evaluate-superseded"),
         201, "HELD", "ORIGINAL_CONTEXT_SUPERSEDED");
     CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(first, "committed-immutable"),

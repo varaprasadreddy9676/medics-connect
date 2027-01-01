@@ -78,6 +78,77 @@ internal static class DatabaseProof
 
     private static string? Text(JsonElement value, string key) => value.GetProperty(key).GetString();
 
+    internal static async Task SeedManualPolicyAsync(Site site, SignedCaptureV2 command, CancellationToken ct)
+    {
+        if (!WireJson.IsDigest(command.ProfileLockSha256))
+            throw new InvalidDataException("The synthetic manual policy requires the exact verified profile.");
+        // The only SQL inputs are validated IDs and the verified lowercase SHA-256.
+        var inserted = await QueryAsync($"""
+            BEGIN;
+            SET LOCAL statement_timeout = '3s';
+            SET LOCAL dc.tenant_id = '{site.TenantId:D}';
+            SET LOCAL dc.facility_id = '{site.FacilityId:D}';
+            INSERT INTO dc.capture_technical_policy (tenant_id,facility_id,policy_id,version,device_id,profile_lock,
+                mapping_version,context_issuer,destination_id,mode,effective_from,expires_at,approved_by)
+            SELECT tenant_id,facility_id,gen_random_uuid(),1,'{site.DeviceId:D}','{command.ProfileLockSha256}',
+                '2.0.0','urn:dc:demo:order',destination_id,'MANUAL',clock_timestamp()-interval '1 second',
+                clock_timestamp()+interval '10 minutes',gen_random_uuid()
+            FROM dc.destination WHERE tenant_id='{site.TenantId:D}' AND facility_id='{site.FacilityId:D}' AND enabled
+            RETURNING policy_id;
+            COMMIT;
+            """, ct);
+        if (!Guid.TryParse(inserted.Trim(), out _))
+            throw new InvalidDataException("A single approved destination is required by the synthetic technical policy.");
+    }
+
+    internal static async Task<JsonElement> ReadApprovedResultAsync(Site site, SignedCaptureV2 command,
+        CaptureEvidenceEnvelopeV2 envelope, CaptureEvidenceReceiptV2 receipt, ReferenceCaptureFrameV2 frame,
+        Guid evaluation, CancellationToken ct)
+    {
+        var raw = Guid.Parse(envelope.RawId);
+        var output = await QueryAsync($"""
+            BEGIN READ ONLY;
+            SET LOCAL statement_timeout = '3s';
+            SET LOCAL dc.tenant_id = '{site.TenantId:D}';
+            SET LOCAL dc.facility_id = '{site.FacilityId:D}';
+            SELECT json_build_object('digest', r.representation_sha256, 'hex', encode(r.representation,'hex'),
+                'resultId', r.result_id, 'revision', r.revision)::text
+            FROM dc.capture_result_revision r JOIN dc.capture_result_event e
+                USING (tenant_id,facility_id,destination_id,result_id,revision)
+            WHERE r.tenant_id='{site.TenantId:D}' AND r.facility_id='{site.FacilityId:D}' AND r.raw_id='{raw:D}';
+            ROLLBACK;
+            """, ct);
+        using var record = JsonDocument.Parse(output);
+        var row = record.RootElement;
+        var bytes = Convert.FromHexString(row.GetProperty("hex").GetString()!);
+        var digest = WireJson.Sha256(bytes);
+        var canonical = JsonSerializer.Deserialize<CanonicalCaptureV2>(bytes, WireJson.Options) ??
+            throw new InvalidDataException("The published revision has no canonical representation.");
+        if (digest != Text(row, "digest") || canonical.ResultId != row.GetProperty("resultId").GetGuid() ||
+            canonical.Revision != 1 || row.GetProperty("revision").GetInt32() != canonical.Revision ||
+            canonical.Source.RawId != raw || canonical.Source.ReceiptId != Guid.Parse(receipt.ReceiptId) ||
+            canonical.Source.CommandId != command.CommandId || canonical.Source.DeviceSessionId != command.DeviceSessionId ||
+            canonical.Context.IssuanceId != command.IssuanceId || canonical.Decision.EvaluationId != evaluation ||
+            canonical.Decision.Disposition != "TECHNICALLY_ELIGIBLE" ||
+            !canonical.Panel.Observations.SequenceEqual(new[]
+            {
+                CanonicalCaptureObservationV2.ReferenceDecimal(1, "R", "RIGHT", frame.RightLexeme),
+                CanonicalCaptureObservationV2.ReferenceDecimal(2, "L", "LEFT", frame.LeftLexeme)
+            }))
+            throw new InvalidDataException("The published revision does not bind the exact approved source evidence.");
+
+        return JsonSerializer.SerializeToElement(new
+        {
+            schemaVersion = "2.0", commandId = command.CommandId, canonical.ResultId, canonical.Revision,
+            representationSha256 = digest,
+            observations = canonical.Panel.Observations.Select(o => new
+            {
+                o.Position, o.SourceField, o.Laterality, o.ValueOriginal, o.UnitProfileDeclared
+            }),
+            sourceObservedAtUtc = canonical.Source.DeviceAssertedCapture.ValueUtc,
+        }, WireJson.Options);
+    }
+
     private static async Task<string> QueryAsync(string sql, CancellationToken ct)
     {
         var start = new ProcessStartInfo("./ops/compose.sh")

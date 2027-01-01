@@ -234,6 +234,60 @@
           }
         }
       }
+    },
+    "/api/v2/capture-commands/{id}/result": {
+      "get": {
+        "operationId": "readOwnedEligibleCaptureResult",
+        "description": "Returns the original observations from the exact technically eligible published capture. Requires the initiating human, a completed command, the current active issuance and an enabled destination. This route does not record receiving-system Save or application delivery.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "description": "Selects one permitted facility if needed.",
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Exact immutable published representation reference and its original observations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EligibleOperatorResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input or facility selector."
+          },
+          "401": {
+            "description": "Identity required."
+          },
+          "403": {
+            "description": "Actor lacks facility or token permission."
+          },
+          "429": {
+            "description": "Rate limited."
+          },
+          "503": {
+            "description": "Store unavailable."
+          },
+          "404": {
+            "description": "Command or eligible result is not available to this initiating human."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -344,6 +398,95 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 2147483647
+          }
+        },
+        "additionalProperties": false
+      },
+      "EligibleOperatorResult": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "commandId",
+          "resultId",
+          "revision",
+          "representationSha256",
+          "observations",
+          "sourceObservedAtUtc"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "commandId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "resultId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "revision": {
+            "type": "integer",
+            "const": 1
+          },
+          "representationSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "observations": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/OriginalObservation"
+            }
+          },
+          "sourceObservedAtUtc": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Persisted device-asserted timestamp, when present."
+          }
+        },
+        "additionalProperties": false
+      },
+      "OriginalObservation": {
+        "type": "object",
+        "required": [
+          "position",
+          "sourceField",
+          "laterality",
+          "valueOriginal",
+          "unitProfileDeclared"
+        ],
+        "properties": {
+          "position": {
+            "type": "integer",
+            "enum": [
+              1,
+              2
+            ]
+          },
+          "sourceField": {
+            "enum": [
+              "R",
+              "L"
+            ]
+          },
+          "laterality": {
+            "enum": [
+              "RIGHT",
+              "LEFT"
+            ]
+          },
+          "valueOriginal": {
+            "type": "string"
+          },
+          "unitProfileDeclared": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
