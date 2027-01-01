@@ -1,0 +1,83 @@
+[CmdletBinding()]
+param(
+    [string]$PublishedDirectory = (Join-Path $PSScriptRoot '../artifacts/windows/edge-service'),
+    [string]$ProvisioningDirectory
+)
+. (Join-Path $PSScriptRoot 'windows-service-common.ps1')
+Assert-ElevatedWindows
+
+if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) {
+    throw 'Device Connect Edge is already registered. Use the existing service or explicitly uninstall it first.'
+}
+$publish = (Resolve-Path -LiteralPath $PublishedDirectory).Path
+$serviceExecutable = 'DeviceConnect.Edge.WindowsService.exe'
+if (-not (Test-Path -LiteralPath (Join-Path $publish $serviceExecutable) -PathType Leaf)) {
+    throw 'The self-contained Windows x64 publish is missing its service executable.'
+}
+Assert-OrdinaryItem $publish
+foreach ($entry in Get-ChildItem -LiteralPath $publish -Force -Recurse) {
+    Assert-OrdinaryItem $entry.FullName
+}
+Assert-OrdinaryItem $env:ProgramData
+Assert-OrdinaryItem $env:ProgramFiles
+
+$createdService = $false
+try {
+    $binaryPath = '"' + (Join-Path $BinaryRoot $serviceExecutable) + '"'
+    Invoke-ServiceConfiguration @('create', $ServiceName, 'binPath=', $binaryPath,
+        'start=', 'disabled', 'obj=', $ServiceAccount, 'DisplayName=', 'Device Connect Edge')
+    $createdService = $true
+    $serviceSid = [System.Security.Principal.NTAccount]::new($ServiceAccount).Translate(
+        [System.Security.Principal.SecurityIdentifier])
+    if (-not (Get-LocalGroup -Name $ReaderGroup -ErrorAction SilentlyContinue)) {
+        New-LocalGroup -Name $ReaderGroup -Description 'Read-only local status for Device Connect Edge' | Out-Null
+    }
+
+    New-ProtectedDirectory $DataRoot $serviceSid ReadAndExecute
+    New-ProtectedDirectory $RuntimeConfig $serviceSid ReadAndExecute
+    New-ProtectedDirectory $RuntimeData $serviceSid Modify
+    New-ProtectedDirectory $BinaryRoot $serviceSid ReadAndExecute
+
+    if (Get-ChildItem -LiteralPath $BinaryRoot -Force | Select-Object -First 1) {
+        throw 'The protected binary directory already has content. Inspect the prior installation before replacing it.'
+    }
+    foreach ($entry in Get-ChildItem -LiteralPath $publish -Force) {
+        Copy-Item -LiteralPath $entry.FullName -Destination $BinaryRoot -Recurse
+    }
+
+    if ($ProvisioningDirectory) {
+        $config = (Resolve-Path -LiteralPath $ProvisioningDirectory).Path
+        if (Get-ChildItem -LiteralPath $RuntimeConfig -Force | Select-Object -First 1) {
+            throw 'Existing signed provisioning is retained. Inspect it before replacing configuration.'
+        }
+        Assert-OrdinaryItem $config
+        $files = @('assignment-authority.cer', 'assignment.json', 'assignment.p7s', 'profile-lock.json')
+        foreach ($file in $files) { Assert-OrdinaryItem (Join-Path $config $file) }
+        foreach ($file in $files) {
+            $target = Join-Path $RuntimeConfig $file
+            Copy-Item -LiteralPath (Join-Path $config $file) -Destination $target
+            $permissions = Get-Acl -LiteralPath $target
+            $permissions.SetOwner([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+            Set-Acl -LiteralPath $target -AclObject $permissions
+        }
+    }
+
+    if (-not [System.Diagnostics.EventLog]::SourceExists($ServiceName)) {
+        [System.Diagnostics.EventLog]::CreateEventSource($ServiceName, 'Application')
+    }
+    Invoke-ServiceConfiguration @('sidtype', $ServiceName, 'unrestricted')
+    Invoke-ServiceConfiguration @('privs', $ServiceName, 'SeChangeNotifyPrivilege')
+    Invoke-ServiceConfiguration @('failure', $ServiceName, 'reset=', '86400',
+        'actions=', 'restart/5000/restart/30000/none/0')
+    Invoke-ServiceConfiguration @('failureflag', $ServiceName, '1')
+    Invoke-ServiceConfiguration @('config', $ServiceName, 'start=', 'delayed-auto')
+    Start-Service -Name $ServiceName
+    Wait-DeviceConnectServiceState Running
+}
+catch {
+    if ($createdService) {
+        Stop-Service -Name $ServiceName -ErrorAction SilentlyContinue
+        & $WindowsSc delete $ServiceName | Out-Null
+    }
+    throw
+}

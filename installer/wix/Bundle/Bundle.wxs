@@ -1,0 +1,18 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal">
+  <Bundle Name="Device Connect" Manufacturer="Device Connect" Version="$(var.DeviceConnectVersion)"
+          UpgradeCode="C1C7D47A-54A5-4790-9ED8-BA405C8C35A3" Compressed="yes">
+    <bal:Condition Message="Device Connect needs a supported x64 Windows workstation.">
+      VersionNT64 &gt;= v10.0 AND NativeMachine = 34404
+    </bal:Condition>
+    <BootstrapperApplication>
+      <bal:WixStandardBootstrapperApplication Theme="hyperlinkLargeLicense" LicenseUrl=""
+                                               ShowVersion="yes" SuppressOptionsUI="yes"
+                                               LaunchTarget="[ProgramFiles64Folder]Device Connect\Desktop\DeviceConnect.Desktop.exe" />
+    </BootstrapperApplication>
+    <Chain>
+      <MsiPackage Id="DeviceConnectProduct" SourceFile="$(var.DeviceConnectMsi)" Vital="yes"
+                  Visible="no" DisplayInternalUI="no" />
+    </Chain>
+  </Bundle>
+</Wix>

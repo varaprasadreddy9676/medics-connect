@@ -1,0 +1,22 @@
+<Project Sdk="WixToolset.Sdk/7.0.1">
+  <PropertyGroup>
+    <OutputName>DeviceConnectSetup</OutputName>
+    <OutputType>Bundle</OutputType>
+    <InstallerPlatform>x64</InstallerPlatform>
+    <DeviceConnectVersion Condition="'$(DeviceConnectVersion)' == ''">0.2.0</DeviceConnectVersion>
+    <DefineConstants>$(DefineConstants);DeviceConnectVersion=$(DeviceConnectVersion);DeviceConnectMsi=$(DeviceConnectMsi)</DefineConstants>
+    <SignOutput Condition="'$(SignerThumbprint)' != ''">true</SignOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="WixToolset.BootstrapperApplications.wixext" Version="7.0.1" />
+  </ItemGroup>
+  <Target Name="ValidateDeviceConnectMsi" BeforeTargets="CoreCompile">
+    <Error Condition="!Exists('$(DeviceConnectMsi)')" Text="Build the Device Connect MSI first." />
+  </Target>
+  <Target Name="SignBundleEngine" Condition="'$(SignOutput)' == 'true'">
+    <Exec Command="&quot;$(SigningTool)&quot; sign /fd SHA256 /sha1 $(SignerThumbprint) &quot;%(SignBundleEngine.FullPath)&quot;" />
+  </Target>
+  <Target Name="SignBundle" Condition="'$(SignOutput)' == 'true'">
+    <Exec Command="&quot;$(SigningTool)&quot; sign /fd SHA256 /sha1 $(SignerThumbprint) &quot;%(SignBundle.FullPath)&quot;" />
+  </Target>
+</Project>
