@@ -10,6 +10,7 @@ public static class DirectDelivery
     public const int MaxEventBytes = 8192;
     public const int MaxResultBytes = 65_536;
     public const string EventPath = "/api/v1/webhooks/device-connect";
+    public const string CaptureEventPath = "/api/v2/webhooks/device-connect";
     public const string ReceiptPath = "/api/v1/consumer-receipts";
     public const string EligibleEventType = "deviceconnect.result.eligible.v1";
     public const string ReferenceSource = "urn:deviceconnect:demo";

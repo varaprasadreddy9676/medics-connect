@@ -48,7 +48,7 @@ try
     foreach (var grant in grants)
     {
         if (grant is null || grant.TenantId == Guid.Empty || grant.FacilityId == Guid.Empty ||
-            grant.DestinationId == Guid.Empty || !WebhookSignature.IsKeyId(grant.KeyId) ||
+            grant.DestinationId == Guid.Empty || grant.CaptureDirectRouteId == Guid.Empty || !WebhookSignature.IsKeyId(grant.KeyId) ||
             grant.Origin is null || !IPAddress.TryParse(grant.ApprovedIp, out var address) ||
             !knownScopes.Add(new RouteScope(grant.TenantId, grant.FacilityId, grant.DestinationId)))
         {
@@ -65,7 +65,7 @@ try
 
             var http = PinnedHttps.Create(grant.Origin, address, Path.GetFullPath(grant.RootPath, configDirectory));
             routes.Add(new RouteRuntime(new RouteScope(grant.TenantId, grant.FacilityId, grant.DestinationId),
-                new WebhookSender(http, grant.Origin, grant.KeyId, key, TimeProvider.System), http, key));
+                new WebhookSender(http, grant.Origin, grant.KeyId, key, TimeProvider.System), http, key, grant.CaptureDirectRouteId));
         }
         catch
         {
@@ -106,7 +106,7 @@ static async Task RunRouteAsync(RouteRuntime route, DispatcherStore store, Cance
         shutdown.ThrowIfCancellationRequested();
         try
         {
-            var lease = await store.ClaimAsync(route.Scope, shutdown);
+            var lease = await store.ClaimAsync(route.Scope, route.CaptureDirectRouteId, shutdown);
             if (lease is null)
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(300), shutdown);
@@ -125,5 +125,5 @@ static async Task RunRouteAsync(RouteRuntime route, DispatcherStore store, Cance
 }
 
 internal sealed record RouteGrant(Guid TenantId, Guid FacilityId, Guid DestinationId, Uri Origin,
-    string ApprovedIp, string KeyId, string KeyPath, string RootPath);
-internal sealed record RouteRuntime(RouteScope Scope, WebhookSender Sender, HttpClient Client, byte[] Key);
+    string ApprovedIp, string KeyId, string KeyPath, string RootPath, Guid? CaptureDirectRouteId = null);
+internal sealed record RouteRuntime(RouteScope Scope, WebhookSender Sender, HttpClient Client, byte[] Key, Guid? CaptureDirectRouteId);

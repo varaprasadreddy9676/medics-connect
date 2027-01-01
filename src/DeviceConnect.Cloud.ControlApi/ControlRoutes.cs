@@ -13,6 +13,10 @@ internal static partial class ControlRoutes
         {
             try { return await next(context); }
             catch (JsonException) { return Format(context.HttpContext, Reply.Error(400, "INVALID_REQUEST")); }
+            catch (CaptureDirectRouteUnavailableException)
+            {
+                return Format(context.HttpContext, Reply.Error(409, "CAPTURE_DIRECT_ROUTE_UNAVAILABLE"));
+            }
             catch (BadHttpRequestException exception) when (exception.StatusCode == 413)
             {
                 return Format(context.HttpContext, Reply.Error(413, "PAYLOAD_TOO_LARGE"));
@@ -87,6 +91,8 @@ internal static partial class ControlRoutes
         {
             MapCapturePolicy(scoped);
             MapCanonicalCapture(scoped);
+            if (Environment.GetEnvironmentVariable("DC_CAPTURE_DIRECT_ENABLED") == "1")
+                MapDirectCaptureReceipts(scoped);
             if (app.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2"))
                 MapCaptureCorrectionAssertions(scoped);
             if (app.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_OPERATOR_COMMANDS_V2"))

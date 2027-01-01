@@ -5,7 +5,7 @@ public sealed record RouteScope(Guid TenantId, Guid FacilityId, Guid Destination
 public sealed record DeliveryLease(
     RouteScope Scope, Guid EventId, Guid ResultId, int Revision, string EventType, byte[] Body,
     Guid AttemptId, int Attempt, int AttemptLimit, DateTime DeadlineUtc, bool Idempotent, bool AlreadyAmbiguous,
-    string ApprovedOrigin, string KeyId);
+    string ApprovedOrigin, string KeyId, Guid? CaptureDirectRouteId = null);
 
 public enum SendOutcome
 {

@@ -145,6 +145,85 @@ public sealed class DirectDeliveryTests : IDisposable
     }
 
     [Fact]
+    public async Task CaptureWebhookSignsTheExactFrozenEventAndRouteAudience()
+    {
+        var routeId = Guid.NewGuid();
+        var lease = CreateCaptureLease(routeId);
+        var expectedScope = new AudienceWebhookScopeV2(Scope.TenantId, Scope.FacilityId, routeId, Scope.DestinationId);
+        using var http = new HttpClient(new HttpStub(async (request, cancellationToken) =>
+        {
+            Assert.Equal(new Uri(Origin, "/api/v2/webhooks/device-connect"), request.RequestUri);
+            Assert.Equal(HttpMethod.Post, request.Method);
+            var content = Assert.IsType<ByteArrayContent>(request.Content);
+            Assert.Equal("application/json", content.Headers.ContentType?.MediaType);
+            var body = await content.ReadAsByteArrayAsync(cancellationToken);
+            Assert.Equal(lease.Body, body);
+
+            string Header(string name) => request.Headers.GetValues(name).Single();
+            var scope = new AudienceWebhookScopeV2(Guid.Parse(Header("X-DC-Tenant-Id")),
+                Guid.Parse(Header("X-DC-Facility-Id")), Guid.Parse(Header("X-DC-Route-Id")),
+                Guid.Parse(Header("X-DC-Audience")));
+            var headers = new AudienceWebhookHeadersV2(scope, Header(WebhookHeaders.EventIdName),
+                Header(WebhookHeaders.AttemptIdName), Header(WebhookHeaders.TimestampName),
+                Header(WebhookHeaders.KeyIdName), Header(WebhookHeaders.SignatureName));
+            Assert.Equal(expectedScope, scope);
+            Assert.Equal(EventId, headers.EventId);
+            Assert.Equal(AttemptId, headers.AttemptId);
+            Assert.StartsWith("v2=", headers.Signature);
+            Assert.True(AudienceWebhookV2.Verify(body, headers, expectedScope, KeyId, Key, clock.GetUtcNow()));
+            var wrongRoute = expectedScope with { RouteId = Guid.NewGuid() };
+            Assert.False(AudienceWebhookV2.Verify(body, headers with { Scope = wrongRoute }, wrongRoute, KeyId,
+                Key, clock.GetUtcNow()));
+            Assert.False(AudienceWebhookV2.Verify([.. body, 10], headers, expectedScope, KeyId, Key, clock.GetUtcNow()));
+
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        }));
+
+        var sender = new WebhookSender(http, Origin, KeyId, Key, clock);
+        var outcome = await sender.SendAsync(lease, CancellationToken.None);
+        Assert.Equal(SendOutcome.TransportAccepted, outcome.Outcome);
+    }
+
+    [Fact]
+    public async Task CaptureWebhookRefusesInvalidScopeOrEventWithoutSending()
+    {
+        var lease = CreateCaptureLease(Guid.NewGuid());
+        var capture = Assert.IsType<CanonicalCaptureEventV2>(JsonSerializer.Deserialize<CanonicalCaptureEventV2>(lease.Body,
+            WireJson.Options));
+        using var http = new HttpClient(new HttpStub((_, _) => throw new InvalidOperationException("No request is permitted.")));
+        var sender = new WebhookSender(http, Origin, KeyId, Key, clock);
+        var invalidScopes = new[]
+        {
+            lease with { CaptureDirectRouteId = Guid.Empty },
+            lease with { Scope = Scope with { TenantId = Guid.Empty } },
+            lease with { Scope = Scope with { FacilityId = Guid.Empty } },
+            lease with { Scope = Scope with { DestinationId = Guid.Empty } },
+            lease with { AttemptId = Guid.Empty },
+        };
+        foreach (var invalid in invalidScopes)
+            Assert.Equal(SendOutcome.RouteRefused, (await sender.SendAsync(invalid, CancellationToken.None)).Outcome);
+
+        var invalidEvents = new[]
+        {
+            lease with { Body = [] },
+            lease with { Body = new byte[DirectDelivery.MaxEventBytes + 1] },
+            lease with { Body = VectorBody },
+            lease with { EventId = Guid.NewGuid() },
+            lease with { ResultId = Guid.NewGuid() },
+            lease with { Revision = 2 },
+            lease with { EventType = DirectDelivery.EligibleEventType },
+            WithEvent(capture with { DestinationId = Guid.NewGuid() }),
+            WithEvent(capture with { Cursor = "0" }),
+            WithEvent(capture with { ResourcePath = "https://foreign.invalid/representation" }),
+        };
+        foreach (var invalid in invalidEvents)
+            Assert.Equal(SendOutcome.InvalidEvent, (await sender.SendAsync(invalid, CancellationToken.None)).Outcome);
+
+        DeliveryLease WithEvent(CanonicalCaptureEventV2 value) =>
+            lease with { Body = JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options) };
+    }
+
+    [Fact]
     public async Task UnapprovedOriginAndKeyRefuseNetworkBeforeSubmission()
     {
         using var http = new HttpClient(new HttpStub((_, _) => throw new InvalidOperationException("No request is permitted.")));
@@ -457,6 +536,16 @@ public sealed class DirectDeliveryTests : IDisposable
     private DeliveryLease CreateLease() => new(Scope, Guid.Parse(EventId), Guid.Parse(ResultId), 1,
         DirectDelivery.EligibleEventType, VectorBody, Guid.Parse(AttemptId), 1, 5, clock.GetUtcNow().UtcDateTime.AddMinutes(1),
         true, false, Origin.ToString(), KeyId);
+
+    private DeliveryLease CreateCaptureLease(Guid routeId)
+    {
+        var basis = CreateLease();
+        var capture = new CanonicalCaptureEventV2("2.0", basis.EventId, Scope.DestinationId, "3",
+            CanonicalCaptureEventV2.EligibleEventType, basis.ResultId, basis.Revision, new string('1', 64),
+            CanonicalCaptureEventV2.PathFor(basis.ResultId, basis.Revision), WireJson.Utc(clock.GetUtcNow()));
+        var body = JsonSerializer.SerializeToUtf8Bytes(capture, WireJson.Options);
+        return basis with { CaptureDirectRouteId = routeId, EventType = capture.EventType, Body = [.. body, 10] };
+    }
 
     private WebhookHeaders Sign(byte[] body) => WebhookSignature.Sign(body, EventId, AttemptId, KeyId, Key, clock.GetUtcNow());
 

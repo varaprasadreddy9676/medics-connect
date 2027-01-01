@@ -54,12 +54,58 @@ internal sealed partial class ReviewStore
             VALUES (@tenant,@facility,@result,1,@raw,@evaluation,@destination,@body,@digest)
             """, ct, Scope(principal, ("result", result), ("raw", input.RawId), ("evaluation", outcome.EvaluationId),
                 ("destination", destination), ("body", bytes), ("digest", WireJson.Sha256(bytes))));
-        await Execute(tx, """
-            INSERT INTO dc.capture_result_event (tenant_id,facility_id,destination_id,cursor,event_id,result_id,revision,created_at)
-            SELECT @tenant,@facility,@destination,COALESCE(MAX(cursor),0)+1,@event,@result,1,@created
-            FROM dc.capture_result_event WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
-            """, ct, Scope(principal, ("destination", destination), ("event", Guid.NewGuid()),
-                ("result", result), ("created", outcome.RecordedAtUtc)));
+        var eventId = Guid.NewGuid();
+        var directEnabled = Environment.GetEnvironmentVariable("DC_CAPTURE_DIRECT_ENABLED") == "1";
+        var captureTransport = directEnabled
+            ? (await Rows(tx, """
+                SELECT capture_transport FROM dc.destination
+                WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
+                """, row => row.GetString(0), ct, Scope(principal, ("destination", destination))))
+                .SingleOrDefault()
+            : "PRIVATE_RELAY";
+        if (captureTransport is not ("PRIVATE_RELAY" or "DIRECT"))
+            throw new CaptureDirectRouteUnavailableException();
+
+        if (directEnabled && captureTransport == "DIRECT")
+        {
+            var directRoutes = await Rows(tx, """
+                SELECT route_id FROM dc.capture_direct_route
+                WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
+                    AND capture_transport='DIRECT' AND enabled
+                """, row => row.GetGuid(0), ct, Scope(principal, ("destination", destination)));
+            if (directRoutes.Count != 1)
+                throw new CaptureDirectRouteUnavailableException();
+
+            var cursor = (await Rows(tx, """
+                SELECT COALESCE(MAX(cursor),0)+1 FROM dc.capture_result_event
+                WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
+                """, row => row.GetInt64(0), ct, Scope(principal, ("destination", destination)))).Single();
+            var createdAt = WireJson.Utc(outcome.RecordedAtUtc);
+            var canonicalEvent = new CanonicalCaptureEventV2("2.0", eventId, destination,
+                cursor.ToString(CultureInfo.InvariantCulture), CanonicalCaptureEventV2.EligibleEventType, result, 1,
+                WireJson.Sha256(bytes), CanonicalCaptureEventV2.PathFor(result, 1), createdAt);
+            var eventBody = JsonSerializer.SerializeToUtf8Bytes(canonicalEvent, WireJson.Options);
+            await Execute(tx, """
+                INSERT INTO dc.capture_result_event (tenant_id,facility_id,destination_id,cursor,event_id,result_id,revision,created_at)
+                VALUES (@tenant,@facility,@destination,@cursor,@event,@result,1,@created)
+                """, ct, Scope(principal, ("destination", destination), ("cursor", cursor), ("event", eventId),
+                    ("result", result), ("created", outcome.RecordedAtUtc)));
+            await Execute(tx, """
+                INSERT INTO dc.capture_direct_delivery
+                    (tenant_id,facility_id,destination_id,event_id,route_id,event_body,event_body_sha256)
+                VALUES (@tenant,@facility,@destination,@event,@route,@body,@digest)
+                """, ct, Scope(principal, ("destination", destination), ("event", eventId),
+                    ("route", directRoutes[0]), ("body", eventBody), ("digest", WireJson.Sha256(eventBody))));
+        }
+        else
+        {
+            await Execute(tx, """
+                INSERT INTO dc.capture_result_event (tenant_id,facility_id,destination_id,cursor,event_id,result_id,revision,created_at)
+                SELECT @tenant,@facility,@destination,COALESCE(MAX(cursor),0)+1,@event,@result,1,@created
+                FROM dc.capture_result_event WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
+                """, ct, Scope(principal, ("destination", destination), ("event", eventId),
+                    ("result", result), ("created", outcome.RecordedAtUtc)));
+        }
     }
 
     private static string RequiredProvenance(string? value) =>
@@ -104,4 +150,8 @@ internal sealed partial class ReviewStore
         return Reply.Body(200, new CanonicalCaptureFeedV2("2.0", items,
             items.LastOrDefault()?.Cursor ?? after.ToString(CultureInfo.InvariantCulture), rows.Count > limit));
     }
+}
+
+internal sealed class CaptureDirectRouteUnavailableException : Exception
+{
 }
