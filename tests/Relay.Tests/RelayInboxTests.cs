@@ -1,0 +1,259 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+using DeviceConnect.Contracts;
+using DeviceConnect.Relay.Core;
+using Xunit;
+
+namespace DeviceConnect.Relay.Tests;
+
+public sealed class RelayInboxTests : IDisposable
+{
+    private readonly string directory = Directory.CreateTempSubdirectory("dc-relay-test-").FullName;
+    private readonly RelayRouteBinding binding = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+        Guid.NewGuid(), 1);
+    private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+    private readonly FixtureClock clock = new();
+    private readonly TargetFixture verifier = new();
+
+    [Fact]
+    public void CursorAndWholePageAreAtomicAndEarlierExactReplayRetainsHandoffIdentity()
+    {
+        var first = MakeItem(1);
+        var second = MakeItem(2);
+        var third = MakeItem(3);
+        RelayDurableHandoffV2[] initial;
+        using (var inbox = Open())
+        {
+            Assert.Equal("0", inbox.ReadCursor());
+            Assert.Equal(RelayFeedDisposition.CursorGap, Commit(inbox, "0", first, third).Disposition);
+            Assert.Equal(RelayFeedDisposition.CursorGap, Commit(inbox, "1", second).Disposition);
+            Assert.Equal(RelayFeedDisposition.InvalidPage, Commit(inbox, "0", first, second with { Body = first.Body }).Disposition);
+            Assert.Equal(RelayFeedDisposition.InvalidPage, inbox.CommitFeed(binding, "0",
+                Serialize(new CanonicalCaptureFeedV2("2.0", [], "0", true)), []).Disposition);
+            Assert.Equal(RelayFeedDisposition.CursorGap, inbox.CommitFeed(binding, "0",
+                Serialize(new CanonicalCaptureFeedV2("2.0", [first.Event], "2", false)), [first.ToFetched()]).Disposition);
+            Assert.Equal("0", inbox.ReadCursor());
+            Assert.Empty(inbox.ReadPendingHandoffs());
+
+            var committed = Commit(inbox, "0", first, second);
+            Assert.Equal(RelayFeedDisposition.Committed, committed.Disposition);
+            Assert.Equal("2", inbox.ReadCursor());
+            Assert.Equal(2, committed.Handoffs.Count);
+            initial = committed.Handoffs.ToArray();
+            Assert.Null(inbox.ClaimNext());
+        }
+
+        using var restarted = Open();
+        var replay = Commit(restarted, "0", first, second);
+        Assert.Equal(RelayFeedDisposition.ExactReplay, replay.Disposition);
+        Assert.Equal(initial, replay.Handoffs);
+        var conflict = Commit(restarted, "1", second with
+        {
+            Event = second.Event with { CreatedAtUtc = WireJson.Utc(clock.GetUtcNow().AddMinutes(1)) }
+        }, third);
+        Assert.Equal(RelayFeedDisposition.IdentityConflict, conflict.Disposition);
+        Assert.Equal("2", restarted.ReadCursor());
+        Assert.Equal(initial, restarted.ReadPendingHandoffs());
+
+        var extended = Commit(restarted, "1", second, third);
+        Assert.Equal(RelayFeedDisposition.Committed, extended.Disposition);
+        Assert.Equal("3", restarted.ReadCursor());
+        Assert.Equal(initial[1], extended.Handoffs[0]);
+        Assert.Equal(3, restarted.ReadPendingHandoffs().Count);
+    }
+
+    [Fact]
+    public void AuthorizationQuotaAndEncryptedStoragePreventCrossRouteUseOrCursorAdvance()
+    {
+        var first = MakeItem(1);
+        var second = MakeItem(2);
+        using (var constrained = Open(maximumBytes: 32_000))
+        {
+            Assert.Equal(RelayFeedDisposition.ScopeForbidden,
+                constrained.CommitFeed(binding with { RelayId = Guid.NewGuid() }, "0", Page("0", first), [first.ToFetched()]).Disposition);
+            Assert.Equal(RelayFeedDisposition.InvalidPage, Commit(constrained, "0", first with
+            {
+                Event = first.Event with { DestinationId = Guid.NewGuid() }
+            }).Disposition);
+            Assert.Equal(RelayFeedDisposition.InvalidPage, Commit(constrained, "0", first with
+            {
+                Event = first.Event with { ResourcePath = "https://foreign.invalid/representation" }
+            }).Disposition);
+            Assert.Equal(RelayFeedDisposition.StorageUnavailable, Commit(constrained, "0", first, second).Disposition);
+            Assert.Equal("0", constrained.ReadCursor());
+            Assert.Empty(constrained.ReadPendingHandoffs());
+            Assert.Equal(RelayFeedDisposition.Committed, Commit(constrained, "0", first).Disposition);
+        }
+        Assert.Throws<CryptographicException>(() => Open(scope: binding with { TenantId = Guid.NewGuid() }));
+        Assert.Throws<CryptographicException>(() => new RelayInbox(FilePath, binding, new byte[32], clock, verifier));
+        foreach (var file in Directory.EnumerateFiles(directory))
+        {
+            var bytes = File.ReadAllBytes(file).AsSpan();
+            Assert.Equal(-1, bytes.IndexOf("SYNTHETIC-ORDER-SECRET-LABEL"u8));
+            Assert.Equal(-1, bytes.IndexOf(first.Body));
+        }
+    }
+
+    [Fact]
+    public void ExactlyOnePermitCanStartSendAndCrashAfterIntentDoesNotResend()
+    {
+        var item = MakeItem(1);
+        var independent = MakeItem(2);
+        RelaySendClaim replacedClaim;
+        using (var firstProcess = Open())
+        {
+            var page = Commit(firstProcess, "0", item, independent);
+            var received = page.Handoffs[0];
+            var cloud = Acceptance(received);
+            Assert.False(firstProcess.ConfirmCloudHandoff(binding with { Version = 2 }, cloud));
+            Assert.False(firstProcess.ConfirmCloudHandoff(binding, cloud with { HandoffId = Guid.NewGuid() }));
+            Assert.True(firstProcess.ConfirmCloudHandoff(binding, cloud));
+            Assert.True(firstProcess.ConfirmCloudHandoff(binding, cloud));
+            Assert.False(firstProcess.ConfirmCloudHandoff(binding, cloud with
+            {
+                RecordedAtUtc = WireJson.Utc(clock.GetUtcNow().AddSeconds(1))
+            }));
+            var claim = Assert.IsType<RelaySendClaim>(firstProcess.ClaimNext(TimeSpan.FromSeconds(2)));
+            Assert.Null(firstProcess.ClaimNext());
+            clock.Advance(TimeSpan.FromSeconds(3));
+            Assert.Null(firstProcess.PrepareSend(claim));
+            firstProcess.RecoverExpiredClaims();
+            clock.Advance(TimeSpan.FromSeconds(3));
+            replacedClaim = Assert.IsType<RelaySendClaim>(firstProcess.ClaimNext(TimeSpan.FromSeconds(2)));
+            Assert.Equal(claim.IdempotencyKey, replacedClaim.IdempotencyKey);
+            Assert.NotEqual(claim.AttemptId, replacedClaim.AttemptId);
+            var send = Assert.IsType<RelaySendIntent>(firstProcess.PrepareSend(replacedClaim));
+            Assert.Equal(item.Body, send.Representation);
+            Assert.Equal(received.EventSha256, WireJson.Sha256(send.OriginalEventJson));
+            Assert.Null(firstProcess.PrepareSend(replacedClaim));
+            Assert.False(firstProcess.ReleaseUnsent(replacedClaim));
+            Assert.True(firstProcess.ConfirmCloudHandoff(binding, Acceptance(page.Handoffs[1])));
+        }
+
+        using var reopened = Open();
+        clock.Advance(TimeSpan.FromSeconds(3));
+        reopened.RecoverExpiredClaims();
+        Assert.Equal(RelayEventState.Uncertain, reopened.ReadStatus(item.Event.EventId)?.State);
+        Assert.False(reopened.RecordTransportAccepted(replacedClaim));
+        Assert.Equal(replacedClaim.AttemptId, Assert.Single(reopened.ReadReconciliationWork()).PriorAttempt.AttemptId);
+        var next = Assert.IsType<RelaySendClaim>(reopened.ClaimNext());
+        Assert.Equal(independent.Event.EventId, next.EventId);
+        Assert.Null(reopened.ClaimNext());
+    }
+
+    [Fact]
+    public void TransportAcceptanceNeverProducesApplicationReceiptAndVerifiedEvidenceResolvesUncertainty()
+    {
+        var item = MakeItem(1);
+        using var inbox = Open();
+        var local = Assert.Single(Commit(inbox, "0", item).Handoffs);
+        Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(local)));
+        var claim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+        Assert.NotNull(inbox.PrepareSend(claim));
+        Assert.True(inbox.RecordTransportAccepted(claim));
+        Assert.Equal(RelayEventState.TransportAccepted, inbox.ReadStatus(claim.EventId)?.State);
+        Assert.Empty(inbox.ReadPendingApplicationNotices());
+        Assert.True(inbox.RecordUncertain(claim));
+        Assert.Null(inbox.ClaimNext());
+
+        Assert.False(inbox.RecordApplicationEvidence("untrusted-target-response"u8));
+        var wrongRoute = Application(item.Event, claim) with { Binding = binding with { RouteId = Guid.NewGuid() } };
+        Assert.False(inbox.RecordApplicationEvidence(verifier.Sign(wrongRoute)));
+        var wrongRevision = Application(item.Event, claim) with { Revision = 2 };
+        Assert.False(inbox.RecordApplicationEvidence(verifier.Sign(wrongRevision)));
+        var evidence = Application(item.Event, claim);
+        var exact = verifier.Sign(evidence);
+        Assert.True(inbox.RecordApplicationEvidence(exact));
+        Assert.True(inbox.RecordApplicationEvidence(exact));
+        Assert.False(inbox.RecordApplicationEvidence(verifier.Sign(evidence with { ExternalCommitRef = "mutated" })));
+        Assert.Equal(RelayEventState.ApplicationConfirmed, inbox.ReadStatus(claim.EventId)?.State);
+        Assert.Equal(exact, Assert.Single(inbox.ReadPendingApplicationNotices()).ExactAuthenticatedEvidence);
+
+        using var restarted = Open();
+        var notice = Assert.Single(restarted.ReadPendingApplicationNotices());
+        Assert.Equal(evidence, notice.Evidence);
+        var cloud = new RelayCloudApplicationAcceptanceV2("2.0", binding, claim.EventId, evidence.ApplicationReceiptId,
+            Guid.NewGuid(), notice.AuthenticatedEvidenceSha256, WireJson.Utc(clock.GetUtcNow()));
+        Assert.False(restarted.ConfirmCloudApplicationNotice(cloud with { ApplicationReceiptId = Guid.NewGuid() }));
+        Assert.True(restarted.ConfirmCloudApplicationNotice(cloud));
+        Assert.True(restarted.ConfirmCloudApplicationNotice(cloud));
+        Assert.Empty(restarted.ReadPendingApplicationNotices());
+        Assert.Null(restarted.ClaimNext());
+    }
+
+    private RelayApplicationEvidenceV2 Application(CanonicalCaptureEventV2 item, RelaySendClaim claim) =>
+        new("2.0", binding, item.EventId, item.ResultId, item.Revision, claim.AttemptId, claim.IdempotencyKey,
+            Guid.NewGuid(), "APPLICATION_CONFIRMED", "synthetic:durable-receiving-db", WireJson.Utc(clock.GetUtcNow()),
+            item.RepresentationSha256);
+
+    private RelayCloudHandoffAcceptanceV2 Acceptance(RelayDurableHandoffV2 received) =>
+        new("2.0", "RELAY_ACCEPTED", received.HandoffId, received.EventId, WireJson.Utc(clock.GetUtcNow()));
+
+    private FixtureItem MakeItem(int cursor)
+    {
+        var id = Guid.NewGuid();
+        var now = WireJson.Utc(clock.GetUtcNow());
+        var digest = WireJson.Sha256("fixture"u8);
+        var item = new CanonicalCaptureV2("2.0", id, 1, "SYNTHETIC_CAPTURE",
+            new(Guid.NewGuid(), Guid.NewGuid(), 1, "1", digest,
+                new("urn:synthetic:issuer", "ORDER", "SYNTHETIC-ORDER-SECRET-LABEL"), null),
+            new("REFERENCE_CAPTURE", [ CanonicalCaptureObservationV2.ReferenceDecimal(1, "R", "RIGHT", "15.0"),
+                CanonicalCaptureObservationV2.ReferenceDecimal(2, "L", "LEFT", "16.00") ]),
+            new(Guid.NewGuid(), Guid.NewGuid(), "FIXTURE-01", "FINAL", "UNSOLICITED", null, Guid.NewGuid(),
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "1", "1", digest, digest, Guid.NewGuid(), "2.0.0",
+                digest, digest, "2.0.0", digest, new("UNAVAILABLE", null, null), now, now),
+            new("TECHNICALLY_ELIGIBLE", Guid.NewGuid(), digest, Guid.NewGuid(), 1, Guid.NewGuid(), "FIXTURE_APPROVED", now));
+        var raw = Serialize(item);
+        var feedEvent = new CanonicalCaptureEventV2("2.0", Guid.NewGuid(), binding.DestinationId,
+            cursor.ToString(CultureInfo.InvariantCulture), "CAPTURE_RESULT_ELIGIBLE", id, 1, WireJson.Sha256(raw),
+            $"/api/v2/results/{id:D}/revisions/1", now);
+        return new FixtureItem(feedEvent, raw);
+    }
+
+    private RelayInbox Open(long maximumBytes = 104_857_600, RelayRouteBinding? scope = null) =>
+        new(FilePath, scope ?? binding, key, clock, verifier, maximumBytes: maximumBytes, minimumFreeBytes: 0);
+
+    private string FilePath => Path.Combine(directory, "relay.sqlite");
+
+    private RelayFeedCommit Commit(RelayInbox inbox, string cursor, params FixtureItem[] items) =>
+        inbox.CommitFeed(binding, cursor, Page(cursor, items), items.Select(e => e.ToFetched()).ToArray());
+
+    private static byte[] Page(string after, params FixtureItem[] items) => Serialize(new CanonicalCaptureFeedV2("2.0",
+        items.Select(e => e.Event).ToArray(), items.LastOrDefault()?.Event.Cursor ?? after, false));
+
+    private static byte[] Serialize<T>(T value) => JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options);
+
+    public void Dispose() => Directory.Delete(directory, recursive: true);
+
+    private sealed record FixtureItem(CanonicalCaptureEventV2 Event, byte[] Body)
+    {
+        internal RelayFetchedRevision ToFetched() => new(Event.EventId, Body);
+    }
+
+    private sealed class FixtureClock : TimeProvider
+    {
+        private DateTimeOffset now = new(2027, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => now;
+        internal void Advance(TimeSpan step) => now += step;
+    }
+
+    private sealed class TargetFixture : IRelayApplicationEvidenceVerifier
+    {
+        private readonly byte[] secret = RandomNumberGenerator.GetBytes(32);
+
+        internal byte[] Sign(RelayApplicationEvidenceV2 receipt)
+        {
+            var body = Serialize(receipt);
+            return [.. HMACSHA256.HashData(secret, body), .. body];
+        }
+
+        public RelayApplicationEvidenceV2? Verify(RelayRouteBinding binding, ReadOnlyMemory<byte> exactEvidence)
+        {
+            if (exactEvidence.Length < 33)
+                return null;
+            return CryptographicOperations.FixedTimeEquals(exactEvidence.Span[..32], HMACSHA256.HashData(secret, exactEvidence.Span[32..]))
+                ? JsonSerializer.Deserialize<RelayApplicationEvidenceV2>(exactEvidence.Span[32..], WireJson.Options) : null;
+        }
+    }
+}

@@ -1,0 +1,322 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using DeviceConnect.Contracts;
+using Microsoft.Data.Sqlite;
+
+namespace DeviceConnect.Relay.Core;
+
+public sealed partial class RelayInbox
+{
+    private const int MaximumAttempts = 8;
+    private const string NoPreparedSend = "UNSENT_CLAIM_EXPIRED";
+    private const string UnknownOutcome = "TARGET_OUTCOME_UNKNOWN";
+
+    public RelaySendClaim? ClaimNext(TimeSpan? lease = null)
+    {
+        var duration = lease ?? TimeSpan.FromSeconds(30);
+        if (duration < TimeSpan.FromSeconds(2) || duration > TimeSpan.FromMinutes(2))
+            throw new ArgumentOutOfRangeException(nameof(lease));
+
+        var now = clock.GetUtcNow();
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        RefreshAbandoned(db, tx, now.ToUnixTimeMilliseconds());
+
+        using var next = Command(db, tx, """
+            SELECT i.event_id,i.result_id,i.revision,i.idempotency_key
+            FROM relay_inbox_event i
+            WHERE i.state=$ready AND i.cloud_handoff IS NOT NULL AND i.due_at_ms<=$now
+                AND i.attempt_count<$attempts
+                AND (i.revision=1 OR EXISTS(SELECT 1 FROM relay_inbox_event p
+                    WHERE p.result_id=i.result_id AND p.revision=i.revision-1 AND p.state=$completed))
+            ORDER BY i.cursor LIMIT 1
+            """, ("$ready", RelayEventState.Ready), ("$now", now.ToUnixTimeMilliseconds()), ("$attempts", MaximumAttempts),
+            ("$completed", RelayEventState.ApplicationConfirmed));
+        RelaySendClaim? claim;
+        using (var row = next.ExecuteReader())
+        {
+            claim = row.Read() ? new RelaySendClaim(Guid.Parse(row.GetString(0)), Guid.NewGuid(), row.GetString(3),
+                Guid.Parse(row.GetString(1)), row.GetInt32(2), now.Add(duration)) : null;
+        }
+        if (claim is not null)
+        {
+            using var save = Command(db, tx, """
+                UPDATE relay_inbox_event SET state=$claimed,attempt_id=$attempt,attempt_count=attempt_count+1,
+                    expires_at_ms=$expires,reason=NULL WHERE event_id=$event
+                """, ("$claimed", RelayEventState.Claimed), ("$attempt", claim.AttemptId.ToString("D")),
+                ("$event", claim.EventId.ToString("D")), ("$expires", claim.ExpiresAtUtc.ToUnixTimeMilliseconds()));
+            save.ExecuteNonQuery();
+            RecordTransition(db, tx, claim.EventId, claim.AttemptId, RelayEventState.Claimed, null);
+        }
+
+        tx.Commit();
+        return claim;
+    }
+
+    public RelaySendIntent? PrepareSend(RelaySendClaim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        var row = ReadClaim(db, tx, claim);
+        var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+        if (row is not { State: RelayEventState.Claimed } || row.ExpiresAt <= now)
+            return null;
+
+        var eventBytes = Unprotect(row.Event, claim.EventId, "event");
+        var representation = Unprotect(row.Representation, claim.EventId, "revision");
+        var item = JsonSerializer.Deserialize<CanonicalCaptureEventV2>(eventBytes, WireJson.Options);
+        if (item is null || !RelayWire.IsBound(item, Binding) || item.EventId != claim.EventId ||
+            WireJson.Sha256(eventBytes) != row.EventDigest || !RelayWire.IsRevision(item, representation))
+        {
+            CryptographicOperations.ZeroMemory(eventBytes);
+            CryptographicOperations.ZeroMemory(representation);
+            throw new CryptographicException("The relay send intent does not match its encrypted immutable event.");
+        }
+
+        Move(db, tx, claim, RelayEventState.SendIntentRecorded, null);
+        tx.Commit();
+        return new RelaySendIntent(claim, item, eventBytes, representation);
+    }
+
+    public bool ReleaseUnsent(RelaySendClaim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        var row = ReadClaim(db, tx, claim);
+        if (row is not { State: RelayEventState.Claimed } || row.ExpiresAt <= clock.GetUtcNow().ToUnixTimeMilliseconds())
+            return false;
+        var state = row.Attempts >= MaximumAttempts ? RelayEventState.RetryExhausted : RelayEventState.Ready;
+        Move(db, tx, claim, state, "TARGET_SEND_NOT_STARTED", DelayAfter(row.Attempts));
+        tx.Commit();
+        return true;
+    }
+
+    public bool RecordTransportAccepted(RelaySendClaim claim) =>
+        CompleteTransport(claim, RelayEventState.TransportAccepted, "APPLICATION_CONFIRMATION_PENDING");
+
+    public bool RecordUncertain(RelaySendClaim claim) => CompleteTransport(claim, RelayEventState.Uncertain, UnknownOutcome);
+
+    public void RecoverExpiredClaims()
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        RefreshAbandoned(db, tx, clock.GetUtcNow().ToUnixTimeMilliseconds());
+        tx.Commit();
+    }
+
+    public IReadOnlyList<RelayReconciliationWork> ReadReconciliationWork(int limit = 16)
+    {
+        if (limit is < 1 or > 64)
+            throw new ArgumentOutOfRangeException(nameof(limit));
+        using var db = Open();
+        using var query = Command(db, null, """
+            SELECT event_id,attempt_id,idempotency_key,result_id,revision,expires_at_ms,state,reason
+            FROM relay_inbox_event WHERE state IN ($transport,$uncertain) ORDER BY cursor LIMIT $limit
+            """, ("$transport", RelayEventState.TransportAccepted), ("$uncertain", RelayEventState.Uncertain), ("$limit", limit));
+        using var row = query.ExecuteReader();
+        var results = new List<RelayReconciliationWork>();
+        while (row.Read())
+            results.Add(new RelayReconciliationWork(new RelaySendClaim(Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)),
+                row.GetString(2), Guid.Parse(row.GetString(3)), row.GetInt32(4), DateTimeOffset.FromUnixTimeMilliseconds(row.GetInt64(5))),
+                (RelayEventState)row.GetInt32(6), row.IsDBNull(7) ? null : row.GetString(7)));
+        return results;
+    }
+
+    public RelayEventStatus? ReadStatus(Guid eventId)
+    {
+        using var db = Open();
+        using var query = Command(db, null, """
+            SELECT state,attempt_count,reason FROM relay_inbox_event WHERE event_id=$event
+            """, ("$event", eventId.ToString("D")));
+        using var row = query.ExecuteReader();
+        return row.Read() ? new RelayEventStatus((RelayEventState)row.GetInt32(0), row.GetInt32(1),
+            row.IsDBNull(2) ? null : row.GetString(2)) : null;
+    }
+
+    public bool RecordApplicationEvidence(ReadOnlySpan<byte> exactEvidence)
+    {
+        if (exactEvidence.Length is < 1 or > RelayWire.MaxApplicationEvidenceBytes)
+            return false;
+        var authenticated = exactEvidence.ToArray();
+        var evidence = verifier.Verify(Binding, authenticated);
+        if (evidence is not { SchemaVersion: "2.0", Outcome: "APPLICATION_CONFIRMED" or "APPLICATION_REJECTED" } ||
+            evidence.Binding != Binding || evidence.EventId == Guid.Empty || evidence.ResultId == Guid.Empty ||
+            evidence.ApplicationReceiptId == Guid.Empty || evidence.AttemptId == Guid.Empty || evidence.Revision < 1 ||
+            !WireJson.IsDigest(evidence.IdempotencyKey) || !WireJson.IsDigest(evidence.RepresentationSha256) ||
+            !WireJson.IsUtc(evidence.ObservedAtUtc) || !RelayWire.IsSafeRef(evidence.ExternalCommitRef))
+            return false;
+
+        var eventText = evidence.EventId.ToString("D");
+        var receiptText = evidence.ApplicationReceiptId.ToString("D");
+        var digest = WireJson.Sha256(authenticated);
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        using var lookup = Command(db, tx, """
+            SELECT event_id,result_id,revision,attempt_id,idempotency_key,representation_digest,
+                state,application_receipt_id,application_digest,application_evidence
+            FROM relay_inbox_event WHERE event_id=$event OR application_receipt_id=$receipt ORDER BY cursor LIMIT 2
+            """, ("$event", eventText), ("$receipt", receiptText));
+        using (var row = lookup.ExecuteReader())
+        {
+            if (!row.Read() || row.GetString(0) != eventText || row.GetString(1) != evidence.ResultId.ToString("D") ||
+                row.GetInt32(2) != evidence.Revision || row.IsDBNull(3) || row.GetString(3) != evidence.AttemptId.ToString("D") ||
+                row.GetString(4) != evidence.IdempotencyKey || row.GetString(5) != evidence.RepresentationSha256)
+                return false;
+
+            if (!row.IsDBNull(7))
+            {
+                if (row.GetString(7) != receiptText || row.GetString(8) != digest)
+                    return false;
+                var prior = ReadProtected<RelayApplicationNotice>((byte[])row[9], evidence.EventId, "application-evidence");
+                return prior.Evidence == evidence && prior.ExactAuthenticatedEvidence.AsSpan().SequenceEqual(authenticated);
+            }
+            if ((RelayEventState)row.GetInt32(6) is not (RelayEventState.SendIntentRecorded or RelayEventState.TransportAccepted
+                or RelayEventState.Uncertain) || row.Read())
+                return false;
+        }
+
+        var notice = new RelayApplicationNotice(evidence, digest, authenticated);
+        var target = evidence.Outcome == "APPLICATION_CONFIRMED" ? RelayEventState.ApplicationConfirmed : RelayEventState.ApplicationRejected;
+        using var write = Command(db, tx, """
+            UPDATE relay_inbox_event SET state=$state,reason=NULL,application_receipt_id=$receipt,application_digest=$digest,
+                application_evidence=$proof WHERE event_id=$event
+            """, ("$state", target), ("$receipt", receiptText), ("$digest", digest), ("$event", eventText),
+            ("$proof", Protect(notice, evidence.EventId, "application-evidence")));
+        write.ExecuteNonQuery();
+        RecordTransition(db, tx, evidence.EventId, evidence.AttemptId, target, null);
+        tx.Commit();
+        return true;
+    }
+
+    public IReadOnlyList<RelayApplicationNotice> ReadPendingApplicationNotices(int limit = 16)
+    {
+        if (limit is < 1 or > 32)
+            throw new ArgumentOutOfRangeException(nameof(limit));
+        using var db = Open();
+        using var query = Command(db, null, """
+            SELECT event_id,application_evidence FROM relay_inbox_event WHERE application_evidence IS NOT NULL
+                AND application_notification IS NULL ORDER BY cursor LIMIT $limit
+            """, ("$limit", limit));
+        using var row = query.ExecuteReader();
+        var records = new List<RelayApplicationNotice>();
+        while (row.Read())
+            records.Add(ReadProtected<RelayApplicationNotice>((byte[])row[1], Guid.Parse(row.GetString(0)), "application-evidence"));
+        return records;
+    }
+
+    public bool ConfirmCloudApplicationNotice(RelayCloudApplicationAcceptanceV2 acceptance)
+    {
+        ArgumentNullException.ThrowIfNull(acceptance);
+        if (acceptance.SchemaVersion != "2.0" || acceptance.Binding != Binding || acceptance.CloudAcceptanceId == Guid.Empty ||
+            acceptance.EventId == Guid.Empty || !WireJson.IsUtc(acceptance.CloudAcceptedAtUtc))
+            return false;
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        using var check = Command(db, tx, """
+            SELECT application_receipt_id,application_digest,application_notification FROM relay_inbox_event
+                WHERE event_id=$event AND application_evidence IS NOT NULL
+            """, ("$event", acceptance.EventId.ToString("D")));
+        using (var row = check.ExecuteReader())
+        {
+            if (!row.Read() || row.GetString(0) != acceptance.ApplicationReceiptId.ToString("D") ||
+                row.GetString(1) != acceptance.AuthenticatedEvidenceSha256)
+                return false;
+            if (!row.IsDBNull(2))
+                return ReadProtected<RelayCloudApplicationAcceptanceV2>((byte[])row[2], acceptance.EventId, "cloud-application") == acceptance;
+        }
+
+        using var write = Command(db, tx, """
+            UPDATE relay_inbox_event SET application_notification=$confirmation
+            WHERE event_id=$event AND application_notification IS NULL
+            """, ("$event", acceptance.EventId.ToString("D")),
+            ("$confirmation", Protect(acceptance, acceptance.EventId, "cloud-application")));
+        var saved = write.ExecuteNonQuery() == 1;
+        tx.Commit();
+        return saved;
+    }
+
+    private bool CompleteTransport(RelaySendClaim claim, RelayEventState state, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        var row = ReadClaim(db, tx, claim);
+        if (row is null)
+            return false;
+        if (row.State == state)
+            return true;
+        var activeIntent = row.State == RelayEventState.SendIntentRecorded &&
+            row.ExpiresAt > clock.GetUtcNow().ToUnixTimeMilliseconds();
+        var unconfirmedTransport = row.State == RelayEventState.TransportAccepted && state == RelayEventState.Uncertain;
+        if (!activeIntent && !unconfirmedTransport)
+            return false;
+        Move(db, tx, claim, state, reason);
+        tx.Commit();
+        return true;
+    }
+
+    private static ClaimRow? ReadClaim(SqliteConnection db, SqliteTransaction tx, RelaySendClaim claim)
+    {
+        using var query = Command(db, tx, """
+            SELECT state,expires_at_ms,attempt_count,original_event,representation,event_digest FROM relay_inbox_event
+            WHERE event_id=$event AND attempt_id=$attempt AND idempotency_key=$key AND result_id=$result AND revision=$revision
+                AND expires_at_ms=$expires
+            """, ("$event", claim.EventId.ToString("D")), ("$attempt", claim.AttemptId.ToString("D")), ("$key", claim.IdempotencyKey),
+            ("$result", claim.ResultId.ToString("D")), ("$revision", claim.Revision),
+            ("$expires", claim.ExpiresAtUtc.ToUnixTimeMilliseconds()));
+        using var row = query.ExecuteReader();
+        return row.Read() ? new ClaimRow((RelayEventState)row.GetInt32(0), row.GetInt64(1), row.GetInt32(2),
+            (byte[])row[3], (byte[])row[4], row.GetString(5)) : null;
+    }
+
+    private void RefreshAbandoned(SqliteConnection db, SqliteTransaction tx, long now)
+    {
+        using var find = Command(db, tx, """
+            SELECT event_id,attempt_id,idempotency_key,result_id,revision,expires_at_ms,state,attempt_count
+            FROM relay_inbox_event WHERE state IN ($claimed,$intent) AND expires_at_ms<=$now ORDER BY cursor LIMIT 64
+            """, ("$claimed", RelayEventState.Claimed), ("$intent", RelayEventState.SendIntentRecorded), ("$now", now));
+        List<(RelaySendClaim Claim, bool Pending, int Attempts)> abandoned = [];
+        using (var row = find.ExecuteReader())
+        {
+            while (row.Read())
+                abandoned.Add((new RelaySendClaim(Guid.Parse(row.GetString(0)), Guid.Parse(row.GetString(1)), row.GetString(2),
+                    Guid.Parse(row.GetString(3)), row.GetInt32(4), DateTimeOffset.FromUnixTimeMilliseconds(row.GetInt64(5))),
+                    (RelayEventState)row.GetInt32(6) == RelayEventState.SendIntentRecorded, row.GetInt32(7)));
+        }
+        foreach (var pending in abandoned)
+        {
+            var state = pending.Pending ? RelayEventState.Uncertain : pending.Attempts >= MaximumAttempts ?
+                RelayEventState.RetryExhausted : RelayEventState.Ready;
+            Move(db, tx, pending.Claim, state, pending.Pending ? UnknownOutcome : NoPreparedSend,
+                pending.Pending ? 0 : DelayAfter(pending.Attempts));
+        }
+    }
+
+    private long DelayAfter(int attempts) => clock.GetUtcNow().AddSeconds(Math.Min(60, 1 << Math.Min(attempts, 6))).ToUnixTimeMilliseconds();
+
+    private void Move(SqliteConnection db, SqliteTransaction tx, RelaySendClaim claim, RelayEventState target, string? reason,
+        long retryAfter = 0)
+    {
+        using var update = Command(db, tx, """
+            UPDATE relay_inbox_event SET state=$state,reason=$reason,due_at_ms=$due WHERE event_id=$event AND attempt_id=$attempt
+            """, ("$state", target), ("$reason", reason), ("$due", retryAfter), ("$event", claim.EventId.ToString("D")),
+            ("$attempt", claim.AttemptId.ToString("D")));
+        update.ExecuteNonQuery();
+        RecordTransition(db, tx, claim.EventId, claim.AttemptId, target, reason);
+    }
+
+    private void RecordTransition(SqliteConnection db, SqliteTransaction tx, Guid eventId, Guid attemptId, RelayEventState state, string? reason)
+    {
+        using var audit = Command(db, tx, """
+            INSERT INTO relay_inbox_attempt_log(event_id,attempt_id,transition,reason,occurred_at_ms)
+            VALUES ($event,$attempt,$transition,$reason,$now)
+            """, ("$event", eventId.ToString("D")), ("$attempt", attemptId.ToString("D")), ("$transition", state), ("$reason", reason),
+            ("$now", clock.GetUtcNow().ToUnixTimeMilliseconds()));
+        audit.ExecuteNonQuery();
+    }
+
+    private sealed record ClaimRow(RelayEventState State, long ExpiresAt, int Attempts, byte[] Event, byte[] Representation,
+        string EventDigest);
+}

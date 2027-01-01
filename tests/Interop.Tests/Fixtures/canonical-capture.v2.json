@@ -1,0 +1,77 @@
+{
+  "schemaVersion": "2.0",
+  "resultId": "00000001-0000-4000-8000-000000000001",
+  "revision": 1,
+  "recordType": "SYNTHETIC_CAPTURE",
+  "context": {
+    "contextId": "00000001-0000-4000-8000-000000000002",
+    "issuanceId": "00000001-0000-4000-8000-000000000003",
+    "revision": 2,
+    "sourceRevision": "7",
+    "sourceEvidenceSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "identifier": { "issuer": "urn:dc:demo:order", "type": "ORDER", "value": "TEST-CAPTURE-ORDER-01" },
+    "subject": null
+  },
+  "panel": {
+    "code": "REFERENCE_CAPTURE",
+    "observations": [
+      {
+        "position": 1,
+        "sourceField": "R",
+        "laterality": "RIGHT",
+        "type": "DECIMAL",
+        "valueOriginal": "0015.0",
+        "valueDecimal": "0015.0",
+        "decimalScale": 1,
+        "unitOriginal": null,
+        "unitProfileDeclared": null
+      },
+      {
+        "position": 2,
+        "sourceField": "L",
+        "laterality": "LEFT",
+        "type": "DECIMAL",
+        "valueOriginal": "16.00",
+        "valueDecimal": "16.00",
+        "decimalScale": 2,
+        "unitOriginal": null,
+        "unitProfileDeclared": null
+      }
+    ]
+  },
+  "source": {
+    "rawId": "00000001-0000-4000-8000-000000000004",
+    "receiptId": "00000001-0000-4000-8000-000000000005",
+    "messageId": "DEMO-MID-1",
+    "status": "FINAL",
+    "mode": "UNSOLICITED",
+    "commandId": null,
+    "deviceSessionId": "00000001-0000-4000-8000-000000000006",
+    "gatewayId": "00000001-0000-4000-8000-000000000007",
+    "deviceId": "00000001-0000-4000-8000-000000000008",
+    "assignmentId": "00000001-0000-4000-8000-000000000009",
+    "assignmentGeneration": "3",
+    "acquisitionSequence": "9",
+    "payloadSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "profileLockSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "parseAttemptId": "00000001-0000-4000-8000-000000000010",
+    "parserPackageVersion": "2.0.0",
+    "parserManifestSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+    "parserPackageSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+    "mappingVersion": "2.0.0",
+    "candidateSha256": "6666666666666666666666666666666666666666666666666666666666666666",
+    "deviceAssertedCapture": { "provenance": "UNAVAILABLE", "valueUtc": null, "precision": null },
+    "gatewayReceivedAtUtc": "2026-10-04T12:32:40.123Z",
+    "cloudReceivedAtUtc": "2026-10-04T12:32:41.456Z"
+  },
+  "decision": {
+    "disposition": "TECHNICALLY_ELIGIBLE",
+    "evaluationId": "00000001-0000-4000-8000-000000000011",
+    "evidenceSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "policyId": "00000001-0000-4000-8000-000000000012",
+    "policyVersion": 5,
+    "evaluatorId": "00000001-0000-4000-8000-000000000013",
+    "reasonCode": "VERIFIED_CONTEXT_POLICY",
+    "evaluatedAtUtc": "2026-10-04T12:32:42.789Z"
+  }
+}

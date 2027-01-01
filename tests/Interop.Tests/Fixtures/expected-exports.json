@@ -1,0 +1,19 @@
+{
+  "fhir": {
+    "resourceTypes": ["DiagnosticReport", "Observation", "Observation", "Provenance"],
+    "codeSystem": "https://device-connect.example.invalid/codes/reference-capture",
+    "panel": "DC-REF-CAPTURE",
+    "codes": ["DC-REF-R", "DC-REF-L"],
+    "quantityLexemes": ["15.0", "16.00"],
+    "originalLexemes": ["0015.0", "16.00"]
+  },
+  "hl7": {
+    "recordVersion": "2.5.1",
+    "messageControlId": "DCEXPORT0001",
+    "panel": "DC-REF-CAPTURE",
+    "orderNamespace": "DC-DEMO-ORDER",
+    "codes": ["DC-REF-R", "DC-REF-L"],
+    "numericLexemes": ["0015.0", "16.00"],
+    "assignedStatus": "F"
+  }
+}
