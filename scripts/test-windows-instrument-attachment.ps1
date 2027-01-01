@@ -19,7 +19,8 @@ param(
     [ValidatePattern('^\d+(\.\d+){1,3}$')]
     [string]$ExpectedDriverVersion,
     [Parameter(Mandatory)]
-    [string]$EvidenceFile
+    [string]$EvidenceFile,
+    [switch]$CheckSamePortReplacement
 )
 
 $ErrorActionPreference = 'Stop'
@@ -92,6 +93,10 @@ $report = [ordered]@{
     expectedDriverVersion = $ExpectedDriverVersion
     observations = $observations
     sameWindowsInstance = $null
+    samePortReplacementRequested = [bool]$CheckSamePortReplacement
+    samePortReplacementDistinguished = $null
+    sameWindowsInstanceAfterReplacement = $null
+    failureCode = $null
     result = 'INCOMPLETE'
     lastStage = 'BASELINE'
 }
@@ -103,6 +108,7 @@ try {
     Add-AttachmentObservation 'BASELINE' $before
     if (-not ($before.StatusOk -and $before.UsbFamilyMatches -and $before.DriverVersionMatches)) {
         $report.result = 'MISMATCH'
+        $report.failureCode = 'BASELINE_MISMATCH'
         throw 'Baseline Windows status, USB family or driver version differs from the approved setup.'
     }
 
@@ -117,6 +123,7 @@ try {
     })
     if (-not $absent) {
         $report.result = 'MISMATCH'
+        $report.failureCode = 'INITIAL_PORT_STILL_PRESENT'
         throw 'Windows still reports a present device on the initial port.'
     }
 
@@ -127,11 +134,60 @@ try {
     $report.sameWindowsInstance = $before.InstanceId -ieq $after.InstanceId
     if (-not ($after.StatusOk -and $after.UsbFamilyMatches -and $after.DriverVersionMatches)) {
         $report.result = 'MISMATCH'
+        $report.failureCode = 'RETURN_PORT_MISMATCH'
         throw 'After reattachment, Windows status, USB family or driver differs from the approved setup.'
+    }
+
+    if (-not $report.sameWindowsInstance) {
+        $report.result = 'REVIEW_REQUIRED'
+        $report.failureCode = 'RETURNED_INSTANCE_CHANGED'
+        throw 'The returning Windows instance differs from the original.'
+    }
+
+    if ($CheckSamePortReplacement) {
+        $report.lastStage = 'REPLACEMENT_DISCONNECT'
+        Read-Host 'Disconnect the approved adapter again and press Enter when the port disappears' | Out-Null
+        $replacementPortAbsent = $null -eq (Find-Port $ExpectedReturnPort)
+        $observations.Add([ordered]@{
+            stage = 'REPLACEMENT_DISCONNECT'
+            observedAtUtc = [DateTime]::UtcNow.ToString('O')
+            port = $ExpectedReturnPort.ToUpperInvariant()
+            portAbsent = $replacementPortAbsent
+        })
+        if (-not $replacementPortAbsent) {
+            $report.result = 'MISMATCH'
+            $report.failureCode = 'REPLACEMENT_PORT_STILL_PRESENT'
+            throw 'Windows still reports a present instance after the original adapter was disconnected.'
+        }
+
+        $report.lastStage = 'REPLACEMENT'
+        Read-Host 'Connect the alternate bench adapter and map it to the same COM port, then press Enter' | Out-Null
+        $alternate = Get-Attachment $ExpectedReturnPort
+        Add-AttachmentObservation 'REPLACEMENT' $alternate
+        $report.samePortReplacementDistinguished = $before.InstanceId -ine $alternate.InstanceId
+        if (-not ($alternate.StatusOk -and $alternate.UsbFamilyMatches -and $alternate.DriverVersionMatches) -or
+            -not $report.samePortReplacementDistinguished) {
+            $report.result = 'REVIEW_REQUIRED'
+            $report.failureCode = 'REPLACEMENT_NOT_DISTINGUISHED'
+            throw 'Windows did not distinguish the approved adapter from the expected same-family, same-driver replacement.'
+        }
+
+        $report.lastStage = 'ORIGINAL_RESTORED'
+        Read-Host 'Disconnect the alternate and reconnect the original adapter on the approved port, then press Enter' | Out-Null
+        $restored = Get-Attachment $ExpectedReturnPort
+        Add-AttachmentObservation 'ORIGINAL_RESTORED' $restored
+        $report.sameWindowsInstanceAfterReplacement = $before.InstanceId -ieq $restored.InstanceId
+        if (-not ($restored.StatusOk -and $restored.UsbFamilyMatches -and $restored.DriverVersionMatches) -or
+            -not $report.sameWindowsInstanceAfterReplacement) {
+            $report.result = 'REVIEW_REQUIRED'
+            $report.failureCode = 'ORIGINAL_INSTANCE_NOT_RESTORED'
+            throw 'Windows did not confirm the original approved adapter after the replacement check.'
+        }
     }
 
     $report.result = 'OBSERVED'
 } catch {
+    if (-not $report.failureCode) { $report.failureCode = 'WINDOWS_OBSERVATION_NOT_AVAILABLE' }
     throw "Instrument attachment could not be confirmed at stage $($report.lastStage). Review the bench evidence."
 } finally {
     $report.completedAtUtc = [DateTime]::UtcNow.ToString('O')

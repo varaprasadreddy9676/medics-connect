@@ -95,8 +95,14 @@ port is absent, and when it returns. It leaves the COM handle available to
 Device Connect. The report saves Windows status, expected family/driver
 matches, and whether the Windows device instance matched. Keep the report
 with the restricted site evidence. The instance ID remains in memory only.
-A changed instance requires site review even when the family and driver match.
-[Windows PnP commands](https://learn.microsoft.com/powershell/module/pnpdevice/)
+A changed instance returns `REVIEW_REQUIRED` even when the family and driver
+match. Add `-CheckSamePortReplacement` when a second approved bench adapter
+uses the same USB family and driver. The script checks that Windows identifies
+the alternate as a different instance on the same COM port, then checks that
+the original instance is visible again. If Windows uses the same instance for
+both adapters, keep the bench case in review and record the available
+instrument-specific identity evidence. The report does not include raw
+instance IDs. [Windows PnP commands](https://learn.microsoft.com/powershell/module/pnpdevice/)
 
 Use the bench report as the OS attachment evidence. Record the physical model,
 firmware, exact signed profile lock and operator verification in the site
