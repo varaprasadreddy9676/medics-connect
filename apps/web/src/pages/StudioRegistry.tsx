@@ -1,0 +1,117 @@
+import { useRef, useState } from 'react'
+import { Alert, Button, TextField } from '@mui/material'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { Api } from '../api'
+import { ApiError, stateLabel, timestamp } from '../api'
+
+export const studioVersionsKey = ['studio-profile-versions']
+
+export type StudioAuthority = { actorId: string; scopes: string[] }
+type Proof = { draftSha256: string; fixtureSetSha256: string; previewSha256: string }
+type Version = { versionId: string; profileId: string; state: string; draftSha256: string; createdAtUtc: string }
+type Detail = { versionId: string; authoredBy: string; createdAtUtc: string; proof: Proof;
+  review: { id: string; actor: string; approved: boolean; reasonCode: string; at: string } | null;
+  publication: { publicationId: string; publishedBy: string; manifestSha256: string; certificateSha256: string; publishedAtUtc: string } | null }
+type Action = { versionId: string; operation: 'review' | 'publish' | 'deployment-authorizations'; body: object; key: string }
+
+export default function StudioRegistry({ api, authority }: { api: Api; authority: StudioAuthority }) {
+  const cache = useQueryClient()
+  const [selection, select] = useState<string>()
+  const [reason, setReason] = useState('')
+  const pending = useRef<Action | null>(null)
+  const versions = useQuery({
+    queryKey: studioVersionsKey,
+    queryFn: ({ signal }) => api<{ versions: Version[] }>('/api/v1/studio/profile-versions?limit=30', { signal }),
+  })
+  const detail = useQuery({
+    queryKey: ['studio-profile-version', selection], enabled: Boolean(selection),
+    queryFn: ({ signal }) => api<Detail>(`/api/v1/studio/profile-versions/${selection}`, { signal }),
+  })
+  const write = useMutation({
+    mutationFn: (action: Action) => api<{ state: string }>(`/api/v1/studio/profile-versions/${action.versionId}/${action.operation}`,
+      { body: action.body, idempotencyKey: action.key }),
+    onSuccess: async (_, action) => {
+      pending.current = null
+      setReason('')
+      await Promise.all([
+        cache.invalidateQueries({ queryKey: studioVersionsKey }),
+        cache.invalidateQueries({ queryKey: ['studio-profile-version', action.versionId] }),
+      ])
+    },
+    onError: error => {
+      if (error instanceof ApiError && error.status < 500 && error.status !== 429) pending.current = null
+    },
+  })
+  const selected = detail.data
+  const reasonCode = reason.trim().toUpperCase()
+  const validReason = /^[A-Z][A-Z0-9_]{0,63}$/.test(reasonCode)
+  const canReview = selected && !selected.review && authority.actorId !== selected.authoredBy &&
+    authority.scopes.includes('studio:review')
+  const canPublish = selected?.review?.approved && !selected.publication && authority.actorId !== selected.authoredBy &&
+    authority.actorId !== selected.review.actor && authority.scopes.includes('studio:publish')
+  const canAuthorize = selected?.publication && authority.scopes.includes('studio:deploy') &&
+    authority.actorId !== selected.authoredBy && authority.actorId !== selected.review?.actor &&
+    authority.actorId !== selected.publication.publishedBy
+
+  function submit(operation: Action['operation'], body: object) {
+    if (!selected || write.isPending) return
+    const prior = pending.current
+    const key = prior?.versionId === selected.versionId && prior.operation === operation &&
+      JSON.stringify(prior.body) === JSON.stringify(body) ? prior.key : crypto.randomUUID()
+    const action = { operation, versionId: selected.versionId, body, key }
+    pending.current = action
+    write.mutate(action)
+  }
+
+  return <div className="split studio-registry">
+    <section className="panel section">
+      <h2>Saved profile versions</h2>
+      {versions.isPending && <p role="status">Loading saved versions…</p>}
+      {versions.error && <Alert severity="error">{versions.error.message}</Alert>}
+      {versions.data?.versions.length === 0 && <p>No profile versions saved.</p>}
+      <ul className="selector-list">{versions.data?.versions.map(version => <li key={version.versionId}>
+        <button type="button" aria-pressed={selection === version.versionId} disabled={write.isPending}
+          onClick={() => { select(version.versionId); write.reset(); setReason('') }}>
+          <span><strong>{version.profileId}</strong><small>{timestamp(version.createdAtUtc)}</small></span>
+          <span className="pill">{stateLabel(version.state)}</span>
+        </button>
+      </li>)}</ul>
+    </section>
+    <section className="panel section">
+      <h2>Version evidence</h2>
+      {!selection && <p>Select a saved profile version.</p>}
+      {selection && detail.isPending && <p role="status">Loading version evidence…</p>}
+      {detail.error && <Alert severity="error">{detail.error.message}</Alert>}
+      {selected && <>
+        <dl className="details">
+          <div><dt>Version ID</dt><dd className="opaque">{selected.versionId}</dd></div>
+          <div><dt>Saved</dt><dd>{timestamp(selected.createdAtUtc)}</dd></div>
+          <div><dt>Draft SHA-256</dt><dd className="opaque">{selected.proof.draftSha256}</dd></div>
+          <div><dt>Fixture set SHA-256</dt><dd className="opaque">{selected.proof.fixtureSetSha256}</dd></div>
+          <div><dt>Preview SHA-256</dt><dd className="opaque">{selected.proof.previewSha256}</dd></div>
+          {selected.review && <div><dt>Review decision</dt><dd>{selected.review.approved ? 'Approved' : 'Rejected'}
+            {' · '}{stateLabel(selected.review.reasonCode)}</dd></div>}
+          {selected.publication && <div><dt>Signed manifest SHA-256</dt><dd className="opaque">{selected.publication.manifestSha256}</dd></div>}
+        </dl>
+        {canReview &&
+          <TextField fullWidth label="Review reason code" value={reason}
+            onChange={event => setReason(event.target.value)} slotProps={{ htmlInput: { maxLength: 64, spellCheck: false } }} />}
+        <div className="action-row">
+          {canReview && <>
+            <Button color="error" variant="outlined" disabled={!validReason || write.isPending}
+              onClick={() => submit('review', { schemaVersion: '1.0', proof: selected.proof, approve: false, reasonCode })}>Reject</Button>
+            <Button variant="contained" disabled={!validReason || write.isPending}
+              onClick={() => submit('review', { schemaVersion: '1.0', proof: selected.proof, approve: true, reasonCode })}>Approve fixtures</Button>
+          </>}
+          {canPublish && selected.review && <Button variant="contained" disabled={write.isPending}
+            onClick={() => submit('publish', { schemaVersion: '1.0', reviewId: selected.review!.id, proof: selected.proof })}>Sign and publish</Button>}
+          {canAuthorize && selected.publication && <Button variant="outlined" disabled={write.isPending || write.data?.state === 'DEPLOYMENT_HANDOFF_RECORDED'}
+            onClick={() => submit('deployment-authorizations', { schemaVersion: '1.0', publicationId: selected.publication!.publicationId,
+              manifestSha256: selected.publication!.manifestSha256, draftSha256: selected.proof.draftSha256 })}>Authorize deployment handoff</Button>}
+        </div>
+      </>}
+      {write.error && <Alert severity="error">{write.error.message}</Alert>}
+      {write.data && <Alert severity="success">{stateLabel(write.data.state)}</Alert>}
+    </section>
+  </div>
+}

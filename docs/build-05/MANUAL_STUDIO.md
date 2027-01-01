@@ -41,3 +41,12 @@ membership with `studio:preview`, and verify current approval of the selected
 reference parser within that facility. The POST body contains
 `schemaVersion: "1.0"`, `referenceProfileLockSha256`, `draft` and
 `fixtures`. Requests are limited by the control plane's 16 KiB request limit.
+
+The optional suggestion interface is disabled without a configured provider
+and an approved per-actor reservation. A suggestion can choose the first
+field from a fixed pair and must return a matching bounded reason code.
+The interface sends only a synthetic profile-family label, available field
+names and fixture count. Samples and their digests, identities, site
+identifiers and credentials stay local. The returned suggestion runs the
+same fixture comparison and remains a draft for human review. Actual provider
+and durable quota wiring require explicit deployment configuration.

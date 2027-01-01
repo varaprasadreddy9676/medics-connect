@@ -37,9 +37,12 @@ def main():
         scopes.append("catalog:read")
 
     if args.studio:
-        realm["clientScopes"].append(dict(name="studio:preview", protocol="openid-connect",
-                                           attributes={"include.in.token.scope": "true"}))
-        scopes.append("studio:preview")
+        studio_scopes = ["studio:preview", "studio:draft", "studio:review", "studio:publish", "studio:deploy"]
+        for scope in studio_scopes:
+            if not any(existing["name"] == scope for existing in realm["clientScopes"]):
+                realm["clientScopes"].append(dict(name=scope, protocol="openid-connect",
+                                                   attributes={"include.in.token.scope": "true"}))
+        scopes.extend(studio_scopes)
 
     client = bootstrap.client(CLIENT_ID, scopes)
     client.update(standardFlowEnabled=True, implicitFlowEnabled=False, redirectUris=[ORIGIN + "/"],

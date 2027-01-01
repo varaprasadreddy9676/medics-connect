@@ -6,6 +6,17 @@ internal static partial class ControlRoutes
 {
     private static void MapReferenceStudio(RouteGroupBuilder scoped)
     {
+        scoped.MapGet("/v1/studio/authority", (HttpContext http, ReviewStore store, CancellationToken ct) =>
+            Run(http, store, "studio:preview", "HUMAN", (transaction, principal) =>
+            {
+                var token = ReadActor(http, out _);
+                return Task.FromResult(Reply.Body(200, new
+                {
+                    actorId = principal.Actor,
+                    scopes = principal.Scopes.Intersect(token?.Scopes ?? [], StringComparer.Ordinal)
+                        .Where(scope => scope.StartsWith("studio:", StringComparison.Ordinal)).ToArray()
+                }));
+            }, ct));
         scoped.MapGet("/v1/studio/reference-profiles/{lockSha256}", (HttpContext http, ReviewStore store,
             string lockSha256, CancellationToken ct) =>
         {

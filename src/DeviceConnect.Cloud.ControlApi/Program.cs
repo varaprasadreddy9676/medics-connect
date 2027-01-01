@@ -16,6 +16,7 @@ var audience = Required("DC_OIDC_AUDIENCE");
 var database = Required("DC_CONTROL_DATABASE");
 var enableArtifacts = builder.Configuration.GetValue<bool>("DC_ENABLE_ARTIFACT_V2");
 var enableCapture = builder.Configuration.GetValue<bool>("DC_ENABLE_CAPTURE_V2");
+var enableStudio = builder.Configuration.GetValue<bool>("DC_ENABLE_STUDIO_SYNTHETIC");
 var keyFlags = OperatingSystem.IsMacOS() ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet;
 using var certificate = X509CertificateLoader.LoadPkcs12FromFile(
     Required("DC_CONTROL_PFX"), Required("DC_CONTROL_PFX_PASSWORD"), keyFlags);
@@ -32,6 +33,8 @@ builder.WebHost.ConfigureKestrel(options =>
 });
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database));
 builder.Services.AddSingleton<ReviewStore>();
+if (enableStudio)
+    StudioPublicationSigner.AddConfigured(builder.Services, builder.Configuration);
 if (enableArtifacts)
     builder.Services.AddReferenceArtifactAttachments(builder.Configuration);
 if (enableCapture)
@@ -89,6 +92,7 @@ app.UseAuthorization();
 app.MapGet("/health/live", () => Results.NoContent());
 if (enableCapture)
     _ = app.Services.GetRequiredService<CaptureSigner>();
-app.MapControl(builder.Configuration.GetValue<bool>("DC_ENABLE_ISSUANCE_V2"), enableArtifacts, enableCapture,
-    builder.Configuration.GetValue<bool>("DC_ENABLE_STUDIO_SYNTHETIC"));
+if (enableStudio)
+    _ = app.Services.GetService<StudioPublicationSigner>();
+app.MapControl(builder.Configuration.GetValue<bool>("DC_ENABLE_ISSUANCE_V2"), enableArtifacts, enableCapture, enableStudio);
 await app.RunAsync();

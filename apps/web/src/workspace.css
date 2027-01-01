@@ -176,3 +176,5 @@ button:focus-visible, a:focus-visible { outline: 3px solid #42afa3; outline-offs
 
 .studio-form { display: grid; gap: 13px; }
 .studio-form h2, .studio-form p { margin: 0; }
+
+.studio-registry { margin-top: 16px; }

@@ -10,8 +10,10 @@ import uuid
 site = json.loads(Path(".dev/capture/fixture.json").read_text())["site"]
 tenant, facility, operator = (str(uuid.UUID(site[key])) for key in ("tenantId", "facilityId", "operatorId"))
 print(f"""
-UPDATE dc.control_principal SET allowed_scopes=array_append(allowed_scopes,'studio:preview')
+UPDATE dc.control_principal SET allowed_scopes=ARRAY(
+    SELECT DISTINCT unnest(allowed_scopes || ARRAY['studio:preview','studio:draft'])
+)
 WHERE tenant_id='{tenant}' AND facility_id='{facility}' AND actor_kind='HUMAN'
-    AND subject='{operator}' AND NOT 'studio:preview'=ANY(allowed_scopes);
+    AND subject='{operator}';
 """)
 PY

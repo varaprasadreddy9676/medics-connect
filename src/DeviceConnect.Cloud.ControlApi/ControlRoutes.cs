@@ -25,7 +25,10 @@ internal static partial class ControlRoutes
         });
 
         if (enableStudio)
+        {
             MapReferenceStudio(scoped);
+            MapStudioRegistry(scoped);
+        }
 
         var api = scoped.MapGroup("/v1");
         api.MapPost("/contexts", (HttpContext http, ReviewStore store, CancellationToken ct) =>
