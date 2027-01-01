@@ -1,0 +1,44 @@
+# Optional Build 02 overlay. An operator-provisioned isolated backend supplies
+# versioned SSE-S3 HTTPS and a ClamAV Unix socket with a verified signature DB.
+services:
+  ingress:
+    env_file: [./.dev/artifacts/ingress.env]
+    volumes:
+      - ./.dev/artifacts/ingress:/artifacts:ro
+    networks: [storage, access, artifact_objects]
+  control:
+    env_file: [./.dev/artifacts/control.env]
+    volumes:
+      - ./.dev/artifacts/control:/artifacts:ro
+    networks:
+      storage:
+      access:
+      identity:
+      delivery:
+      artifact_objects:
+  artifact-worker:
+    user: "${DC_HOST_UID:-16540}:${DC_HOST_GID:-16540}"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    build:
+      context: .
+      dockerfile: ops/Dockerfile
+      args:
+        APP: DeviceConnect.ArtifactWorker
+    entrypoint: [dotnet, /app/DeviceConnect.ArtifactWorker.dll]
+    env_file: [./.dev/artifacts/worker.env]
+    volumes:
+      - ./.dev/artifacts/worker:/configuration:ro
+      - ./.dev/artifacts/scan:/scan:ro
+    networks: [storage, artifact_objects]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+networks:
+  artifact_objects:
+    external: true
+    name: device-connect-reference-artifacts

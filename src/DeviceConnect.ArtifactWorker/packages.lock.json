@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "AWSSDK.Core": {
+        "type": "Transitive",
+        "resolved": "4.1.100.4",
+        "contentHash": "JeI/90vYLjf0lAZoV6ye6PBvrWCdSNwwngXisiP7CkxRxhuTluKvTaf0AHJFPZBm6vdWOVNpx8rgo/8O0ZqTqg==",
+        "dependencies": {
+          "AWSSDK.Extensions.Numerics": "[4.1.100, 5.0.0)",
+          "System.IO.Hashing": "11.0.0"
+        }
+      },
+      "AWSSDK.Extensions.Numerics": {
+        "type": "Transitive",
+        "resolved": "4.1.100",
+        "contentHash": "NrBfkUSdDNYI3HmFqPiK0RDVbEnTaXiu29JIPUCqftLhLxaFAy1DaZCzSMQeMSYPI22u+C6mUW6GVOSp7L+lRA=="
+      },
+      "AWSSDK.S3": {
+        "type": "Transitive",
+        "resolved": "4.1.100.3",
+        "contentHash": "ZfZ+0VtKJdUB2FR9xDuiRBJXnTOhbtdwUNUCTNxainIWvirQ60Zgq32KKOzDUhhIvfB0p2QZuNwMuL2viewfPw==",
+        "dependencies": {
+          "AWSSDK.Core": "[4.1.100.4, 5.0.0)"
+        }
+      },
+      "Npgsql": {
+        "type": "Transitive",
+        "resolved": "10.0.4",
+        "contentHash": "m2VCpcU9MKD8lLxTn+YaNIRWd+Gz3y/9wIaM+2ifDF24xZ2Kvvjx4CDB2BIgobr1Gj6a/gsdmfz1sQ+kmd7liw=="
+      },
+      "System.IO.Hashing": {
+        "type": "Transitive",
+        "resolved": "11.0.0",
+        "contentHash": "U+Bv2qCYt6eONi+arSP0QIp4uTO6os6uceBsqiAwruZ+Wo2HrRhO/0tj38M9URJtS+4DhAtT3ka2TGNFYsnhyQ=="
+      },
+      "deviceconnect.artifacts": {
+        "type": "Project",
+        "dependencies": {
+          "AWSSDK.S3": "[4.1.100.3, )",
+          "DeviceConnect.Contracts": "[1.0.0, )",
+          "DeviceConnect.Delivery.Core": "[1.0.0, )",
+          "DeviceConnect.Infrastructure.Postgres": "[1.0.0, )",
+          "Npgsql": "[10.0.4, )"
+        }
+      },
+      "deviceconnect.contracts": {
+        "type": "Project"
+      },
+      "deviceconnect.delivery.core": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )"
+        }
+      },
+      "deviceconnect.infrastructure.postgres": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )",
+          "Npgsql": "[10.0.4, )"
+        }
+      }
+    }
+  }
+}

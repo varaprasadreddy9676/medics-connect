@@ -9,7 +9,7 @@ public sealed record IngestOutcome(int Status, string Code, RawReceipt? Receipt 
 
 public sealed class InvalidGatewayException() : Exception("Gateway authentication required.");
 
-public sealed class IngressStore(NpgsqlDataSource dataSource)
+public sealed partial class IngressStore(NpgsqlDataSource dataSource)
 {
     public Task<IReadOnlyList<ActiveAssignment>> AssignmentsAsync(string fingerprint, CancellationToken ct) =>
         InGatewayTransactionAsync<IReadOnlyList<ActiveAssignment>>(fingerprint, async (tx, gateway) =>
@@ -37,6 +37,10 @@ public sealed class IngressStore(NpgsqlDataSource dataSource)
         {
             return await InGatewayTransactionAsync(fingerprint,
                 (tx, gateway) => IngestCoreAsync(tx, gateway, envelope, bytes, ct), ct);
+        }
+        catch (PostgresException exception) when (exception.SqlState is "DA001" or "DA002")
+        {
+            return new(409, exception.SqlState == "DA001" ? "SEQUENCE_CONFLICT" : "RAW_ID_CONFLICT");
         }
         catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation &&
                                                   exception.ConstraintName == "raw_record_pkey")
