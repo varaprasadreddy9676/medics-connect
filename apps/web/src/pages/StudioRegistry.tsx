@@ -13,9 +13,15 @@ type Observation = { position: number; code: string; sourceField: string; latera
   valueOriginal: string; valueDecimal: string; decimalScale: number; unitOriginal: string | null }
 type Fixture = { fixtureId: string; evidenceSha256: string; expectedDisposition: string; expectedObservations: Observation[] }
 type FixtureRun = { fixtureId: string; evidenceSha256: string; disposition: string; observations: Observation[]; matchesExpected: boolean }
+type Publication = { schemaVersion: '1.0'; state: 'PUBLISHED'; versionId: string; publicationId: string;
+  publishedBy: string; manifestSha256: string; certificateSha256: string; publishedAtUtc: string;
+  exactDraftLockBase64: string; exactManifestBase64: string; lockSignatureBase64: string; manifestSignatureBase64: string }
+type Handoff = { schemaVersion: '1.0'; state: 'DEPLOYMENT_HANDOFF_RECORDED'; versionId: string;
+  publicationId: string; manifestSha256: string; handoffId: string; expiresAtUtc: string }
+type MutationResult = Publication | Handoff | { state: 'APPROVED' | 'REJECTED' }
 type Detail = { fixtures: Fixture[]; preview: { reasonCode: string; fixtures: FixtureRun[] } | null; versionId: string; authoredBy: string; createdAtUtc: string; proof: Proof;
   review: { id: string; actor: string; approved: boolean; reasonCode: string; at: string } | null;
-  publication: { publicationId: string; publishedBy: string; manifestSha256: string; certificateSha256: string; publishedAtUtc: string } | null }
+  publication: Publication | null }
 type Action = { versionId: string; operation: 'review' | 'publish' | 'deployment-authorizations'; body: object; key: string }
 
 export default function StudioRegistry({ api, authority }: { api: Api; authority: StudioAuthority }) {
@@ -32,7 +38,7 @@ export default function StudioRegistry({ api, authority }: { api: Api; authority
     queryFn: ({ signal }) => api<Detail>(`/api/v1/studio/profile-versions/${selection}`, { signal }),
   })
   const write = useMutation({
-    mutationFn: (action: Action) => api<{ state: string }>(`/api/v1/studio/profile-versions/${action.versionId}/${action.operation}`,
+    mutationFn: (action: Action) => api<MutationResult>(`/api/v1/studio/profile-versions/${action.versionId}/${action.operation}`,
       { body: action.body, idempotencyKey: action.key }),
     onSuccess: async (_, action) => {
       pending.current = null
@@ -47,6 +53,10 @@ export default function StudioRegistry({ api, authority }: { api: Api; authority
     },
   })
   const selected = detail.data
+  const publication = selected?.publication
+  const result = write.data
+  const handoff = result?.state === 'DEPLOYMENT_HANDOFF_RECORDED' && result.versionId === selection &&
+    result.publicationId === publication?.publicationId && result.manifestSha256 === publication.manifestSha256 ? result : undefined
   const reasonCode = reason.trim().toUpperCase()
   const validReason = /^[A-Z][A-Z0-9_]{0,63}$/.test(reasonCode)
   const canReview = selected && !selected.review && authority.actorId !== selected.authoredBy &&
@@ -135,15 +145,32 @@ export default function StudioRegistry({ api, authority }: { api: Api; authority
           </>}
           {canPublish && selected.review && <Button variant="contained" disabled={write.isPending}
             onClick={() => submit('publish', { schemaVersion: '1.0', reviewId: selected.review!.id, proof: selected.proof })}>Sign and publish</Button>}
-          {canAuthorize && selected.publication && <Button variant="outlined" disabled={write.isPending || write.data?.state === 'DEPLOYMENT_HANDOFF_RECORDED'}
+          {publication && publication.versionId === selection && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(publication.publicationId) &&
+            <Button variant="outlined" onClick={() => downloadPublication(publication)}>Download signed publication</Button>}
+          {canAuthorize && selected.publication && <Button variant="outlined" disabled={write.isPending || Boolean(handoff)}
             onClick={() => submit('deployment-authorizations', { schemaVersion: '1.0', publicationId: selected.publication!.publicationId,
               manifestSha256: selected.publication!.manifestSha256, draftSha256: selected.proof.draftSha256 })}>Authorize deployment handoff</Button>}
         </div>
       </>}
       {write.error && <Alert severity="error">{write.error.message}</Alert>}
       {write.data && <Alert severity="success">{stateLabel(write.data.state)}</Alert>}
+      {handoff && <dl className="details" aria-label="Recorded deployment handoff">
+        <div><dt>Handoff ID</dt><dd className="opaque">{handoff.handoffId}</dd></div>
+        <div><dt>Handoff expires at (UTC)</dt><dd><time dateTime={handoff.expiresAtUtc}>{handoff.expiresAtUtc}</time></dd></div>
+      </dl>}
     </section>
   </div>
+}
+
+function downloadPublication(publication: Publication) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(publication, null, 2) + '\n'], { type: 'application/json' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `device-connect-studio-publication-${publication.publicationId}.json`
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 function FixtureOutput({ label, disposition, observations }: { label: string; disposition: string; observations: Observation[] }) {

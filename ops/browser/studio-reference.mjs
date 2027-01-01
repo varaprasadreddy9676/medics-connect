@@ -155,6 +155,7 @@ await withActor('author', async page => {
   const evidence = await selectVersion(page);
   assert.equal(evidence.authoredBy, fixture.accounts.author.actorId);
   assert.equal(await page.getByRole('button', { name: 'Approve fixtures', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Download signed publication', exact: true }).count(), 0);
 
   const mismatchingFixtures = structuredClone(fixture.fixtures);
   Object.assign(mismatchingFixtures[0].expectedObservations[1], { valueOriginal: '16.00', valueDecimal: '16.00', decimalScale: 2 });
@@ -197,6 +198,11 @@ await withActor('publisher', async page => {
   assert.equal(publication.state, 'PUBLISHED');
   assert.equal(publication.publishedBy, fixture.accounts.publisher.actorId);
   assert.equal(publication.certificateSha256, fixture.signerSha256);
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download signed publication', exact: true }).click();
+  const file = await downloaded;
+  assert.equal(file.suggestedFilename(), `device-connect-studio-publication-${publication.publicationId}.json`);
+  assert.deepEqual(JSON.parse(await readFile(await file.path(), 'utf8')), publication);
   assert.equal(digest(await readFile(path.join(fixtureDir, 'publication.cer'))), fixture.signerSha256);
   const directory = await mkdtemp(path.join(tmpdir(), 'dc-studio-proof-'));
   try {
@@ -235,6 +241,12 @@ await withActor('deployer', async page => {
   assert.equal(handoff.publicationId, publication.publicationId);
   assert.equal(handoff.manifestSha256, publication.manifestSha256);
   assert.ok(Date.parse(handoff.expiresAtUtc) > Date.parse(publication.publishedAtUtc));
+  const details = page.locator('dl[aria-label="Recorded deployment handoff"]');
+  await details.getByText('Handoff ID', { exact: true }).waitFor();
+  await details.getByText(handoff.handoffId, { exact: true }).waitFor();
+  await details.getByText('Handoff expires at (UTC)', { exact: true }).waitFor();
+  await details.getByText(handoff.expiresAtUtc, { exact: true }).waitFor();
+  assert.equal(await details.locator('time').getAttribute('datetime'), handoff.expiresAtUtc);
 });
 await withActor('outside', async (page, request) => {
   await page.getByText('No profile versions saved.', { exact: true }).waitFor();
