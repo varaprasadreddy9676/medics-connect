@@ -41,7 +41,7 @@ function Invoke-LocalScmFixture {
             Name = $user
             Password = $secure
             AccountExpires = (Get-Date).AddHours(1)
-            Description = 'Disposable Device Connect SCM authorization fixture'
+            Description = 'Disposable Device Connect SCM test'
         }
         $account = New-LocalUser @newAccount
 
