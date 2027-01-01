@@ -26,23 +26,38 @@ internal static class InstallerStorage
             return 1;
         }
 
-        var service = (SecurityIdentifier)new NTAccount(@"NT SERVICE", StatusPipeClient.ServiceName)
-            .Translate(typeof(SecurityIdentifier));
-        var operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
-            .Translate(typeof(SecurityIdentifier));
+        var step = "IDENTITIES";
         try
         {
+            var service = (SecurityIdentifier)new NTAccount(@"NT SERVICE", StatusPipeClient.ServiceName)
+                .Translate(typeof(SecurityIdentifier));
+            var operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
+                .Translate(typeof(SecurityIdentifier));
+
+            step = "PROGRAM_DATA_PARENT";
             RejectReparse(new DirectoryInfo(Path.GetDirectoryName(Root)!));
+            step = "STORAGE_ROOT";
             CreateProtectedDirectory(Root, service, FileSystemRights.ReadAndExecute);
+            step = "CONFIGURATION";
             CreateProtectedDirectory(ConfigDirectory, service, FileSystemRights.ReadAndExecute);
+            step = "JOURNAL";
             CreateProtectedDirectory(DataDirectory, service, FileSystemRights.Modify);
+            step = "CONTROL_PATH";
             PrepareControlPath(operators);
-            InstalledServiceConfiguration.Apply(operators);
+            step = "SCM";
+            // MSI registers an auto-start service before this action. The dev installer
+            // keeps it disabled here and sets delayed-auto only after provisioning.
+            InstalledServiceConfiguration.Apply(operators, configureDelayedStart: System.Equals(caller));
             return 0;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception
+            or InvalidOperationException or IdentityNotMappedException)
         {
-            Console.Error.WriteLine("Device Connect service settings or storage permissions need administrator review.");
+            var operation = error is ServicePreparationException native ? native.Operation : step;
+            var policyCode = error is StoragePolicyException policy ? $" policy={policy.Code}" : "";
+            var nativeCode = error is Win32Exception win32 ? $" win32={win32.NativeErrorCode}" : "";
+            Console.Error.WriteLine(FormattableString.Invariant(
+                $"DC_PREPARE_FAILED step={operation}{policyCode}{nativeCode} hresult=0x{error.HResult:X8}"));
             return 1;
         }
     }
@@ -60,7 +75,14 @@ internal static class InstallerStorage
         var file = new FileInfo(LocalMaintenanceContract.CoordinationPath);
         if (!file.Exists)
         {
-            using var stream = file.Open(FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            var security = new FileSecurity();
+            security.SetOwner(Administrators);
+            security.SetAccessRuleProtection(true, false);
+            security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(System, FileSystemRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(operators, FileSystemRights.Read, AccessControlType.Allow));
+            using var stream = file.Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None,
+                4096, FileOptions.None, security);
             stream.Flush(flushToDisk: true);
         }
         RejectReparse(file);
@@ -115,7 +137,7 @@ internal static class InstallerStorage
         RejectReparse(directory);
         var permissions = directory.GetAccessControl();
         if (!permissions.AreAccessRulesProtected)
-            throw new UnauthorizedAccessException("Journal directory is inheriting access.");
+            throw new StoragePolicyException("INHERITED_DACL");
         VerifyPermissions(permissions, owner: null, writer);
     }
 
@@ -123,20 +145,24 @@ internal static class InstallerStorage
     {
         var actual = permissions.GetOwner(typeof(SecurityIdentifier));
         if (!Administrators.Equals(actual) && !System.Equals(actual) && !(owner?.Equals(actual) ?? false))
-            throw new UnauthorizedAccessException("The file system object has an unauthorized owner.");
+            throw new StoragePolicyException("UNAUTHORIZED_OWNER");
 
         foreach (FileSystemAccessRule rule in permissions.GetAccessRules(true, true, typeof(SecurityIdentifier)))
         {
             if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & CanChange) != 0
                 && !Administrators.Equals(rule.IdentityReference) && !System.Equals(rule.IdentityReference)
                 && !(writer?.Equals(rule.IdentityReference) ?? false))
-                throw new UnauthorizedAccessException("The object allows write access outside the service boundary.");
+                throw new StoragePolicyException("UNAUTHORIZED_WRITER");
         }
     }
 
     private static void RejectReparse(FileSystemInfo entry)
     {
         if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new UnauthorizedAccessException("The file system path refers to a reparse point.");
+            throw new StoragePolicyException("REPARSE_PATH");
+    }
+    private sealed class StoragePolicyException(string code) : UnauthorizedAccessException
+    {
+        public string Code { get; } = code;
     }
 }

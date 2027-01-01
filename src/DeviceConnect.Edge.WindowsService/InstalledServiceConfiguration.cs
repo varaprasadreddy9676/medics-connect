@@ -6,32 +6,33 @@ using DeviceConnect.Edge.LocalStatus;
 
 namespace DeviceConnect.Edge.WindowsService;
 
-// Runs only inside the fixed Windows Installer storage action under LocalSystem.
+// Called only by the fixed installer preparation action after Windows authorizes the actor.
 internal static class InstalledServiceConfiguration
 {
-    public static void Apply(SecurityIdentifier operators)
+    public static void Apply(SecurityIdentifier operators, bool configureDelayedStart)
     {
         const uint connect = 0x1;
         const uint changeConfigAndDacl = 0x00060002;
         var manager = OpenSCManager(null, null, connect);
         if (manager == IntPtr.Zero)
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
+            throw Native("SCM_OPEN_MANAGER");
         try
         {
             var service = OpenService(manager, StatusPipeClient.ServiceName, changeConfigAndDacl);
             if (service == IntPtr.Zero)
-                throw new Win32Exception(Marshal.GetLastPInvokeError());
+                throw Native("SCM_OPEN_SERVICE");
             try
             {
-                SetFlag(service, level: 3); // SERVICE_CONFIG_DELAYED_AUTO_START_INFO
-                SetFlag(service, level: 4); // SERVICE_CONFIG_FAILURE_ACTIONS_FLAG
-                SetFlag(service, level: 5); // SERVICE_SID_TYPE_UNRESTRICTED
+                if (configureDelayedStart)
+                    SetFlag(service, level: 3, "SCM_DELAYED_START");
+                SetFlag(service, level: 4, "SCM_FAILURE_FLAGS");
+                SetFlag(service, level: 5, "SCM_SERVICE_SID");
                 var multiString = Marshal.StringToHGlobalUni("SeChangeNotifyPrivilege\0");
                 try
                 {
                     var privileges = new ServicePrivileges { Names = multiString };
                     if (!ChangeServicePrivileges(service, 6, ref privileges))
-                        throw new Win32Exception(Marshal.GetLastPInvokeError());
+                        throw Native("SCM_REQUIRED_PRIVILEGES");
                 }
                 finally
                 {
@@ -56,31 +57,35 @@ internal static class InstalledServiceConfiguration
         const int insufficientBuffer = 122;
         const int queryStartStop = 0x34;
         var unexpectedSuccess = QueryServiceObjectSecurity(service, dacl, null, 0, out var length);
-        if (unexpectedSuccess || Marshal.GetLastPInvokeError() != insufficientBuffer || length is < 20 or > 65_536)
-            throw new InvalidOperationException("The installed service access descriptor is unavailable.");
+        var queryCode = Marshal.GetLastPInvokeError();
+        if (unexpectedSuccess || queryCode != insufficientBuffer || length is < 20 or > 65_536)
+            throw new ServicePreparationException("SCM_DACL_SIZE", unexpectedSuccess ? 0 : queryCode);
 
         var bytes = new byte[length];
         if (!QueryServiceObjectSecurity(service, dacl, bytes, length, out _))
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
+            throw Native("SCM_DACL_READ");
         var descriptor = new CommonSecurityDescriptor(false, false, bytes, 0);
         if (!descriptor.ControlFlags.HasFlag(ControlFlags.DiscretionaryAclPresent)
             || descriptor.DiscretionaryAcl is null || !descriptor.DiscretionaryAcl.IsCanonical)
-            throw new InvalidOperationException("The installed service access descriptor is not safe to update.");
+            throw new ServicePreparationException("SCM_DACL_INVALID", 1338);
 
         descriptor.DiscretionaryAcl.SetAccess(AccessControlType.Allow, operators,
             queryStartStop, InheritanceFlags.None, PropagationFlags.None);
         var updated = new byte[descriptor.BinaryLength];
         descriptor.GetBinaryForm(updated, 0);
         if (!SetServiceObjectSecurity(service, dacl, updated))
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
+            throw Native("SCM_DACL_WRITE");
     }
 
-    private static void SetFlag(IntPtr service, uint level)
+    private static void SetFlag(IntPtr service, uint level, string operation)
     {
         uint enabled = 1;
         if (!ChangeServiceFlag(service, level, ref enabled))
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
+            throw Native(operation);
     }
+
+    private static ServicePreparationException Native(string operation) =>
+        new(operation, Marshal.GetLastPInvokeError());
 
     [StructLayout(LayoutKind.Sequential)]
     private struct ServicePrivileges
@@ -114,4 +119,9 @@ internal static class InstalledServiceConfiguration
     [DllImport("advapi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseServiceHandle(IntPtr service);
+}
+
+internal sealed class ServicePreparationException(string operation, int nativeCode) : Win32Exception(nativeCode)
+{
+    public string Operation { get; } = operation;
 }
