@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace DeviceConnect.Contracts;
 
 public sealed record CanonicalCaptureV2(string SchemaVersion, Guid ResultId, int Revision, string RecordType,
@@ -35,7 +37,30 @@ public sealed record CanonicalCaptureDecisionV2(string Disposition, Guid Evaluat
     Guid PolicyId, int PolicyVersion, Guid EvaluatorId, string ReasonCode, string EvaluatedAtUtc);
 
 public sealed record CanonicalCaptureEventV2(string SchemaVersion, Guid EventId, Guid DestinationId, string Cursor,
-    string EventType, Guid ResultId, int Revision, string RepresentationSha256, string ResourcePath, string CreatedAtUtc);
+    string EventType, Guid ResultId, int Revision, string RepresentationSha256, string ResourcePath, string CreatedAtUtc)
+{
+    public const string EligibleEventType = "CAPTURE_RESULT_ELIGIBLE";
+    public const int MaxRepresentationBytes = 65_536;
+
+    public static string PathFor(Guid resultId, int revision) =>
+        FormattableString.Invariant($"/api/v2/results/{resultId:D}/revisions/{revision}");
+
+    public bool IsEligibleFor(Guid expectedDestination) =>
+        SchemaVersion == "2.0" && EventId != Guid.Empty && ResultId != Guid.Empty && DestinationId == expectedDestination &&
+        Revision == 1 && EventType == EligibleEventType && WireJson.IsUtc(CreatedAtUtc) &&
+        WireJson.IsDigest(RepresentationSha256) && ResourcePath == PathFor(ResultId, Revision);
+
+    public CanonicalCaptureV2? ReadEligibleRepresentation(byte[]? body)
+    {
+        if (body is not { Length: >= 1 and <= MaxRepresentationBytes } || WireJson.Sha256(body) != RepresentationSha256)
+            return null;
+
+        var capture = JsonSerializer.Deserialize<CanonicalCaptureV2>(body, WireJson.Options);
+        return capture is { SchemaVersion: "2.0", Context: not null, Panel: not null, Source: not null,
+            RecordType: "SYNTHETIC_CAPTURE", Decision: { Disposition: "TECHNICALLY_ELIGIBLE" } } &&
+            capture.ResultId == ResultId && capture.Revision == Revision ? capture : null;
+    }
+}
 
 public sealed record CanonicalCaptureFeedV2(string SchemaVersion, CanonicalCaptureEventV2[] Items, string NextCursor,
     bool HasMore);

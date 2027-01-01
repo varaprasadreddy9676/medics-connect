@@ -41,18 +41,18 @@ public sealed partial class RelayInbox
             for (var index = 0; index < feed.Items.Length; index++)
             {
                 var item = feed.Items[index];
-                if (item is null || !RelayWire.IsBound(item, Binding))
+                if (item is null || !item.IsEligibleFor(Binding.DestinationId))
                     return Refusal(RelayFeedDisposition.InvalidPage);
                 if (!RelayWire.Cursor(item.Cursor, out var cursor) || position >= long.MaxValue - 1 || cursor != position + 1)
                     return Refusal(RelayFeedDisposition.CursorGap);
                 position = cursor;
 
-                if (revisions[index] is not { ExactBody.Length: > 0 and <= RelayWire.MaxRepresentationBytes } revision ||
+                if (revisions[index] is not { ExactBody.Length: > 0 and <= CanonicalCaptureEventV2.MaxRepresentationBytes } revision ||
                     revision.EventId != item.EventId || !seen.Add(item.EventId))
                     return Refusal(RelayFeedDisposition.InvalidPage);
 
                 var exactRevision = revision.ExactBody.ToArray();
-                if (!RelayWire.IsRevision(item, exactRevision))
+                if (item.ReadEligibleRepresentation(exactRevision) is null)
                     return Refusal(RelayFeedDisposition.InvalidPage);
                 var exactEvent = Encoding.UTF8.GetBytes(originals[index].GetRawText());
                 validated.Add(new FeedItem(cursor, item, exactEvent, exactRevision, WireJson.Sha256(exactEvent)));

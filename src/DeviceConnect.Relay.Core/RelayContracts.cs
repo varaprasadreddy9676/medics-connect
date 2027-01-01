@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using DeviceConnect.Contracts;
 
 namespace DeviceConnect.Relay.Core;
@@ -60,9 +59,7 @@ internal static class RelayWire
 {
     internal const int MaxPage = 100;
     internal const int MaxPageBytes = 131_072;
-    internal const int MaxRepresentationBytes = 65_536;
     internal const int MaxApplicationEvidenceBytes = 8192;
-    internal const string EventType = "CAPTURE_RESULT_ELIGIBLE";
 
     internal static bool Cursor(string? value, out long parsed)
     {
@@ -72,21 +69,6 @@ internal static class RelayWire
     }
 
     internal static string Cursor(long value) => value.ToString(CultureInfo.InvariantCulture);
-
-    internal static bool IsBound(CanonicalCaptureEventV2 item, RelayRouteBinding scope) =>
-        item.SchemaVersion == "2.0" && item.EventId != Guid.Empty && item.ResultId != Guid.Empty &&
-        item.DestinationId == scope.DestinationId && item.Revision == 1 && item.EventType == EventType &&
-        WireJson.IsUtc(item.CreatedAtUtc) && WireJson.IsDigest(item.RepresentationSha256) &&
-        item.ResourcePath == FormattableString.Invariant($"/api/v2/results/{item.ResultId:D}/revisions/{item.Revision}");
-
-    internal static bool IsRevision(CanonicalCaptureEventV2 item, byte[]? body)
-    {
-        if (body is not { Length: >= 1 and <= MaxRepresentationBytes } || WireJson.Sha256(body) != item.RepresentationSha256)
-            return false;
-        var typed = JsonSerializer.Deserialize<CanonicalCaptureV2>(body, WireJson.Options);
-        return typed is { SchemaVersion: "2.0", Context: not null, Panel: not null, Source: not null,
-            RecordType: "SYNTHETIC_CAPTURE", Decision: { Disposition: "TECHNICALLY_ELIGIBLE" } } && typed.ResultId == item.ResultId && typed.Revision == item.Revision;
-    }
 
     internal static bool IsSafeRef(string? value) => value is { Length: >= 1 and <= 128 } &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.' or '/' or ':');

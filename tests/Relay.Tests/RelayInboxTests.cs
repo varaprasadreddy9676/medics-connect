@@ -64,6 +64,31 @@ public sealed class RelayInboxTests : IDisposable
     }
 
     [Fact]
+    public void MatchingDigestDoesNotAuthorizeAnotherResultOrAHeldDecision()
+    {
+        var fixture = MakeItem(1);
+        var capture = JsonSerializer.Deserialize<CanonicalCaptureV2>(fixture.Body, WireJson.Options)!;
+        CanonicalCaptureV2[] invalid =
+        [
+            capture with { ResultId = Guid.NewGuid() },
+            capture with { Revision = 2 },
+            capture with { Decision = capture.Decision with { Disposition = "HELD" } },
+        ];
+
+        using var inbox = Open();
+        foreach (var candidate in invalid)
+        {
+            var body = Serialize(candidate);
+            var mismatched = new FixtureItem(fixture.Event with { RepresentationSha256 = WireJson.Sha256(body) }, body);
+            Assert.Equal(RelayFeedDisposition.InvalidPage, Commit(inbox, "0", mismatched).Disposition);
+            Assert.Equal("0", inbox.ReadCursor());
+            Assert.Empty(inbox.ReadPendingHandoffs());
+        }
+
+        Assert.Equal(RelayFeedDisposition.Committed, Commit(inbox, "0", fixture).Disposition);
+    }
+
+    [Fact]
     public void AuthorizationQuotaAndEncryptedStoragePreventCrossRouteUseOrCursorAdvance()
     {
         var first = MakeItem(1);

@@ -67,8 +67,8 @@ public sealed partial class RelayInbox
         var eventBytes = Unprotect(row.Event, claim.EventId, "event");
         var representation = Unprotect(row.Representation, claim.EventId, "revision");
         var item = JsonSerializer.Deserialize<CanonicalCaptureEventV2>(eventBytes, WireJson.Options);
-        if (item is null || !RelayWire.IsBound(item, Binding) || item.EventId != claim.EventId ||
-            WireJson.Sha256(eventBytes) != row.EventDigest || !RelayWire.IsRevision(item, representation))
+        if (item is null || !item.IsEligibleFor(Binding.DestinationId) || item.EventId != claim.EventId ||
+            WireJson.Sha256(eventBytes) != row.EventDigest || item.ReadEligibleRepresentation(representation) is null)
         {
             CryptographicOperations.ZeroMemory(eventBytes);
             CryptographicOperations.ZeroMemory(representation);

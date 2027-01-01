@@ -5,8 +5,6 @@ using Npgsql;
 
 internal sealed partial class ReviewStore
 {
-    private const string EventType = "CAPTURE_RESULT_ELIGIBLE";
-
     private static async Task AppendEligibleCaptureAsync(NpgsqlTransaction tx, Principal principal,
         CapturePolicyInput input, CaptureOutcome outcome, CancellationToken ct)
     {
@@ -98,8 +96,8 @@ internal sealed partial class ReviewStore
                 AND e.cursor>@after AND d.enabled
             ORDER BY e.cursor LIMIT @limit
             """, r => new CanonicalCaptureEventV2("2.0", r.GetGuid(0), destination,
-                r.GetInt64(1).ToString(CultureInfo.InvariantCulture), EventType, r.GetGuid(2), r.GetInt32(3), r.GetString(4),
-                FormattableString.Invariant($"/api/v2/results/{r.GetGuid(2):D}/revisions/{r.GetInt32(3)}"),
+                r.GetInt64(1).ToString(CultureInfo.InvariantCulture), CanonicalCaptureEventV2.EligibleEventType, r.GetGuid(2), r.GetInt32(3), r.GetString(4),
+                CanonicalCaptureEventV2.PathFor(r.GetGuid(2), r.GetInt32(3)),
                 WireJson.Utc(r.GetDateTime(5))), ct, Scope(principal,
                     ("destination", destination), ("after", after), ("limit", limit + 1)));
         var items = rows.Take(limit).ToArray();
