@@ -38,3 +38,9 @@ service, the operator's catalog grant, and `--catalog` on web setup.
 The build uses digest-pinned [Node](https://hub.docker.com/_/node) and
 [Nginx](https://hub.docker.com/_/nginx) images. The HTTPS proxy verifies
 the configured upstream CA and backend hostname.
+
+At the phase boundary, run `node ops/browser/web-console.mjs` on the Linux
+reference runner with Chromium, `certutil`, the web overlay, and a V1
+synthetic acquisition in facility A. It uses both synthetic operators and
+checks the real authorization request, evidence visibility, responsive
+layout, theme switch, lookup validation and session removal.
