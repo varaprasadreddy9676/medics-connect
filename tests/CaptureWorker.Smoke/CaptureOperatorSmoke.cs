@@ -71,6 +71,28 @@ internal static class CaptureOperatorSmoke
         Check((await Read(expired, owner)).Payload!.Value.GetProperty("deadlineElapsed").GetBoolean(),
             "the server reports an elapsed deadline while preserving the stored state");
 
+        var unstarted = await Seed();
+        Check((await Accept(unstarted)).Status == 200, "recovery fixture accepted");
+        CaptureStatusV2 Report(int version, string state, string reason) =>
+            new("2.0", session.ToString("D"), Guid.NewGuid().ToString("D"), version, state, reason);
+        Check((await edge.RecordCaptureStatusAsync(fingerprint, unstarted, Report(2, "ARMED", "DEVICE_ARMED"), ct)).Status == 200,
+            "recovery fixture armed");
+        var execution = Report(3, "EXECUTING", "EXECUTION_RECORDED");
+        var expiry = Report(3, "EXPIRED", "OWNERSHIP_LOST");
+        Check((await edge.RecordCaptureStatusAsync(fingerprint, unstarted, expiry, ct)).Code == "CAPTURE_TRANSITION_REFUSED",
+            "an active command cannot be expired early");
+        await execute("""
+            UPDATE dc.capture_command SET requested_at=clock_timestamp()-interval '1 minute',deadline_at=clock_timestamp()-interval '1 second'
+            WHERE command_id=@command
+            """, [("command", unstarted)]);
+        Check((await edge.RecordCaptureStatusAsync(fingerprint, unstarted, execution, ct)).Status == 409,
+            "the original execution cannot be newly accepted after its deadline");
+        var final = await edge.RecordCaptureStatusAsync(fingerprint, unstarted, expiry, ct);
+        var expiryReplay = await edge.RecordCaptureStatusAsync(fingerprint, unstarted, expiry, ct);
+        Check(final is { Status: 200, Version: 4, State: "EXPIRED" } && expiryReplay is { Status: 200, Version: 4, State: "EXPIRED" } &&
+            (await edge.RecordCaptureStatusAsync(fingerprint, unstarted, execution, ct)).Status == 409,
+            "the exact expiry event is durable and prevents late execution");
+
         var blocked = await Seed();
         await using (var blocker = new NpgsqlConnection(postgres))
         {

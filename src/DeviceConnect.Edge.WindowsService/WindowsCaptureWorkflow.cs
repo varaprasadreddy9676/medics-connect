@@ -213,8 +213,8 @@ internal static class WindowsCaptureWorkflow
                 var version = item.CloudExecutionVersion;
                 if (version is null)
                 {
-                    // Registration has already displaced this older session. Only an exact
-                    // replay of a previously acknowledged EXECUTING event can now succeed.
+                    // Registration has displaced this older session. Recover a committed EXECUTING
+                    // event exactly, or settle a still-armed command with the cloud's expiry event.
                     try
                     {
                         var previous = await cloud.TransitionAsync(item.CommandId, item.DeviceSessionId, 3,
@@ -226,6 +226,8 @@ internal static class WindowsCaptureWorkflow
                     catch (CaptureCloudException error) when (error.Status is System.Net.HttpStatusCode.Conflict or
                         System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Forbidden)
                     {
+                        if (error.Status == System.Net.HttpStatusCode.Conflict && await ExpireUnstartedAsync(item, token))
+                            continue;
                         status = status with { Issue = "CAPTURE_PRIOR_EXECUTION_UNVERIFIED" };
                         Publish();
                         continue;
@@ -250,6 +252,31 @@ internal static class WindowsCaptureWorkflow
             }
             // A refused prior intent stays durable and is revisited when the scan wraps.
             recoveryCursor = page.Next;
+        }
+
+        async Task<bool> ExpireUnstartedAsync(UnfinishedCaptureExecution item, CancellationToken token)
+        {
+            WindowsCaptureCloud.StatusReply expired;
+            try
+            {
+                expired = await cloud.TransitionAsync(item.CommandId, item.DeviceSessionId, 3,
+                    "EXPIRED", "OWNERSHIP_LOST", token);
+            }
+            catch (CaptureCloudException error) when (error.Status is System.Net.HttpStatusCode.Conflict or
+                System.Net.HttpStatusCode.NotFound or System.Net.HttpStatusCode.Forbidden)
+            {
+                return false;
+            }
+
+            if (!journal.RecordExpiredBeforeExecution(item.CommandId))
+                throw new CaptureCloudException("CAPTURE_LOCAL_STATUS_NOT_DURABLE");
+            status = status with
+            {
+                Command = item.CommandId, State = expired.State, Version = expired.Version,
+                Evidence = "", Issue = ""
+            };
+            Publish();
+            return true;
         }
 
         void Publish()

@@ -126,6 +126,7 @@ public sealed class CaptureConformance : IDisposable
         Assert.Null(intent.CloudExecutionVersion);
         Assert.True(reopened.ConfirmExecuting(command.CommandId, 4));
         Assert.False(reopened.ConfirmExecuting(command.CommandId, 5));
+        Assert.False(reopened.RecordExpiredBeforeExecution(command.CommandId));
         var replay = await session.AcquireAsync(command, reopened, () => true, () => true, _ => false,
             (_, _) => throw new InvalidOperationException("An unresolved intent must not reexecute"), cancellation);
         Assert.Equal(CaptureExecutionDisposition.Uncertain, replay.State);
@@ -138,6 +139,39 @@ public sealed class CaptureConformance : IDisposable
         Assert.Equal(releasedCapacity, reopened.GetStatus().AvailableSpoolBytes);
         Assert.Equal(new CaptureJournalAttention(0, 1, 0), reopened.GetStatus().CaptureAttention);
         Assert.Equal(0, reopened.GetStatus().PendingCount);
+    }
+
+    [Fact]
+    public async Task RefusedExecutionExpiresAfterReopenAndCannotBeRetried()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        var simulator = CreateSimulator();
+        var command = CreateCommand();
+        await using var wire = await Loopback.OpenAsync(simulator, null, ct);
+        var session = new SyntheticCaptureSession(wire.Stream, lane.DeviceId, sessionId, TimeProvider.System);
+        await session.VerifyPeerAsync(() => true, ct);
+        using (var journal = OpenJournal())
+        {
+            var result = await session.AcquireAsync(command, journal, () => true, () => true, _ => false,
+                (_, _) => Task.FromResult<int?>(null), ct);
+            Assert.Equal(CaptureExecutionDisposition.Uncertain, result.State);
+            Assert.True(journal.HasUnsettledWork());
+        }
+
+        using var reopened = OpenJournal();
+        var reserved = reopened.GetStatus().AvailableSpoolBytes;
+        Assert.True(reopened.RecordExpiredBeforeExecution(command.CommandId));
+        var released = reopened.GetStatus().AvailableSpoolBytes;
+        Assert.True(released > reserved);
+        Assert.True(reopened.RecordExpiredBeforeExecution(command.CommandId));
+        Assert.Equal(released, reopened.GetStatus().AvailableSpoolBytes);
+        Assert.False(reopened.HasUnsettledWork());
+        Assert.False(reopened.ConfirmExecuting(command.CommandId, 4));
+        var repeated = await session.AcquireAsync(command, reopened, () => true, () => true, _ => false,
+            (_, _) => throw new InvalidOperationException("The expired command must never contact the execution authority."), ct);
+        Assert.Equal("CAPTURE_COMMAND_EXPIRED", repeated.Code);
+        Assert.Equal(0, simulator.Executions);
     }
 
     [Fact]

@@ -80,7 +80,10 @@ after writing the report if the planned retention window exceeds the selected
 logical journal limit, including one in-flight frame reservation. The service
 reserves capacity for the command and its possible result before authorizing
 the instrument. It accounts for the actual frame once durably stored and
-releases an unused reservation when an uncertain outcome is recorded.
+releases an unused reservation when an uncertain outcome is recorded. If the
+cloud never recorded execution, recovery can also settle the old command
+with an authenticated expiry of its armed state. The journal retains that
+decision so the command cannot execute again.
 The report shows the outage and retention projections
 separately. Set `--retention-hours` to the full interval to be retained,
 including the outage window. If omitted, the calculation uses the outage

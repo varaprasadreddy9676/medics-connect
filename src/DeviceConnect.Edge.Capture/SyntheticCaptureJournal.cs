@@ -101,7 +101,9 @@ public sealed class SyntheticCaptureJournal : IDisposable
             using var db = Open();
             using var tx = db.BeginTransaction(deferred: false);
             using var lookup = Command(db, tx, """
-                SELECT content_digest,executing_event_id,state,cloud_version FROM command_intent WHERE command_id=$id
+                SELECT c.content_digest,c.executing_event_id,c.state,c.cloud_version,expired.command_id IS NOT NULL
+                FROM command_intent c LEFT JOIN capture_expired_intent expired USING (command_id)
+                WHERE c.command_id=$id
                 """, ("$id", commandId));
             string? state = null;
             int? version = null;
@@ -114,6 +116,9 @@ public sealed class SyntheticCaptureJournal : IDisposable
                     {
                         return new LocalExecutionDecision(new(CaptureExecutionDisposition.Rejected, "CAPTURE_COMMAND_CHANGED"), Guid.Empty);
                     }
+
+                    if (row.GetBoolean(4))
+                        return new LocalExecutionDecision(new(CaptureExecutionDisposition.Held, "CAPTURE_COMMAND_EXPIRED"), Guid.Empty);
 
                     executing = Guid.Parse(row.GetString(1));
                     state = row.GetString(2);
@@ -174,6 +179,7 @@ public sealed class SyntheticCaptureJournal : IDisposable
         using var update = Command(db, tx, """
             UPDATE command_intent SET cloud_version=$version
             WHERE command_id=$command AND state='EXECUTING' AND (cloud_version IS NULL OR cloud_version=$version)
+                AND NOT EXISTS (SELECT 1 FROM capture_expired_intent WHERE command_id=$command)
             """, ("$command", commandId.ToString("D")), ("$version", version));
         var saved = update.ExecuteNonQuery() == 1;
         tx.Commit();
@@ -198,6 +204,7 @@ public sealed class SyntheticCaptureJournal : IDisposable
                 c.executing_event_id,c.completion_event_id,c.uncertain_event_id,c.started_at
             FROM command_intent c LEFT JOIN acquisition f ON f.command_id=c.command_id
             WHERE c.state IN ('EXECUTING','EVIDENCE_DURABLE')
+                AND NOT EXISTS (SELECT 1 FROM capture_expired_intent x WHERE x.command_id=c.command_id)
                 AND ($session IS NULL OR c.session_id <> $session OR c.cloud_version IS NOT NULL)
                 AND ($started IS NULL OR (c.started_at,c.command_id) > ($started,$command))
             ORDER BY c.started_at,c.command_id LIMIT $limit
@@ -220,6 +227,25 @@ public sealed class SyntheticCaptureJournal : IDisposable
 
     public bool RecordCompletion(Guid commandId) => Finish(commandId, "COMPLETED", requireReceipt: true);
     public bool RecordUncertain(Guid commandId) => Finish(commandId, "UNCERTAIN", requireReceipt: false);
+
+    public bool RecordExpiredBeforeExecution(Guid commandId)
+    {
+        // A caller must first verify the cloud's exact ARMED-to-EXPIRED event.
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: false);
+        using var expire = Command(db, tx, """
+            INSERT INTO capture_expired_intent(command_id)
+            SELECT command_id FROM command_intent WHERE command_id=$command
+                AND state='EXECUTING' AND cloud_version IS NULL
+                AND NOT EXISTS (SELECT 1 FROM acquisition WHERE command_id=$command)
+            ON CONFLICT(command_id) DO UPDATE SET command_id=excluded.command_id
+            """, ("$command", commandId.ToString("D")));
+        var recorded = expire.ExecuteNonQuery() == 1;
+        if (recorded)
+            ReleaseFrameReservation(db, tx, commandId);
+        tx.Commit();
+        return recorded;
+    }
 
     private bool Finish(Guid commandId, string state, bool requireReceipt)
     {
@@ -420,7 +446,8 @@ public sealed class SyntheticCaptureJournal : IDisposable
         using var db = Open();
         using var query = Command(db, null, """
             SELECT EXISTS(SELECT 1 FROM acquisition WHERE receipt IS NULL) OR
-                EXISTS(SELECT 1 FROM command_intent WHERE state IN ('EXECUTING','EVIDENCE_DURABLE'))
+                EXISTS(SELECT 1 FROM command_intent c WHERE state IN ('EXECUTING','EVIDENCE_DURABLE')
+                    AND NOT EXISTS (SELECT 1 FROM capture_expired_intent x WHERE x.command_id=c.command_id))
             """);
         return query.ExecuteScalar() is not 0L;
     }
@@ -431,7 +458,8 @@ public sealed class SyntheticCaptureJournal : IDisposable
         using var status = Command(db, null, """
             SELECT COUNT(*),COALESCE(SUM(byte_length),0),MIN(received_at),
                 (SELECT MAX(receipt_at) FROM acquisition),(SELECT storage_cost FROM capture_state WHERE id=1),
-                (SELECT COUNT(*) FROM command_intent WHERE state IN ('EXECUTING','EVIDENCE_DURABLE')),
+                (SELECT COUNT(*) FROM command_intent c WHERE state IN ('EXECUTING','EVIDENCE_DURABLE')
+                    AND NOT EXISTS (SELECT 1 FROM capture_expired_intent x WHERE x.command_id=c.command_id)),
                 (SELECT COUNT(*) FROM command_intent WHERE state='UNCERTAIN'),
                 (SELECT COUNT(*) FROM capture_hold)
             FROM acquisition WHERE receipt IS NULL
@@ -551,6 +579,9 @@ public sealed class SyntheticCaptureJournal : IDisposable
             CREATE TABLE IF NOT EXISTS capture_frame_reservation (
                 command_id TEXT PRIMARY KEY REFERENCES command_intent(command_id),
                 bytes INTEGER NOT NULL CHECK (bytes>0)
+            );
+            CREATE TABLE IF NOT EXISTS capture_expired_intent (
+                command_id TEXT PRIMARY KEY REFERENCES command_intent(command_id)
             );
             CREATE INDEX IF NOT EXISTS unfinished_capture_intent ON command_intent (started_at,command_id)
                 WHERE state IN ('EXECUTING','EVIDENCE_DURABLE');
