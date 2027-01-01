@@ -1,0 +1,43 @@
+# Synthetic ingress benchmark
+
+This harness drives the loopback reference HTTPS ingress using independently
+issued synthetic mTLS identities and isolated PostgreSQL tenant and device
+lanes. Its configured target is 100 gateways, 1,000 devices and five tenants,
+with 100 completed small writes per second over 30 minutes and a 300/s
+60-second burst. It also supports a controlled 24-hour ingress run. This
+profile measures the ingress and indexed receipt lookup subset.
+
+On a disposable authorized Linux reference host with Docker, prepare a fresh
+workspace and leave the reference stack's loopback port 8443 available.
+
+```sh
+./scripts/bootstrap-dev.sh
+python3 -B ops/scale/setup.py --tenants 5 --gateways 100 --devices-per-gateway 10
+./ops/compose.sh up -d --wait postgres
+./scripts/migrate.sh
+./ops/compose.sh exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect < .dev/scale/seed.sql
+./ops/compose.sh up -d --build ingress
+python3 -B ops/scale/ingress.py --report /tmp/device-connect-ingress-scale.json
+```
+
+A small dry-run profile uses the same setup with `--tenants 2 --gateways 4
+--devices-per-gateway 2`. Run the client with `--seconds 30 --per-second 10
+--burst-seconds 10 --burst-per-second 20` and a fresh report path. For a
+separate 24-hour benchmark pass `--seconds 86400 --per-second 100` on
+capacity-qualified equipment, with a fresh database and enough measured
+storage for the run. The test uses fresh certificate and lane inventories.
+Its database seed refuses to touch a deployment with existing facilities.
+
+Each gateway keeps ordered submissions per lane. The report counts durable
+receipts, schedule misses and bounded rate-limit responses. It summarizes
+client round trips using millisecond ceiling buckets and p50/p95/p99 and
+maximum. A request verifies returned raw ID, size, sequence, lock and exact
+payload hash. Each lane checks its final durable cursor and gateways sample
+indexed receipt reads and exact replay. Schedule misses cause a nonzero exit.
+
+Record CPU, RAM, disk, DB counters, container digests and maximum observed
+network load for every executed run. These client timings do not measure
+server-only duration or parser readiness. Report uploads, candidate
+processing, backlog drain, end-to-end destination throughput, seeded
+historical API reads and application recovery need their separate
+verification. The harness has no measured capacity claim until executed.
