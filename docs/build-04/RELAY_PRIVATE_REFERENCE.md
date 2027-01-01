@@ -109,6 +109,27 @@ published capture.
 
 [Hosted response-loss proof](https://github.com/varaprasadreddy9676/medics-connect/actions/runs/53133336400/job/164534555876).
 
+## Inspect a pending relay journal
+
+With the reference relay stopped, the site operator can inspect its protected
+journal without credentials for the cloud API or HIS. The original encrypted
+journal key and exact route binding are required. The command remains
+available if the recorded grant has expired.
+
+```sh
+dotnet /app/DeviceConnect.Relay.dll --inspect-pending /configuration
+```
+
+The report contains up to 50 pending deliveries in cursor order. Pass the
+returned `nextCursor` as the optional final argument when `hasMore` is true.
+It shows the result and attempt identifiers, exact representation digest, and
+locally recorded delivery state. A locally recorded application outcome stays
+on the list with its receipt ID and evidence digest until its cloud
+acknowledgement is durable. Use the report to
+locate the exact attempt in the approved HIS and cloud records. The report is
+local journal evidence only. An empty page cannot prove the HIS committed a
+result or that a restored journal contains every event.
+
 ## Pilot reconciliation for ambiguous delivery or retraction
 
 Keep the affected result on hold if delivery might have committed or the HIS

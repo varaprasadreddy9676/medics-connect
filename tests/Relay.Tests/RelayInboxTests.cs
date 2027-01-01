@@ -121,6 +121,115 @@ public sealed class RelayInboxTests : IDisposable
     }
 
     [Fact]
+    public void InspectPendingReturnsScopedAttemptsAndUnacknowledgedTerminalEventsWithoutEvidence()
+    {
+        var confirmed = MakeItem(1);
+        var rejected = MakeItem(2);
+        var claimed = MakeItem(3);
+        var ready = MakeItem(4);
+        using var inbox = Open();
+        var handoffs = Commit(inbox, "0", confirmed, rejected, claimed, ready).Handoffs;
+        foreach (var handoff in handoffs)
+            Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(handoff)));
+
+        var confirmedClaim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+        Assert.Equal(confirmed.Event.EventId, confirmedClaim.EventId);
+        Assert.NotNull(inbox.PrepareSend(confirmedClaim));
+        Assert.True(inbox.RecordTransportAccepted(confirmedClaim));
+        var confirmedEvidence = Application(confirmed.Event, confirmedClaim);
+        var confirmedProof = verifier.Sign(confirmedEvidence);
+        Assert.True(inbox.RecordApplicationEvidence(confirmedProof));
+
+        var rejectedClaim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+        Assert.Equal(rejected.Event.EventId, rejectedClaim.EventId);
+        Assert.NotNull(inbox.PrepareSend(rejectedClaim));
+        Assert.True(inbox.RecordTransportAccepted(rejectedClaim));
+        var rejectedEvidence = Application(rejected.Event, rejectedClaim) with { Outcome = "APPLICATION_REJECTED" };
+        var rejectedProof = verifier.Sign(rejectedEvidence);
+        Assert.True(inbox.RecordApplicationEvidence(rejectedProof));
+
+        var activeClaim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+        Assert.Equal(claimed.Event.EventId, activeClaim.EventId);
+        var currentCursor = inbox.ReadCursor();
+
+        var inspection = RelayInbox.InspectPending(FilePath, binding, key);
+        Assert.Equal(currentCursor, inbox.ReadCursor());
+        Assert.Equal("4", inspection.NextCursor);
+        Assert.False(inspection.HasMore);
+        Assert.Collection(inspection.Items,
+            item =>
+            {
+                Assert.Equal(confirmed.Event.EventId, item.EventId);
+                Assert.Equal(confirmed.Event.ResultId, item.ResultId);
+                Assert.Equal(confirmed.Event.Revision, item.Revision);
+                Assert.Equal(RelayEventState.ApplicationConfirmed, item.State);
+                Assert.Equal(handoffs[0].HandoffId, item.HandoffId);
+                Assert.Equal(confirmedClaim.AttemptId, item.AttemptId);
+                Assert.Equal(confirmed.Event.RepresentationSha256, item.RepresentationSha256);
+                Assert.Equal(confirmedEvidence.ApplicationReceiptId, item.ApplicationReceiptId);
+                Assert.Equal(WireJson.Sha256(confirmedProof), item.ApplicationEvidenceSha256);
+                Assert.Equal("1", item.Cursor);
+                Assert.True(item.AwaitingCloudAcknowledgement);
+            },
+            item =>
+            {
+                Assert.Equal(rejected.Event.EventId, item.EventId);
+                Assert.Equal(RelayEventState.ApplicationRejected, item.State);
+                Assert.Equal(handoffs[1].HandoffId, item.HandoffId);
+                Assert.Equal(rejectedClaim.AttemptId, item.AttemptId);
+                Assert.Equal(rejectedEvidence.ApplicationReceiptId, item.ApplicationReceiptId);
+                Assert.Equal(WireJson.Sha256(rejectedProof), item.ApplicationEvidenceSha256);
+                Assert.Equal("2", item.Cursor);
+                Assert.True(item.AwaitingCloudAcknowledgement);
+            },
+            item =>
+            {
+                Assert.Equal(claimed.Event.EventId, item.EventId);
+                Assert.Equal(RelayEventState.Claimed, item.State);
+                Assert.Equal(handoffs[2].HandoffId, item.HandoffId);
+                Assert.Equal(activeClaim.AttemptId, item.AttemptId);
+                Assert.Equal("3", item.Cursor);
+                Assert.False(item.AwaitingCloudAcknowledgement);
+            },
+            item =>
+            {
+                Assert.Equal(ready.Event.EventId, item.EventId);
+                Assert.Equal(RelayEventState.Ready, item.State);
+                Assert.Equal(handoffs[3].HandoffId, item.HandoffId);
+                Assert.Null(item.AttemptId);
+                Assert.Equal("4", item.Cursor);
+                Assert.False(item.AwaitingCloudAcknowledgement);
+            });
+
+        foreach (var notice in inbox.ReadPendingApplicationNotices())
+            Assert.True(inbox.ConfirmCloudApplicationNotice(new("2.0", binding, notice.Evidence.EventId,
+                notice.Evidence.ApplicationReceiptId, Guid.NewGuid(), notice.AuthenticatedEvidenceSha256,
+                WireJson.Utc(clock.GetUtcNow()))));
+        var acknowledged = RelayInbox.InspectPending(FilePath, binding, key);
+        Assert.Equal([claimed.Event.EventId, ready.Event.EventId], acknowledged.Items.Select(item => item.EventId));
+        Assert.All(acknowledged.Items, item => Assert.False(item.AwaitingCloudAcknowledgement));
+        var later = RelayInbox.InspectPending(FilePath, binding, key, "2");
+        Assert.Equal([claimed.Event.EventId, ready.Event.EventId], later.Items.Select(item => item.EventId));
+        Assert.Equal("4", later.NextCursor);
+    }
+
+    [Fact]
+    public void InspectPendingRejectsWrongScopeOrKeyAndDoesNotCreateMissingDatabase()
+    {
+        var item = MakeItem(1);
+        using (var inbox = Open())
+            Assert.Equal(RelayFeedDisposition.Committed, Commit(inbox, "0", item).Disposition);
+
+        Assert.Throws<CryptographicException>(() => RelayInbox.InspectPending(FilePath,
+            binding with { RouteId = Guid.NewGuid() }, key));
+        Assert.Throws<CryptographicException>(() => RelayInbox.InspectPending(FilePath, binding, new byte[32]));
+
+        var missingPath = Path.Combine(directory, "missing.sqlite");
+        Assert.Throws<FileNotFoundException>(() => RelayInbox.InspectPending(missingPath, binding, key));
+        Assert.False(File.Exists(missingPath));
+    }
+
+    [Fact]
     public void ExactlyOnePermitCanStartSendAndCrashAfterIntentDoesNotResend()
     {
         var item = MakeItem(1);

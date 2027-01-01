@@ -15,7 +15,7 @@ internal sealed record ReferenceRelayOptions(string SchemaVersion, bool Syntheti
 {
     internal const string TargetPath = "/api/v2/reference-relay/transport";
 
-    internal bool IsValid(DateTimeOffset now) =>
+    internal bool IsValid(DateTimeOffset now, bool requireActiveGrant = true) =>
         SchemaVersion == "2.0" && SyntheticOnly && Binding is { TenantId: var tenant, FacilityId: var site,
             RelayId: var relay, RouteId: var route, DestinationId: var destination, Version: > 0 } &&
         tenant != Guid.Empty && site != Guid.Empty && relay != Guid.Empty && route != Guid.Empty && destination != Guid.Empty &&
@@ -28,7 +28,7 @@ internal sealed record ReferenceRelayOptions(string SchemaVersion, bool Syntheti
         (TargetReceiptSignerSha256 is null || (WireJson.IsDigest(TargetReceiptSignerSha256) &&
             TargetReceiptSignerSha256 != TargetCertificateSha256 && TargetReceiptSignerSha256 != CloudCertificateSha256 &&
             TargetReceiptSignerSha256 != TargetServerSha256)) &&
-        WireJson.IsUtc(GrantExpiresAtUtc) && ExpiresAt > now && ExpiresAt - now <= TimeSpan.FromDays(7) &&
+        WireJson.IsUtc(GrantExpiresAtUtc) && (!requireActiveGrant || ExpiresAt > now) && ExpiresAt - now <= TimeSpan.FromDays(7) &&
         StateDirectory is { Length: >= 2 and <= 512 } && Path.IsPathFullyQualified(StateDirectory);
 
     internal DateTimeOffset ExpiresAt => DateTimeOffset.ParseExact(GrantExpiresAtUtc, WireJson.UtcFormat,
@@ -55,12 +55,12 @@ internal static class ProtectedRelayFiles
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const UnixFileMode PrivateDirectory = PrivateFile | UnixFileMode.UserExecute;
 
-    internal static ReferenceRelayOptions Load(string folder, DateTimeOffset now)
+    internal static ReferenceRelayOptions Load(string folder, DateTimeOffset now, bool requireActiveGrant = true)
     {
         RequirePrivateDirectory(folder);
         var bytes = Read(folder, "relay.json", 8192);
         var options = JsonSerializer.Deserialize<ReferenceRelayOptions>(bytes, WireJson.Options);
-        if (options?.IsValid(now) != true)
+        if (options?.IsValid(now, requireActiveGrant) != true)
             throw new InvalidDataException("The reference relay configuration is invalid.");
         RequirePrivateDirectory(options.StateDirectory);
         if (Path.GetFullPath(folder) == Path.GetFullPath(options.StateDirectory))

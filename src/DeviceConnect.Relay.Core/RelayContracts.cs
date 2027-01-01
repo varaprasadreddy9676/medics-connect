@@ -55,6 +55,14 @@ public sealed record RelayEventStatus(RelayEventState State, int Attempts, strin
 
 public sealed record RelayReconciliationWork(RelaySendClaim PriorAttempt, RelayEventState State, string? ReasonCode);
 
+public sealed record RelayPendingDelivery(string Cursor, Guid EventId, Guid ResultId, int Revision,
+    string RepresentationSha256, Guid HandoffId, Guid? AttemptId, RelayEventState State,
+    bool CloudHandoffRecorded, bool AwaitingCloudAcknowledgement,
+    Guid? ApplicationReceiptId, string? ApplicationEvidenceSha256);
+
+public sealed record RelayPendingInspection(string SchemaVersion, RelayRouteBinding Binding,
+    string JournalCursor, RelayPendingDelivery[] Items, string NextCursor, bool HasMore);
+
 internal static class RelayWire
 {
     internal const int MaxPage = 100;

@@ -124,10 +124,12 @@ runner=$("${compose[@]}" ps -a -q relay-fixture-runner)
 runner_image=$(docker inspect -f '{{.Image}}' "$runner")
 check_relay() {
     local network=$1 check=$2
+    local state_mount="type=bind,src=$scratch/relay-state,dst=/data"
+    if [[ $check != --inspect-pending ]]; then state_mount+=,readonly; fi
     timeout 20 docker run --rm --network "$network" --read-only --tmpfs /tmp --cap-drop ALL \
         --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
         --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly" \
-        --mount "type=bind,src=$scratch/relay-state,dst=/data,readonly" --entrypoint dotnet "$runner_image" \
+        --mount "$state_mount" --entrypoint dotnet "$runner_image" \
         /app/DeviceConnect.Relay.dll "$check" /configuration
 }
 check_relay none --check-config | grep -Fqx RELAY_REFERENCE_CONFIGURATION_VALID
@@ -181,6 +183,28 @@ timeout 15 docker run --rm --network "container:$cloud" --cap-drop ALL --securit
 
 step=application-commit
 timeout 20 "${compose[@]}" kill -s SIGKILL relay-fixture-runner
+step=stopped-relay-pending-inspection
+check_relay none --inspect-pending >"$scratch/pending.json"
+python3 -B - "$scratch" <<'INSPECTION'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+expected = json.loads((root / "expected.json").read_text())
+report = json.loads((root / "pending.json").read_text())
+items = report["items"]
+assert report["schemaVersion"] == "2.0" and len(items) == 1 and report["hasMore"] is False
+item = items[0]
+assert set(item) == {"cursor", "eventId", "resultId", "revision", "representationSha256",
+                     "handoffId", "attemptId", "state", "cloudHandoffRecorded", "awaitingCloudAcknowledgement",
+                     "applicationReceiptId", "applicationEvidenceSha256"}
+assert item["eventId"] == expected["eventId"] and item["representationSha256"] == expected["representationSha256"]
+assert item["state"] == "TransportAccepted" and item["cloudHandoffRecorded"] and item["attemptId"]
+assert not item["awaitingCloudAcknowledgement"]
+assert item["applicationReceiptId"] is None and item["applicationEvidenceSha256"] is None
+INSPECTION
+step=application-commit
 if "$restore"; then
     step=backup-pre-application-inbox
     runner=$("${compose[@]}" ps -a -q relay-fixture-runner)

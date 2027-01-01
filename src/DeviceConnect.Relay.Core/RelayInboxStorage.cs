@@ -45,11 +45,10 @@ public sealed partial class RelayInbox : IDisposable
         {
             DataSource = fullPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false, ForeignKeys = true, DefaultTimeout = 2,
         }.ToString();
-        bindingText = FormattableString.Invariant(
-            $"dc-relay-inbox-v1|{binding.TenantId:D}|{binding.FacilityId:D}|{binding.RelayId:D}|{binding.RouteId:D}|{binding.DestinationId:D}|{binding.Version}");
+        bindingText = BindingTextFor(binding);
         var salt = SHA256.HashData(Encoding.UTF8.GetBytes(bindingText));
         encryptionKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, protectedKey, 32, salt, "dc-relay-inbox-record"u8.ToArray());
-        identityKey = HKDF.DeriveKey(HashAlgorithmName.SHA256, protectedKey, 32, salt, "dc-relay-inbox-identity"u8.ToArray());
+        identityKey = DeriveIdentityKey(protectedKey, salt);
         try
         {
             Initialize();
@@ -62,6 +61,12 @@ public sealed partial class RelayInbox : IDisposable
     }
 
     public RelayRouteBinding Binding { get; }
+
+    private static string BindingTextFor(RelayRouteBinding binding) => FormattableString.Invariant(
+        $"dc-relay-inbox-v1|{binding.TenantId:D}|{binding.FacilityId:D}|{binding.RelayId:D}|{binding.RouteId:D}|{binding.DestinationId:D}|{binding.Version}");
+
+    private static byte[] DeriveIdentityKey(byte[] protectedKey, byte[] salt) =>
+        HKDF.DeriveKey(HashAlgorithmName.SHA256, protectedKey, 32, salt, "dc-relay-inbox-identity"u8.ToArray());
 
     private void Initialize()
     {
