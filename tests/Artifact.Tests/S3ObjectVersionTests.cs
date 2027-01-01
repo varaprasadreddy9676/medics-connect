@@ -69,7 +69,8 @@ public sealed class S3ObjectVersionTests
             else
             {
                 Assert.Equal(HttpMethod.Get, request.Method);
-                Assert.Equal("?versionId=" + ObjectVersion, request.RequestUri.Query);
+                var query = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query);
+                Assert.Equal(ObjectVersion, Assert.Single(query.GetValues("versionId") ?? []));
                 ReadCount++;
                 response.Content = new ByteArrayContent(bytes);
                 response.Headers.Add("x-amz-version-id", actualVersion);
