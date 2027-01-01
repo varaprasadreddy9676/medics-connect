@@ -35,6 +35,9 @@
             <util:Group Id="LocalReaders" Name="DeviceConnect Status Readers"
                         Comment="Read-only local status for Device Connect Edge"
                         CreateGroup="yes" RemoveOnUninstall="no" Vital="yes" />
+            <util:Group Id="LocalOperators" Name="DeviceConnect Service Operators"
+                        Comment="Local start, stop and status for Device Connect Edge"
+                        CreateGroup="yes" RemoveOnUninstall="no" Vital="yes" />
             <util:EventSource Name="DeviceConnectEdge" Log="Application"
                              EventMessageFile="[SystemFolder]EventCreate.exe"
                              SupportsErrors="yes" SupportsWarnings="yes" SupportsInformationals="yes" />

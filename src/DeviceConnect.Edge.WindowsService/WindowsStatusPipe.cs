@@ -8,11 +8,13 @@ using Microsoft.Win32.SafeHandles;
 
 namespace DeviceConnect.Edge.WindowsService;
 
-internal sealed class WindowsStatusPipe(SecurityIdentifier service, SecurityIdentifier readers)
+internal sealed class WindowsStatusPipe(
+    SecurityIdentifier service, SecurityIdentifier readers, SecurityIdentifier? operators)
 {
     // Client rights intentionally omit FILE_CREATE_PIPE_INSTANCE (FILE_APPEND_DATA).
     private readonly string security = $"O:{service}D:P(A;;GA;;;SY)(A;;GA;;;{service})" +
-        $"(A;;0x{(int)StatusPipeClient.ClientRights:X};;;BA)(A;;0x{(int)StatusPipeClient.ClientRights:X};;;{readers})";
+        $"(A;;0x{(int)StatusPipeClient.ClientRights:X};;;BA)(A;;0x{(int)StatusPipeClient.ClientRights:X};;;{readers})" +
+        (operators is null ? "" : $"(A;;0x{(int)StatusPipeClient.ClientRights:X};;;{operators})");
 
     public NamedPipeServerStream Create(CreateNamedPipeServerStreamContext context)
     {

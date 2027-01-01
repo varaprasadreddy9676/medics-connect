@@ -7,8 +7,7 @@ namespace DeviceConnect.Edge.WindowsService;
 
 internal static class InstallerStorage
 {
-    public static string Root { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DeviceConnectEdge");
+    public static string Root => LocalMaintenanceContract.StorageRoot;
     public static string ConfigDirectory { get; } = Path.Combine(Root, "config");
     public static string DataDirectory { get; } = Path.Combine(Root, "data");
 
@@ -20,13 +19,16 @@ internal static class InstallerStorage
     internal static int Prepare()
     {
         using var actor = WindowsIdentity.GetCurrent();
-        if (actor.User is not { } caller || !System.Equals(caller))
+        if (actor.User is not { } caller || (!System.Equals(caller) &&
+            !new WindowsPrincipal(actor).IsInRole(WindowsBuiltInRole.Administrator)))
         {
-            Console.Error.WriteLine("Storage preparation requires Windows Installer's system identity.");
+            Console.Error.WriteLine("Storage preparation requires Windows Installer or an elevated administrator.");
             return 1;
         }
 
         var service = (SecurityIdentifier)new NTAccount(@"NT SERVICE", StatusPipeClient.ServiceName)
+            .Translate(typeof(SecurityIdentifier));
+        var operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
             .Translate(typeof(SecurityIdentifier));
         try
         {
@@ -34,14 +36,35 @@ internal static class InstallerStorage
             CreateProtectedDirectory(Root, service, FileSystemRights.ReadAndExecute);
             CreateProtectedDirectory(ConfigDirectory, service, FileSystemRights.ReadAndExecute);
             CreateProtectedDirectory(DataDirectory, service, FileSystemRights.Modify);
-            InstalledServiceConfiguration.Apply();
+            PrepareControlPath(operators);
+            InstalledServiceConfiguration.Apply(operators);
             return 0;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
         {
             Console.Error.WriteLine("Device Connect service settings or storage permissions need administrator review.");
             return 1;
         }
+    }
+
+    private static void PrepareControlPath(SecurityIdentifier operators)
+    {
+        var root = new DirectoryInfo(Root);
+        var rootSecurity = root.GetAccessControl();
+        rootSecurity.SetAccessRule(new FileSystemAccessRule(operators,
+            FileSystemRights.ReadAttributes | FileSystemRights.ReadPermissions | FileSystemRights.Traverse,
+            AccessControlType.Allow));
+        root.SetAccessControl(rootSecurity);
+
+        CreateProtectedDirectory(LocalMaintenanceContract.ControlDirectory, operators, FileSystemRights.ReadAndExecute);
+        var file = new FileInfo(LocalMaintenanceContract.CoordinationPath);
+        if (!file.Exists)
+        {
+            using var stream = file.Open(FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            stream.Flush(flushToDisk: true);
+        }
+        RejectReparse(file);
+        VerifyPermissions(file.GetAccessControl(), owner: null, writer: null);
     }
 
     internal static void VerifyConfiguration(string path)

@@ -18,6 +18,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
     private volatile string cloudState = "UNAVAILABLE";
     private volatile string acquisitionIssue = "";
     private volatile string cloudIssue = "";
+    private volatile string heartbeatIssue = "";
 
     protected override async Task ExecuteAsync(CancellationToken shutdown)
     {
@@ -158,9 +159,22 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             using var http = new HttpClient(handler, disposeHandler: false);
             cloudState = "AWAITING_DURABLE_RECEIPT";
             var uploader = new EdgeUploader(http, assignment.CloudOrigin, active);
-            await uploader.RunAsync(code => cloudIssue = code, cancellationToken);
-            cloudState = "UPLOAD_HELD";
+            var heartbeat = new EdgeHeartbeat(http, assignment.CloudOrigin, active);
+            await Task.WhenAll(RunUploadAsync(), heartbeat.RunAsync(
+                () => acquisitionState switch
+                {
+                    "SESSION_OPEN" => "CONNECTED",
+                    "CONNECTING" or "RECONNECT_WAIT" => "DISCONNECTED",
+                    _ => "UNKNOWN"
+                },
+                code => heartbeatIssue = code, cancellationToken));
             return;
+
+            async Task RunUploadAsync()
+            {
+                await uploader.RunAsync(code => cloudIssue = code, cancellationToken);
+                cloudState = "UPLOAD_HELD";
+            }
         }
     }
 
@@ -244,5 +258,10 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
         return snapshot;
     }
 
-    private string FirstIssue() => acquisitionIssue.Length > 0 ? acquisitionIssue : cloudIssue;
+    private string FirstIssue()
+    {
+        if (acquisitionIssue.Length > 0)
+            return acquisitionIssue;
+        return cloudIssue.Length > 0 ? cloudIssue : heartbeatIssue;
+    }
 }

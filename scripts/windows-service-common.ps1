@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 $ServiceName = 'DeviceConnectEdge'
 $ReaderGroup = 'DeviceConnect Status Readers'
+$OperatorGroup = 'DeviceConnect Service Operators'
 $ServiceAccount = "NT SERVICE\$ServiceName"
 $DataRoot = Join-Path $env:ProgramData 'DeviceConnectEdge'
 $BinaryRoot = Join-Path $env:ProgramFiles 'DeviceConnectEdge'

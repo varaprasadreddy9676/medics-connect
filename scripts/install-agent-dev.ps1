@@ -33,9 +33,9 @@ try {
         New-LocalGroup -Name $ReaderGroup -Description 'Read-only local status for Device Connect Edge' | Out-Null
     }
 
-    New-ProtectedDirectory $DataRoot $serviceSid ReadAndExecute
-    New-ProtectedDirectory $RuntimeConfig $serviceSid ReadAndExecute
-    New-ProtectedDirectory $RuntimeData $serviceSid Modify
+    if (-not (Get-LocalGroup -Name $OperatorGroup -ErrorAction SilentlyContinue)) {
+        New-LocalGroup -Name $OperatorGroup -Description 'Local start, stop and status for Device Connect Edge' | Out-Null
+    }
     New-ProtectedDirectory $BinaryRoot $serviceSid ReadAndExecute
 
     if (Get-ChildItem -LiteralPath $BinaryRoot -Force | Select-Object -First 1) {
@@ -44,6 +44,9 @@ try {
     foreach ($entry in Get-ChildItem -LiteralPath $publish -Force) {
         Copy-Item -LiteralPath $entry.FullName -Destination $BinaryRoot -Recurse
     }
+
+    & (Join-Path $BinaryRoot $serviceExecutable) --prepare-data
+    if ($LASTEXITCODE) { throw 'The authorized workstation storage and SCM preparation failed.' }
 
     if ($ProvisioningDirectory) {
         $config = (Resolve-Path -LiteralPath $ProvisioningDirectory).Path
@@ -65,8 +68,6 @@ try {
     if (-not [System.Diagnostics.EventLog]::SourceExists($ServiceName)) {
         [System.Diagnostics.EventLog]::CreateEventSource($ServiceName, 'Application')
     }
-    Invoke-ServiceConfiguration @('sidtype', $ServiceName, 'unrestricted')
-    Invoke-ServiceConfiguration @('privs', $ServiceName, 'SeChangeNotifyPrivilege')
     Invoke-ServiceConfiguration @('failure', $ServiceName, 'reset=', '86400',
         'actions=', 'restart/5000/restart/30000/none/0')
     Invoke-ServiceConfiguration @('failureflag', $ServiceName, '1')

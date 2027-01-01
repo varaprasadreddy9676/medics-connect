@@ -35,6 +35,10 @@ try
             NativeAclProbe.VerifyRestrictedClientDenied();
             return 0;
 
+        case ["verify-control-denied"]:
+            NativeAclProbe.VerifyRestrictedControlDenied();
+            return 0;
+
         case ["verify-key-denied", var probeKeyPath]:
             var wrapped = File.ReadAllBytes(probeKeyPath);
             try
@@ -51,7 +55,7 @@ try
             return 1;
 
         default:
-            Console.Error.WriteLine("Expected snapshot, verify-pipe-denied, or verify-key-denied <wrapped fixture key>.");
+            Console.Error.WriteLine("Expected snapshot, verify-pipe-denied, verify-control-denied, or verify-key-denied <wrapped fixture key>.");
             return 2;
     }
 }
@@ -68,7 +72,50 @@ catch (Exception exception) when (exception is IOException or UnauthorizedAccess
 
 static class NativeAclProbe
 {
-    public static void VerifyRestrictedClientDenied()
+    public static void VerifyRestrictedClientDenied() => AsRestrictedClient(() =>
+    {
+        using var pipe = StatusPipeClient.OpenLocalPipe();
+        try
+        {
+            pipe.Connect(3000);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            Console.WriteLine("The kernel denied the restricted client on the status named pipe.");
+            return;
+        }
+        throw new InvalidOperationException("The restricted client connected to the status named pipe.");
+    });
+
+    public static void VerifyRestrictedControlDenied() => AsRestrictedClient(() =>
+    {
+        var manager = OpenSCManager(null, null, 0x1);
+        if (manager == IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        try
+        {
+            const uint startStop = 0x30;
+            var service = OpenService(manager, StatusPipeClient.ServiceName, startStop);
+            if (service != IntPtr.Zero)
+            {
+                CloseServiceHandle(service);
+                throw new InvalidOperationException("The restricted actor obtained service start/stop access.");
+            }
+
+            const int accessDenied = 5;
+            var failure = Marshal.GetLastPInvokeError();
+            if (failure != accessDenied)
+                throw new Win32Exception(failure);
+
+            Console.WriteLine("Windows SCM denied the restricted actor start/stop rights.");
+        }
+        finally
+        {
+            CloseServiceHandle(manager);
+        }
+    });
+
+    private static void AsRestrictedClient(Action verify)
     {
         using var identity = WindowsIdentity.GetCurrent(TokenAccessLevels.Query | TokenAccessLevels.Duplicate);
         var administrator = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -90,17 +137,7 @@ static class NativeAclProbe
                     using var token = WindowsIdentity.GetCurrent();
                     if (new WindowsPrincipal(token).IsInRole(WindowsBuiltInRole.Administrator))
                         throw new InvalidOperationException("The test token retained the administrator grant.");
-                    using var pipe = StatusPipeClient.OpenLocalPipe();
-                    try
-                    {
-                        pipe.Connect(3000);
-                    }
-                    catch (UnauthorizedAccessException)
-                    {
-                        Console.WriteLine("The kernel denied the restricted client on the status named pipe.");
-                        return;
-                    }
-                    throw new InvalidOperationException("The restricted client connected to the status named pipe.");
+                    verify();
                 });
             }
         }
@@ -109,6 +146,16 @@ static class NativeAclProbe
             Marshal.FreeHGlobal(memory);
         }
     }
+
+    [DllImport("advapi32.dll", EntryPoint = "OpenSCManagerW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenSCManager(string? machine, string? database, uint access);
+
+    [DllImport("advapi32.dll", EntryPoint = "OpenServiceW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr OpenService(IntPtr manager, string name, uint access);
+
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseServiceHandle(IntPtr handle);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SidAndAttributes

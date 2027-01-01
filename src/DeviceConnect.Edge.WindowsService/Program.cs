@@ -27,7 +27,17 @@ if (!OperatingIdentity.TryGetServiceSid(out var serviceSid))
 
 var readers = (SecurityIdentifier)new NTAccount(Environment.MachineName, StatusPipeClient.ReadersGroup)
     .Translate(typeof(SecurityIdentifier));
-var pipe = new WindowsStatusPipe(serviceSid, readers);
+SecurityIdentifier? operators;
+try
+{
+    operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
+        .Translate(typeof(SecurityIdentifier));
+}
+catch (IdentityNotMappedException)
+{
+    operators = null; // Existing installations retain status access until Windows maintenance is provisioned.
+}
+var pipe = new WindowsStatusPipe(serviceSid, readers, operators);
 var builder = WebApplication.CreateEmptyBuilder(new WebApplicationOptions { ContentRootPath = AppContext.BaseDirectory });
 builder.Host.UseWindowsService(options => options.ServiceName = StatusPipeClient.ServiceName);
 builder.WebHost.UseKestrelCore().UseNamedPipes(options =>

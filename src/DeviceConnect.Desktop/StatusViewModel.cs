@@ -1,11 +1,17 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
+using System.IO;
+using System.Security.Principal;
 using System.ServiceProcess;
+using System.Text.Json;
+using System.Windows;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using DeviceConnect.Edge.LocalStatus;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Microsoft.Win32;
 using StatusService = DeviceConnect.Edge.LocalStatus.LocalStatus;
 
 namespace DeviceConnect.Desktop;
@@ -14,7 +20,12 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
 {
     private const string Unmeasured = "Unavailable";
     private readonly GrpcChannel channel = StatusPipeClient.Connect();
+    private readonly bool authorizedOperator = IsWindowsOperator();
     private DateTimeOffset? lastValidSample;
+    private ServiceControllerStatus? observedState;
+    private StatusSnapshot? latestSnapshot;
+    private DateTimeOffset? lastScmCheck;
+    private double? localRpcMs;
 
     [ObservableProperty]
     public partial string ServiceStatus { get; private set; } = "Checking Windows service";
@@ -36,28 +47,88 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     public partial string PendingPayload { get; private set; } = Unmeasured;
     [ObservableProperty]
     public partial string RemainingCapacity { get; private set; } = Unmeasured;
+    [ObservableProperty]
+    public partial string LocalResponse { get; private set; } = Unmeasured;
+    [ObservableProperty]
+    public partial string MaintenanceStatus { get; private set; } = "No maintenance request has been recorded.";
+    [ObservableProperty]
+    public partial string MaintenanceAccess { get; private set; } = "Checking Windows maintenance access.";
+    [ObservableProperty]
+    public partial bool CanStart { get; private set; }
+    [ObservableProperty]
+    public partial bool CanStopOrRestart { get; private set; }
+
+    public StatusViewModel()
+    {
+        MaintenanceAccess = authorizedOperator
+            ? "Windows permissions govern service maintenance."
+            : "Your account needs the Device Connect Service Operators Windows role for maintenance.";
+        ReadMaintenance();
+    }
 
     [RelayCommand]
     private async Task Refresh(CancellationToken cancellationToken)
     {
-        var client = new StatusService.LocalStatusClient(channel);
         try
         {
+            var scm = ObserveScmAsync(cancellationToken);
+            var local = ObserveIpcAsync(cancellationToken);
+            await Task.WhenAll(scm, local);
+            var observation = await scm;
+            observedState = observation.State;
+            lastScmCheck = observation.SampledAt;
+            var capture = await local;
+            latestSnapshot = capture?.Snapshot;
+            localRpcMs = capture?.ElapsedMs;
+            LocalResponse = capture is null ? Unmeasured : $"{capture.ElapsedMs:N0} ms local round trip";
+
+            if (capture is not null)
+                Apply(capture.Snapshot);
+            else
+                ApplyOffline(observation);
+
+            ReadMaintenance();
+        }
+        catch (Exception error) when (cancellationToken.IsCancellationRequested &&
+            error is OperationCanceledException or ObjectDisposedException)
+        {
+        }
+    }
+
+    private async Task<IpcObservation?> ObserveIpcAsync(CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            var client = new StatusService.LocalStatusClient(channel);
             var snapshot = await client.GetSnapshotAsync(new SnapshotRequest(),
                 deadline: DateTime.UtcNow.AddSeconds(2), cancellationToken: cancellationToken).ResponseAsync;
-            Apply(snapshot);
-        }
-        catch (RpcException) when (cancellationToken.IsCancellationRequested)
-        {
+            return new(snapshot, stopwatch.Elapsed.TotalMilliseconds);
         }
         catch (RpcException)
         {
-            await ReadScmStatus(cancellationToken);
-            Configuration = Acquisition = Cloud = LastReceipt = PendingRecords = PendingPayload =
-                RemainingCapacity = Unmeasured;
-            Sample = lastValidSample is { } time
-                ? $"Last available sample at {DisplayTime(time)}"
-                : "No verified service sample";
+            return null;
+        }
+    }
+
+    private static async Task<ScmObservation> ObserveScmAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var state = await Task.Run(() =>
+            {
+                using var service = new ServiceController(StatusPipeClient.ServiceName, ".");
+                return service.Status;
+            }, cancellationToken).WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+            return new(state, false, DateTimeOffset.UtcNow);
+        }
+        catch (InvalidOperationException exception) when (exception.InnerException is Win32Exception { NativeErrorCode: 1060 })
+        {
+            return new(null, true, DateTimeOffset.UtcNow);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or System.TimeoutException)
+        {
+            return new(null, false, DateTimeOffset.UtcNow);
         }
     }
 
@@ -101,41 +172,184 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         RemainingCapacity = snapshot.HasAvailableSpoolBytes ? DisplayBytes(snapshot.AvailableSpoolBytes) : Unmeasured;
     }
 
-    private async Task ReadScmStatus(CancellationToken cancellationToken)
+    private void ApplyOffline(ScmObservation observation)
     {
+        Configuration = Acquisition = Cloud = LastReceipt = PendingRecords = PendingPayload = RemainingCapacity = Unmeasured;
+        Sample = lastValidSample is { } time ? $"Last available sample at {DisplayTime(time)}" : "No verified service sample";
+        ServiceStatus = observation.Missing ? "Windows service not installed" : observation.State switch
+        {
+            ServiceControllerStatus.Stopped => "Windows service stopped",
+            ServiceControllerStatus.StartPending => "Windows service starting",
+            ServiceControllerStatus.StopPending => "Windows service stopping",
+            ServiceControllerStatus.Running => "Windows service running",
+            ServiceControllerStatus.Paused => "Windows service paused",
+            null => "Windows service status unavailable",
+            _ => "Windows service state changing"
+        };
+        StatusDetail = observation.State == ServiceControllerStatus.Running
+            ? "Windows reports the service is running. Verify read access or refresh to check local status again."
+            : "Capture and delivery measurements will appear when the service responds.";
+    }
+
+    [RelayCommand]
+    private void StartService() => Request(ServiceAction.Start);
+
+    [RelayCommand]
+    private void StopService() => Request(ServiceAction.Stop);
+
+    [RelayCommand]
+    private void RestartService() => Request(ServiceAction.Restart);
+
+    private void Request(ServiceAction action)
+    {
+        if (!authorizedOperator || observedState is not { } state || !MaintenanceRunner.CanExecute(action, state))
+            return;
+
+        if (action != ServiceAction.Start)
+        {
+            string count = latestSnapshot is { HasPendingRecords: true } snapshot
+                ? $"The last service sample showed {snapshot.PendingRecords:N0} records pending receipt."
+                : "The number of records pending receipt is unavailable.";
+            var description = action == ServiceAction.Stop
+                ? "Device acquisition will stop until the Windows service starts again."
+                : "Device acquisition will pause while Windows restarts the service.";
+            var confirmation = MessageBox.Show(Application.Current.MainWindow,
+                $"{description}\n\n{count} The encrypted journal is retained.\n\nContinue with {action.ToString().ToLowerInvariant()}?",
+                $"{action} Device Connect Edge", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (confirmation != MessageBoxResult.Yes)
+                return;
+        }
+
+        MaintenanceRecord? operation = null;
         try
         {
-            var state = await Task.Run(() =>
+            operation = MaintenanceHistory.Request(action, state.ToString(),
+                action == ServiceAction.Stop ? "OPERATOR_MAINTENANCE" : "WORKSTATION_RECOVERY");
+            MaintenanceRunner.Launch(operation);
+            ReadMaintenance();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or Win32Exception)
+        {
+            if (operation is not null)
             {
-                using var service = new ServiceController(StatusPipeClient.ServiceName);
-                return service.Status;
-            }, cancellationToken).WaitAsync(TimeSpan.FromSeconds(2), cancellationToken);
+                try
+                {
+                    MaintenanceHistory.Record(operation with
+                    {
+                        State = MaintenanceState.Failed, UpdatedAt = DateTimeOffset.UtcNow,
+                        Evidence = "WINDOWS_WORKER_LAUNCH_FAILED"
+                    });
+                }
+                catch (Exception writeError) when (writeError is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+            MaintenanceStatus = "Windows maintenance could not be started.";
+        }
+    }
 
-            ServiceStatus = state switch
+    private void ReadMaintenance()
+    {
+        var operation = MaintenanceHistory.Latest();
+        var pending = false;
+        if (operation is not null)
+        {
+            pending = (operation.State is MaintenanceState.Requested or MaintenanceState.Running) &&
+                DateTimeOffset.UtcNow - operation.UpdatedAt < TimeSpan.FromSeconds(80);
+            var evidence = operation.Evidence switch
             {
-                ServiceControllerStatus.Stopped => "Windows service stopped",
-                ServiceControllerStatus.StartPending => "Windows service starting",
-                ServiceControllerStatus.StopPending => "Windows service stopping",
-                ServiceControllerStatus.Running => "Windows service running",
-                ServiceControllerStatus.Paused => "Windows service paused",
-                _ => "Windows service state changing"
+                "WINDOWS_CONFIRMED_STOPPED" => "Windows confirmed that the service stopped.",
+                "WINDOWS_RUNNING_AND_STATUS_VERIFIED" => $"Windows confirmed that service {operation.ServiceVersion} is running and local status responded.",
+                "WINDOWS_ACCESS_DENIED" => "Windows denied this service operation.",
+                "RESTART_START_DENIED_AFTER_STOP" => "Windows confirmed the stop and denied the start. The service needs attention.",
+                "DEPENDENT_SERVICES_ACTIVE" => "Windows refused to stop Device Connect while a dependent service is active.",
+                "WINDOWS_SERVICE_STATE_CHANGED" => "The Windows service changed state before the request could run. Refresh and review its current state.",
+                "MAINTENANCE_COORDINATION_UNAVAILABLE" => "The local maintenance control is unavailable or already in use.",
+                "REQUEST_INVALID_OR_EXPIRED" => "The request is invalid or expired. Refresh current Windows status to continue.",
+                "WINDOWS_WORKER_LAUNCH_FAILED" => "The Windows maintenance process did not start.",
+                _ when pending => operation.Evidence == "WINDOWS_CONFIRMED_STOPPED_START_PENDING"
+                    ? "Windows confirmed the service stopped. Waiting for restart."
+                    : "Waiting for Windows to confirm the service operation.",
+                _ => "Completion could not be verified. Review current Windows and local service status before retrying."
             };
-            StatusDetail = state == ServiceControllerStatus.Running
-                ? "Status could not be verified. Check your workstation read access or ask the service owner for help."
-                : "Local capture and delivery details will appear when the service can be reached.";
+            MaintenanceStatus = $"{operation.Action} · {DisplayTime(operation.UpdatedAt)}\n{evidence}";
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+
+        CanStart = authorizedOperator && !pending && observedState is { } startState &&
+            MaintenanceRunner.CanExecute(ServiceAction.Start, startState);
+        CanStopOrRestart = authorizedOperator && !pending && observedState is { } stopState &&
+            MaintenanceRunner.CanExecute(ServiceAction.Stop, stopState);
+    }
+
+    [RelayCommand]
+    private async Task ExportDiagnostics()
+    {
+        var save = new SaveFileDialog
         {
+            FileName = $"device-connect-diagnostics-{DateTimeOffset.Now:yyyyMMdd-HHmmss}.json",
+            DefaultExt = ".json",
+            Filter = "JSON file (*.json)|*.json",
+            OverwritePrompt = true
+        };
+        if (save.ShowDialog(Application.Current.MainWindow) != true)
+            return;
+
+        var snapshot = latestSnapshot;
+        var diagnostics = new
+        {
+            schemaVersion = 1,
+            exportedAtUtc = DateTimeOffset.UtcNow,
+            source = "Device Connect local workstation",
+            windows = new { state = observedState?.ToString(), observedAtUtc = lastScmCheck },
+            ipc = snapshot is null ? null : new
+            {
+                authenticatedAtUtc = lastValidSample, measuredRoundTripMs = localRpcMs,
+                serviceVersion = snapshot.ServiceVersion
+            },
+            local = snapshot is null ? null : new
+            {
+                snapshot.ConfigurationState, snapshot.AcquisitionState, snapshot.CloudState, snapshot.IssueCode,
+                pendingRecords = snapshot.HasPendingRecords ? (long?)snapshot.PendingRecords : null,
+                pendingPayloadBytes = snapshot.HasPendingBytes ? (long?)snapshot.PendingBytes : null,
+                availableSpoolBytes = snapshot.HasAvailableSpoolBytes ? (long?)snapshot.AvailableSpoolBytes : null,
+                lastCloudReceiptAtUtc = ParseTime(snapshot.LastCloudReceiptAtUtc)
+            }
+        };
+
+        try
+        {
+            await using var output = new FileStream(save.FileName, FileMode.Create, FileAccess.Write, FileShare.None);
+            await JsonSerializer.SerializeAsync(output, diagnostics, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+            {
+                WriteIndented = true
+            });
+            await output.FlushAsync();
+            MessageBox.Show(Application.Current.MainWindow, "The status snapshot was saved.", "Diagnostics",
+                MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        catch (InvalidOperationException exception) when (exception.InnerException is Win32Exception { NativeErrorCode: 1060 })
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            ServiceStatus = "Windows service not installed";
-            StatusDetail = "Contact the workstation administrator to install Device Connect Edge.";
+            MessageBox.Show(Application.Current.MainWindow, "The diagnostics file could not be saved.", "Diagnostics",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
         }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or System.TimeoutException)
+    }
+
+    private static bool IsWindowsOperator()
+    {
+        using var current = WindowsIdentity.GetCurrent();
+        var principal = new WindowsPrincipal(current);
+        if (principal.IsInRole(WindowsBuiltInRole.Administrator))
+            return true;
+
+        try
         {
-            ServiceStatus = "Windows service status unavailable";
-            StatusDetail = "Check workstation permissions and refresh to retry.";
+            var operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
+                .Translate(typeof(SecurityIdentifier));
+            return principal.IsInRole(operators);
+        }
+        catch (IdentityNotMappedException)
+        {
+            return false;
         }
     }
 
@@ -156,4 +370,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         RefreshCommand.Cancel();
         channel.Dispose();
     }
+
+    private sealed record ScmObservation(ServiceControllerStatus? State, bool Missing, DateTimeOffset SampledAt);
+    private sealed record IpcObservation(StatusSnapshot Snapshot, double ElapsedMs);
 }

@@ -1,12 +1,13 @@
 <Window x:Class="DeviceConnect.Desktop.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Device Connect" Width="920" Height="700" MinWidth="690" MinHeight="550"
+        Title="Device Connect" Width="920" Height="700" MinWidth="560" MinHeight="550"
         WindowStartupLocation="CenterScreen" FontFamily="Segoe UI Variable Text, Segoe UI"
         FontSize="15" Background="{StaticResource WindowBrush}">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <Grid Margin="32" MaxWidth="1040">
             <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
@@ -23,8 +24,13 @@
                     <TextBlock Text="Workstation status" FontSize="34" FontWeight="SemiBold" Margin="0,4,0,0"
                                AutomationProperties.HeadingLevel="Level1" />
                 </StackPanel>
-                <Button Grid.Column="1" Command="{Binding RefreshCommand}" Content="_Refresh"
-                        AutomationProperties.Name="Refresh workstation status" AutomationProperties.AutomationId="RefreshStatus" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Command="{Binding RefreshCommand}" Content="_Refresh" Margin="0,0,8,0"
+                            AutomationProperties.Name="Refresh workstation status"
+                            AutomationProperties.AutomationId="RefreshStatus" />
+                    <Button Command="{Binding ExportDiagnosticsCommand}" Content="Save _diagnostics"
+                            AutomationProperties.AutomationId="SaveDiagnostics" />
+                </StackPanel>
             </Grid>
 
             <Border Grid.Row="1" Style="{StaticResource Panel}" Margin="0,22,0,0">
@@ -33,6 +39,8 @@
                                AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ScmStatus" />
                     <TextBlock Text="{Binding StatusDetail}" Style="{StaticResource Label}" Margin="0,6,0,0" />
                     <TextBlock Text="{Binding Sample}" Style="{StaticResource Label}" Margin="0,10,0,0" />
+                    <TextBlock Text="{Binding LocalResponse}" Style="{StaticResource Label}" Margin="0,4,0,0"
+                               AutomationProperties.Name="Measured local status response" />
                 </StackPanel>
             </Border>
 
@@ -82,6 +90,24 @@
                             <TextBlock Text="{Binding RemainingCapacity}" Style="{StaticResource Metric}" />
                         </StackPanel>
                     </UniformGrid>
+                </StackPanel>
+            </Border>
+
+            <Border Grid.Row="4" Style="{StaticResource Panel}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Text="Windows service maintenance" FontWeight="SemiBold" FontSize="18"
+                               AutomationProperties.HeadingLevel="Level2" />
+                    <TextBlock Text="{Binding MaintenanceAccess}" Style="{StaticResource Label}" Margin="0,8,0,0" />
+                    <WrapPanel Margin="0,12,0,0">
+                        <Button Command="{Binding StartServiceCommand}" IsEnabled="{Binding CanStart}"
+                                AutomationProperties.AutomationId="StartService" Content="S_tart" Margin="0,0,8,8" />
+                        <Button Command="{Binding StopServiceCommand}" IsEnabled="{Binding CanStopOrRestart}"
+                                AutomationProperties.AutomationId="StopService" Content="Sto_p" Margin="0,0,8,8" />
+                        <Button Command="{Binding RestartServiceCommand}" IsEnabled="{Binding CanStopOrRestart}"
+                                AutomationProperties.AutomationId="RestartService" Content="R_estart" Margin="0,0,8,8" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding MaintenanceStatus}" Margin="0,4,0,0"
+                               AutomationProperties.AutomationId="MaintenanceStatus" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
             </Border>
         </Grid>
