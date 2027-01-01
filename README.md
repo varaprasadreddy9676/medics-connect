@@ -54,7 +54,7 @@ system and network proofs on their corresponding runners.
 |---|---|
 | Acquisition, enrollment and artifact storage | [Build 02 evidence](docs/BUILD_02_EVIDENCE.md), [local batch](scripts/test-build-02.sh), and the `build-02-reference` and `build-02-artifacts` workflow selections |
 | Operations console, catalog and rollout | [Build 03 evidence](docs/BUILD_03_EVIDENCE.md), [local batch](scripts/test-build-03.sh), and the `build-03-web` and `windows-enrollment` workflow selections |
-| Canonical exports and private relay | [Build 04 evidence](docs/BUILD_04_EVIDENCE.md), [local batch](scripts/test-build-04.sh), and the [private receiver runbook](docs/build-04/RELAY_RECEIVING_WORKSPACE.md) |
+| Canonical exports and private relay | [Build 04 evidence](docs/BUILD_04_EVIDENCE.md), [local batch](scripts/test-build-04.sh), and the [direct receiver runbook](docs/build-04/DIRECT_RECEIVING_WORKSPACE.md), and [private receiver runbook](docs/build-04/RELAY_RECEIVING_WORKSPACE.md) |
 | Studio, fixture replay and signed profiles | [Build 05 evidence](docs/BUILD_05_EVIDENCE.md), [local batch](scripts/test-build-05.sh), and the [signed registry browser runbook](docs/build-05/STUDIO_REGISTRY.md) |
 | Deployment and capacity | [Private Linux deployment](docs/build-06/PRODUCTION_REFERENCE.md) and [synthetic ingress benchmark](docs/build-06/INGRESS_SCALE.md), [history and restore drill](docs/build-06/HISTORY.md), and the `dependency-audit` workflow selection |
 
