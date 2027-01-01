@@ -2,7 +2,16 @@ name: Windows desktop first-run reference
 
 on:
   workflow_dispatch:
+    inputs:
+      capture_screenshots:
+        description: Upload validated synthetic WPF checkpoint screenshots
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      capture_screenshots:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,6 +46,32 @@ jobs:
         run: dotnet build src/DeviceConnect.Desktop -c Release -p:RestoreLockedMode=true
       - name: Exercise graphical signed assignment first-run
         shell: pwsh
+        env:
+          CAPTURE_WPF_SCREENSHOTS: ${{ inputs.capture_screenshots }}
         run: |
-          ./scripts/test-windows-first-run.ps1 -DisposableWindowsHost -DesktopPath 'src/DeviceConnect.Desktop/bin/Release/net10.0-windows/DeviceConnect.Desktop.exe'
+          $capture = $env:CAPTURE_WPF_SCREENSHOTS -eq 'true'
+          ./scripts/test-windows-first-run.ps1 -DisposableWindowsHost -CaptureScreenshots:$capture -DesktopPath 'src/DeviceConnect.Desktop/bin/Release/net10.0-windows/DeviceConnect.Desktop.exe'
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Native graphical signed assignment first-run passed on Windows Server 2025 with the development service. Installer, standard-user authorization, and live cloud/device checks are separate gates.'
+      - name: Require complete synthetic screenshot evidence
+        if: inputs.capture_screenshots
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'dc-wpf-first-run-evidence'
+          $expected = @('01-status.png', '02-stop-confirmation.png', '03-signed-key-hold.png', '04-signed-preview.png', '05-effective-binding.png')
+          $missing = @($expected | Where-Object { -not (Test-Path -LiteralPath (Join-Path $directory $_) -PathType Leaf) })
+          if ($missing.Count) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "Screenshot evidence remains unverified. Missing captures: $($missing -join ', ')."
+            throw 'One or more WPF screenshots could not be verified and staged. See the renderer diagnostics.'
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.capture_screenshots
+        with:
+          name: wpf-synthetic-first-run-screenshots
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/dc-wpf-first-run-evidence/01-status.png
+            ${{ runner.temp }}/dc-wpf-first-run-evidence/02-stop-confirmation.png
+            ${{ runner.temp }}/dc-wpf-first-run-evidence/03-signed-key-hold.png
+            ${{ runner.temp }}/dc-wpf-first-run-evidence/04-signed-preview.png
+            ${{ runner.temp }}/dc-wpf-first-run-evidence/05-effective-binding.png

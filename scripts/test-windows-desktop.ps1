@@ -4,6 +4,7 @@ param(
     [switch]$Lifecycle,
     [switch]$DisposableWindowsHost,
     [switch]$RequireDelegatedRole,
+    [switch]$CaptureScreenshots,
     [string]$SyntheticProvisioningPackage,
     [string]$UnusableClientPackage,
     [guid]$ExpectedCaptureCommand = [Guid]::Empty,
@@ -35,6 +36,31 @@ Add-Type -AssemblyName UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 $root = $automation::RootElement
+$screenshotDirectory = $null
+if ($CaptureScreenshots) {
+    if (-not $DisposableWindowsHost -or $Lifecycle -or $ExpectedCaptureCommand -ne [Guid]::Empty -or
+        -not $SyntheticProvisioningPackage -or -not $UnusableClientPackage -or $env:GITHUB_ACTIONS -ne 'true' -or
+        -not $env:RUNNER_TEMP) {
+        throw 'Screenshot evidence is available only in the disposable hosted synthetic first-run probe.'
+    }
+    $runnerTemp = Get-Item -LiteralPath $env:RUNNER_TEMP
+    if (-not $runnerTemp.PSIsContainer -or ($runnerTemp.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The runner screenshot directory is unavailable.'
+    }
+    $screenshotDirectory = Join-Path $runnerTemp.FullName 'dc-wpf-first-run-evidence'
+    if (Test-Path -LiteralPath $screenshotDirectory) {
+        throw 'The screenshot evidence directory must be fresh.'
+    }
+    New-Item -Path $screenshotDirectory -ItemType Directory | Out-Null
+    try {
+        Add-Type -AssemblyName System.Drawing
+        Add-Type -Path (Join-Path $PSScriptRoot 'windows-wpf-evidence.cs') -ReferencedAssemblies @('System.Drawing', 'System.Core')
+    }
+    catch {
+        Write-Warning 'UNVERIFIED screenshots: the window renderer could not be loaded.'
+        $screenshotDirectory = $null
+    }
+}
 $exe = (Resolve-Path -LiteralPath $DesktopPath).Path
 $process = Start-Process -FilePath $exe -PassThru
 
@@ -55,6 +81,41 @@ function Find-DesktopElement {
         Start-Sleep -Milliseconds 200
     } while ($watch.Elapsed.TotalSeconds -lt $TimeoutSeconds)
     throw "The desktop did not yield the expected $Id state."
+}
+
+function Save-WpfCheckpoint {
+    param(
+        [Parameter(Mandatory)][ValidateSet('01-status', '02-stop-confirmation', '03-signed-key-hold',
+            '04-signed-preview', '05-effective-binding')][string]$Checkpoint,
+        [Parameter(Mandatory)]$Element
+    )
+
+    if (-not $screenshotDirectory) { return }
+    $title = switch ($Checkpoint) {
+        '02-stop-confirmation' { 'Stop Device Connect Edge' }
+        '04-signed-preview' { 'Synthetic first-run setup' }
+        default { 'Device Connect' }
+    }
+    $window = $Element
+    try {
+        while ($window -and $window.Current.ProcessId -eq $process.Id) {
+            if ($window.Current.ControlType -eq [System.Windows.Automation.ControlType]::Window) {
+                if ($window.Current.Name -ne $title) { break }
+                $destination = Join-Path $screenshotDirectory ($Checkpoint + '.png')
+                $handle = [IntPtr]::new([int]$window.Current.NativeWindowHandle)
+                $result = [DeviceConnect.DesktopTest.WpfEvidence]::Save($handle,
+                    [uint32]$process.Id, $title, $destination)
+                if ($result -eq 'CAPTURED') { Write-Host "WPF screenshot captured: $Checkpoint." }
+                else { Write-Warning "UNVERIFIED screenshot ${Checkpoint}: $result." }
+                return
+            }
+            $window = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($window)
+        }
+        Write-Warning "UNVERIFIED screenshot ${Checkpoint}: owned WPF window could not be identified."
+    }
+    catch {
+        Write-Warning "UNVERIFIED screenshot ${Checkpoint}: window rendering or staging failed."
+    }
 }
 
 function Invoke-DesktopButton {
@@ -82,7 +143,8 @@ function Invoke-ConfirmedMaintenance {
         throw "WPF $Action confirmation did not expose a keyboard-operable action."
     }
     if ($Cancel) {
-        Find-DesktopElement -Id CancelMaintenanceConfirmation -RequireFocus | Out-Null
+        $cancelButton = Find-DesktopElement -Id CancelMaintenanceConfirmation -RequireFocus
+        Save-WpfCheckpoint -Checkpoint '02-stop-confirmation' -Element $cancelButton
         Invoke-DesktopButton -Id CancelMaintenanceConfirmation
         Find-DesktopElement -Id "${Action}Service" -RequireEnabled | Out-Null
         if ((Get-Service -Name DeviceConnectEdge).Status -ne 'Running') {
@@ -184,7 +246,8 @@ function Select-ProvisioningZip {
 }
 
 try {
-    Find-DesktopElement -Id ScmStatus -Text 'Local service reachable' | Out-Null
+    $initialStatus = Find-DesktopElement -Id ScmStatus -Text 'Local service reachable'
+    Save-WpfCheckpoint -Checkpoint '01-status' -Element $initialStatus
     Invoke-DesktopButton -Id RefreshStatus
     Write-Host 'WPF checkpoint: desktop presented authenticated local service status.'
 
@@ -266,10 +329,11 @@ try {
             Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
             Invoke-DesktopButton -Id CloseProvisioning
             Invoke-DesktopButton -Id StartService
-            Find-DesktopElement -Id AssignmentStatus -Text 'Assignment refused' -TimeoutSeconds 40 | Out-Null
+            $hold = Find-DesktopElement -Id AssignmentStatus -Text 'Assignment refused' -TimeoutSeconds 40
             if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DeviceConnectEdge\data\effective-assignment.zip')) {
                 throw 'A signed assignment with no usable client key became durable.'
             }
+            Save-WpfCheckpoint -Checkpoint '03-signed-key-hold' -Element $hold
             Invoke-ConfirmedMaintenance -Action Stop
             Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
             Write-Host 'The service refused a validly signed package with no usable client key.'
@@ -278,7 +342,8 @@ try {
         Invoke-DesktopButton -Id OpenProvisioning
         Write-Host 'WPF first-run checkpoint: choosing and previewing the valid signed package.'
         Select-ProvisioningZip -Package $SyntheticProvisioningPackage
-        Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified' | Out-Null
+        $preview = Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified'
+        Save-WpfCheckpoint -Checkpoint '04-signed-preview' -Element $preview
         Invoke-DesktopButton -Id StageProvisioningPackage
         Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
         Write-Host 'WPF first-run checkpoint: valid package staged; exercising discard and restage.'
@@ -291,11 +356,12 @@ try {
         Invoke-DesktopButton -Id StartService
         Find-DesktopElement -Id MaintenanceStatus -Text 'local status responded.' -TimeoutSeconds 40 | Out-Null
         $sha = (Get-FileHash -LiteralPath $SyntheticProvisioningPackage -Algorithm SHA256).Hash.ToLowerInvariant()
-        Find-DesktopElement -Id EffectiveBinding -Text $sha | Out-Null
+        $effectiveBinding = Find-DesktopElement -Id EffectiveBinding -Text $sha
         Write-Host 'WPF first-run checkpoint: the service reported the exact effective package fingerprint.'
         if (Test-Path -LiteralPath (Join-Path $env:ProgramData 'DeviceConnectEdge\provisioning\pending.zip')) {
             throw 'The pending package survived its verified durable activation.'
         }
+        Save-WpfCheckpoint -Checkpoint '05-effective-binding' -Element $effectiveBinding
         Invoke-ConfirmedMaintenance -Action Stop
         Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
         $process.CloseMainWindow() | Out-Null

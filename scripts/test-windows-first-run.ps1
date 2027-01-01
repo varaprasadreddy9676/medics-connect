@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)]
     [switch]$DisposableWindowsHost,
     [Parameter(Mandatory)]
-    [string]$DesktopPath
+    [string]$DesktopPath,
+    [switch]$CaptureScreenshots
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
@@ -77,8 +78,11 @@ try {
     $desktopProbe = Join-Path $PSScriptRoot 'test-windows-desktop.ps1'
     $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     $desktop = (Resolve-Path -LiteralPath $DesktopPath).Path
-    & $windowsPowerShell -NoProfile -NonInteractive -STA -File $desktopProbe -DesktopPath $desktop -DisposableWindowsHost `
-        -SyntheticProvisioningPackage $good -UnusableClientPackage $bad
+    $probeArguments = @('-NoProfile', '-NonInteractive', '-STA', '-File', $desktopProbe,
+        '-DesktopPath', $desktop, '-DisposableWindowsHost', '-SyntheticProvisioningPackage', $good,
+        '-UnusableClientPackage', $bad)
+    if ($CaptureScreenshots) { $probeArguments += '-CaptureScreenshots' }
+    & $windowsPowerShell @probeArguments
     if ($LASTEXITCODE -ne 0) { throw "The native graphical first-run probe failed with exit code $LASTEXITCODE." }
 }
 finally {
