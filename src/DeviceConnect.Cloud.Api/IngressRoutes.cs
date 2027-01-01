@@ -33,8 +33,9 @@ internal static class IngressRoutes
             {
                 return Problem(http, 413, "PAYLOAD_TOO_LARGE");
             }
-            catch (NpgsqlException)
+            catch (NpgsqlException exception)
             {
+                LogStorageFailure(http, exception);
                 return Problem(http, 503, "STORAGE_UNAVAILABLE");
             }
         });
@@ -58,9 +59,10 @@ internal static class IngressRoutes
             var envelope = await JsonSerializer.DeserializeAsync<RawEnvelope>(http.Request.Body, WireJson.Options, ct)
                 ?? throw new JsonException();
             var outcome = await ingress.IngestAsync(Fingerprint(http), envelope, ct);
-            return outcome.Receipt is null
-                ? Problem(http, outcome.Status, outcome.Code, outcome.ExpectedSequence)
-                : Results.Json(outcome.Receipt, WireJson.Options, statusCode: outcome.Status);
+            if (outcome.Receipt is null)
+                return Problem(http, outcome.Status, outcome.Code, outcome.ExpectedSequence);
+            OperationalMetrics.RecordResponse("ingress", outcome.Status, outcome.Code);
+            return Results.Json(outcome.Receipt, WireJson.Options, statusCode: outcome.Status);
         });
 
         edge.MapPost("/heartbeat", async (HttpContext http, IngressStore ingress, CancellationToken ct) =>
@@ -80,6 +82,7 @@ internal static class IngressRoutes
 
     internal static IResult Problem(HttpContext http, int status, string code, string? expectedSequence = null)
     {
+        OperationalMetrics.RecordResponse("ingress", status, code);
         var details = new Dictionary<string, object?>
         {
             ["type"] = "urn:deviceconnect:problem:" + code.Replace('_', '-').ToLowerInvariant(),
@@ -105,5 +108,11 @@ internal static class IngressRoutes
             return Problem(http, 415, "MEDIA_TYPE_NOT_SUPPORTED");
         }
         return null;
+    }
+    private static void LogStorageFailure(HttpContext http, NpgsqlException exception)
+    {
+        var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("DeviceConnect.Ingress");
+        logger.LogWarning("Storage unavailable {DatabaseState} {TraceId}",
+            exception is PostgresException postgres ? postgres.SqlState : "CONNECTION", http.TraceIdentifier);
     }
 }

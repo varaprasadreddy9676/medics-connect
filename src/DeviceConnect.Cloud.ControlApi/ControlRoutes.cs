@@ -16,7 +16,11 @@ internal static class ControlRoutes
             {
                 return Format(context.HttpContext, Reply.Error(413, "PAYLOAD_TOO_LARGE"));
             }
-            catch (NpgsqlException) { return Format(context.HttpContext, Reply.Error(503, "STORAGE_UNAVAILABLE")); }
+            catch (NpgsqlException exception)
+            {
+                LogStorageFailure(context.HttpContext, exception);
+                return Format(context.HttpContext, Reply.Error(503, "STORAGE_UNAVAILABLE"));
+            }
         });
 
         api.MapPost("/contexts", (HttpContext http, ReviewStore store, CancellationToken ct) =>
@@ -113,6 +117,7 @@ internal static class ControlRoutes
 
     private static IResult Format(HttpContext http, Reply reply)
     {
+        OperationalMetrics.RecordResponse("control", reply.Status, reply.Code ?? "OK");
         if (reply.Payload is { } payload)
             return Results.Json(payload, WireJson.Options, statusCode: reply.Status);
 
@@ -124,5 +129,11 @@ internal static class ControlRoutes
             code = reply.Code,
             traceId = http.TraceIdentifier
         }, WireJson.Options, "application/problem+json", reply.Status);
+    }
+    private static void LogStorageFailure(HttpContext http, NpgsqlException exception)
+    {
+        var logger = http.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("DeviceConnect.Control");
+        logger.LogWarning("Storage unavailable {DatabaseState} {TraceId}",
+            exception is PostgresException postgres ? postgres.SqlState : "CONNECTION", http.TraceIdentifier);
     }
 }
