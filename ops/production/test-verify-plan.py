@@ -66,6 +66,15 @@ def main():
         relay = resolved_plan(compose, environment, env_file, "capture", "relay")
         direct = resolved_plan(compose, environment, env_file, "capture", "direct")
         enrollment = resolved_plan(compose, environment, env_file, "capture", "enrollment")
+        if standalone:
+            for route in ("direct", "relay"):
+                result = subprocess.run(
+                    [sys.executable, str(HERE / "verify-pilot.py"), "--route", route, "--site-env", str(env_file),
+                     "--enrollment", "--compose-executable", str(Path(standalone).resolve())],
+                    env=environment, check=True, capture_output=True, text=True, timeout=25)
+                if not result.stdout.startswith(f"PASS private {route} Compose profile"):
+                    raise AssertionError("The pilot entry point did not attest the selected full profile.")
+                print(f"PASS pilot {route} entry point with enrollment overlay")
         site_env = root / "site-relay.env"
         site_env.write_text((HERE / "relay-site-reference.env.example").read_text().replace(
             "DC_SITE_RELAY_IMAGE=\n", f"DC_SITE_RELAY_IMAGE=example.invalid/reference@sha256:{DUMMY_DIGEST}\n"))
@@ -108,6 +117,15 @@ def main():
     if positions != sorted(positions):
         raise AssertionError("The private direct migration must preserve dependency order.")
     print("PASS private direct migration preserves its ordered dependencies.")
+
+    relay_manifest = json.loads(subprocess.check_output(
+        [sys.executable, str(HERE.parent / "migration-batch.py"), "--private-relay", "--manifest"],
+        text=True, timeout=10))
+    required_relay = {"016_enrollment_scope.sql", "020_relay_operator_status.sql", "023_capture_operator_cancel.sql",
+                      "028_capture_correction_publication.sql", "029_capture_correction_route_lock.sql"}
+    if not required_relay <= relay_manifest.keys() or "025_capture_direct_delivery.sql" in relay_manifest:
+        raise AssertionError("The private relay manifest is missing its scoped operator or correction dependencies.")
+    print("PASS private relay manifest covers enrollment, operator status and correction publication.")
 
     ingress = ("services", "ingress")
     control = ("services", "control")
@@ -189,6 +207,8 @@ def main():
          relay["services"]["control"]["environment"]["DC_CONTROL_DATABASE"], "verified TLS"),
         ("wrong relay client CA", relay, ("secrets", "relay_client_ca", "file"),
          relay["secrets"]["gateway_ca"]["file"], "role-specific paths"),
+        ("relay missing operator status", relay, control + ("environment", "DC_ENABLE_RELAY_STATUS_V2"),
+         "false", "environment differs"),
         ("relay without correction intake", relay, control + ("environment", "DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2"),
          "false", "environment differs"),
         ("merged site reference networks", site_relay, ("networks", "relay_target", "name"),

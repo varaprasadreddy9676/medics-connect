@@ -227,7 +227,7 @@ provision the relay login using the controlled DBA connection.
 
 ```bash
 set -o pipefail
-python3 ops/migration-batch.py --build-04-correction-publication \
+python3 ops/migration-batch.py --private-relay \
   | psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance'
 psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance' -f ops/production/relay-roles.sql
 ```
@@ -246,7 +246,10 @@ digest and dedicated network in the site environment file.
 Render the three Compose files with the same site environment and run
 the plan guard before launching. Provision the authorized relay
 certificate fingerprint, exact destination and enabled route, current
-grant epoch, and independent HIS application receipt signer. Give the
+grant epoch, and independent HIS application receipt signer. The relay
+overlay enables the read-only route event view for operators with the
+facility's `relay:read` grant. Enable `--relay-status` when generating
+the operator console for this site. Give the
 correction source and technical reviewer their separate grants. The
 correction API remains gated by the authenticated predecessor receipt,
 a live private route and manual approval. The
@@ -550,3 +553,21 @@ revocation on an isolated test gateway. Keep those records with the
 [Windows enrollment evidence](../build-02/ENROLLMENT.md). Use the dedicated
 [operator CLI commands](../build-02/ENROLLMENT.md#issue-and-revoke-grants-from-the-operator-cli)
 for the approved issue, renewal and revocation roles.
+
+
+## Check the selected pilot deployment
+
+Run the same preflight against the chosen private route and protected site
+environment. Specify `--enrollment` when deploying that service on this host.
+
+```bash
+python3 -B ops/production/verify-pilot.py --route relay   --site-env /etc/device-connect/site.env --enrollment
+```
+
+After the approved database migration, add
+`--pg-service dc-maintenance` to read the live migration ledger. The command
+uses a read-only transaction over verified TLS and compares the recorded
+SHA-256 checksums with the selected route's checked-in manifest. It reports
+missing or mismatched migration names. This check does not apply migrations
+or start containers. Add live enrollment, Windows acquisition, independent
+HIS receipt and recovery evidence during site acceptance.

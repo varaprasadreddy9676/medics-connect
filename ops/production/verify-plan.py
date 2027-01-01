@@ -95,7 +95,8 @@ HTTPS_ENV = {
     **{f"DC_ENABLE_{feature}": "false" for feature in (
         "ARTIFACT_V2", "ISSUANCE_V2", "OWNERSHIP_V2", "CAPTURE_V2", "STUDIO_SYNTHETIC")},
 }
-RELAY_CORRECTION_ENV = {
+RELAY_CONTROL_ENV = {
+    "DC_ENABLE_RELAY_STATUS_V2": "true",
     "DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2": "true",
     "DC_ENABLE_CAPTURE_CORRECTION_PUBLICATION_V2": "1",
 }
@@ -165,7 +166,7 @@ def validate_database(environment, name):
 def validate_environment(environment, name, capture_enabled, relay_enabled, direct_enabled):
     static = SERVICE_ENV[name] | (CAPTURE_ENV.get(name, {}) if capture_enabled else {})
     if relay_enabled and name == "control":
-        static |= RELAY_CORRECTION_ENV
+        static |= RELAY_CONTROL_ENV
     if direct_enabled and name == "control":
         static |= {"DC_CAPTURE_DIRECT_ENABLED": "1"}
     oidc_prefix = {"control": "DC_OIDC", "enrollment": "DC_ENROLLMENT_OIDC"}.get(name)
