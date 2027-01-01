@@ -8,5 +8,6 @@
     <ProjectReference Include="../../src/DeviceConnect.Cloud.EnrollmentApi/DeviceConnect.Cloud.EnrollmentApi.csproj" />
     <Content Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/001_ingress.sql" Link="001_ingress.sql" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/011_enrollment.sql" Link="011_enrollment.sql" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../src/DeviceConnect.Infrastructure.Postgres/Migrations/016_enrollment_scope.sql" Link="016_enrollment_scope.sql" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

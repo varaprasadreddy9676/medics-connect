@@ -16,7 +16,7 @@ var site = Guid.NewGuid();
 var gateway = Guid.NewGuid();
 var actor = new EnrollmentActor("https://identity.synthetic.invalid/realms/enrollment", "synthetic-provisioner");
 await using var db = await admin.OpenConnectionAsync(ct);
-foreach (var migration in new[] { "001_ingress.sql", "011_enrollment.sql" })
+foreach (var migration in new[] { "001_ingress.sql", "011_enrollment.sql", "016_enrollment_scope.sql" })
 {
     await using var apply = new NpgsqlCommand(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct), db);
     await apply.ExecuteNonQueryAsync(ct);
@@ -64,11 +64,28 @@ foreach (var malformed in new[] { new string('a', 43), "?" + grant.Code[1..], "Ã
     Check((await enrollment.RedeemAsync(request with { Code = malformed }, null, ct)).Certificate is null, "malformed one-use code");
 Check((await enrollment.RedeemAsync(request with { CsrDerBase64 = "????" }, null, ct)).Certificate is null, "malformed CSR encoding");
 Check((await enrollment.RedeemAsync(request with { ProofBase64 = "????" }, null, ct)).Certificate is null, "malformed proof encoding");
+var scope = new EnrollmentScopeV2(enrollmentRequest.TenantId, enrollmentRequest.FacilityId, enrollmentRequest.GatewayId);
+var different = Guid.NewGuid().ToString("D");
+var wrongScopes = new[] { scope with { TenantId = different }, scope with { FacilityId = different }, scope with { GatewayId = different } };
+foreach (var wrongScope in wrongScopes)
+    Check(await enrollment.RedeemScopedAsync(Scoped(request, wrongScope), null, ct) is { Certificate: null, Conflict: false },
+        "wrong expected binding refuses without consuming the grant");
 
-var contenders = await Task.WhenAll(enrollment.RedeemAsync(request, null, ct), enrollment.RedeemAsync(request, null, ct));
+var contenders = await Task.WhenAll(enrollment.RedeemAsync(request, null, ct),
+    enrollment.RedeemScopedAsync(Scoped(request, scope), null, ct));
 var original = contenders[0].Certificate ?? throw new InvalidOperationException("Initial enrollment did not issue.");
 Check(contenders[1].Certificate == original, "concurrent exact requests return one stored certificate");
-Check((await enrollment.RedeemAsync(SignRequest(grant, alien), null, ct)).Conflict, "changed request cannot reuse a grant");
+var changed = SignRequest(grant, alien);
+Check((await enrollment.RedeemAsync(changed, null, ct)).Conflict, "changed request cannot reuse a grant");
+Check((await enrollment.RedeemScopedAsync(Scoped(changed, scope), null, ct)).Conflict,
+    "same-scope changed request preserves replay conflict");
+foreach (var wrongScope in wrongScopes)
+{
+    Check(await enrollment.RedeemScopedAsync(Scoped(request, wrongScope), null, ct) is { Certificate: null, Conflict: false },
+        "prior response is unavailable under a different binding");
+    Check(await enrollment.RedeemScopedAsync(Scoped(changed, wrongScope), null, ct) is { Certificate: null, Conflict: false },
+        "prior replay conflict does not identify a grant under a different binding");
+}
 using var first = X509CertificateLoader.LoadCertificate(Convert.FromBase64String(original.CertificateDerBase64));
 Check(first.Subject.Contains(gateway.ToString("D"), StringComparison.OrdinalIgnoreCase) &&
     !first.Subject.Contains("Ignored input", StringComparison.OrdinalIgnoreCase), "issuer sets exact gateway identity");
@@ -81,8 +98,12 @@ var renewGrant = await enrollment.IssueAsync(actor, renewal, ct) ?? throw new In
 using var renewedKey = RSA.Create(3072);
 var renewalBody = SignRequest(renewGrant, renewedKey);
 Check((await enrollment.RedeemAsync(renewalBody, null, ct)).Certificate is null, "renewal requires old mTLS");
+Check(await enrollment.RedeemScopedAsync(Scoped(renewalBody, scope), null, ct) is { Certificate: null, Conflict: false },
+    "scoped renewal also requires old mTLS");
 Check((await enrollment.RedeemAsync(SignRequest(renewGrant, initialKey), first, ct)).Certificate is null, "renewal needs a different key");
-var updated = (await enrollment.RedeemAsync(renewalBody, first, ct)).Certificate ??
+Check(await enrollment.RedeemScopedAsync(Scoped(renewalBody, wrongScopes[2]), first, ct) is { Certificate: null, Conflict: false },
+    "renewal also requires the exact expected gateway");
+var updated = (await enrollment.RedeemScopedAsync(Scoped(renewalBody, scope), first, ct)).Certificate ??
     throw new InvalidOperationException("Renewal did not issue.");
 Check(updated.PriorOverlapUntilUtc is { } overlap && WireJson.IsUtc(overlap), "bounded overlap recorded");
 Check(await Resolved(original.CertificateSha256) && await Resolved(updated.CertificateSha256), "new and overlap resolve");
@@ -122,6 +143,9 @@ static RedeemEnrollmentV2 SignRequest(EnrollmentGrantV2 grant, RSA csrKey, RSA? 
         HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
     return new("2.0", grant.GrantId, grant.Code, Convert.ToBase64String(csr), Convert.ToBase64String(proof));
 }
+
+static RedeemScopedEnrollmentV2 Scoped(RedeemEnrollmentV2 request, EnrollmentScopeV2 scope) =>
+    new(request.SchemaVersion, request.GrantId, request.Code, request.CsrDerBase64, request.ProofBase64, scope);
 
 static NpgsqlDataSource LocalDataSource(string key)
 {

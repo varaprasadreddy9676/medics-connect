@@ -124,10 +124,15 @@ enrollment.MapPost("/redeem", async (HttpContext http, EnrollmentStore store, Ca
     if (body is null)
         return Failure(400, "INVALID_REQUEST");
     var presented = await http.Connection.GetClientCertificateAsync(ct);
-    var outcome = await store.RedeemAsync(body, presented, ct);
-    if (outcome.Certificate is { } cert)
-        return Results.Json(cert, WireJson.Options);
-    return outcome.Conflict ? Failure(409, "ENROLLMENT_CONFLICT") : Failure(403, "ENROLLMENT_REFUSED");
+    return Redemption(await store.RedeemAsync(body, presented, ct));
+});
+enrollment.MapPost("/redeem-scoped", async (HttpContext http, EnrollmentStore store, CancellationToken ct) =>
+{
+    var body = await JsonSerializer.DeserializeAsync<RedeemScopedEnrollmentV2>(http.Request.Body, WireJson.Options, ct);
+    if (body?.ExpectedScope is not { } scope || !scope.IsValid())
+        return Failure(400, "INVALID_REQUEST");
+    var presented = await http.Connection.GetClientCertificateAsync(ct);
+    return Redemption(await store.RedeemScopedAsync(body, presented, ct));
 });
 
 enrollment.MapPost("/revoke", async (HttpContext http, EnrollmentStore store, CancellationToken ct) =>
@@ -143,6 +148,10 @@ enrollment.MapPost("/revoke", async (HttpContext http, EnrollmentStore store, Ca
 await app.RunAsync();
 
 static IResult Failure(int status, string code) => Results.Json(new { code }, WireJson.Options, statusCode: status);
+
+static IResult Redemption(RedeemOutcome outcome) => outcome.Certificate is { } certificate
+    ? Results.Json(certificate, WireJson.Options)
+    : outcome.Conflict ? Failure(409, "ENROLLMENT_CONFLICT") : Failure(403, "ENROLLMENT_REFUSED");
 
 static EnrollmentActor? Actor(HttpContext http, string scope)
 {

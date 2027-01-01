@@ -34,7 +34,16 @@ internal sealed class EnrollmentStore(NpgsqlDataSource database, EnrollmentIssue
             : null;
     }
 
-    internal async Task<RedeemOutcome> RedeemAsync(RedeemEnrollmentV2 body, X509Certificate2? priorCertificate, CancellationToken ct)
+    internal Task<RedeemOutcome> RedeemScopedAsync(RedeemScopedEnrollmentV2 body, X509Certificate2? priorCertificate, CancellationToken ct) =>
+        body.ExpectedScope is { } expected && expected.IsValid()
+            ? RedeemCoreAsync(body.Unscoped(), priorCertificate, expected, ct)
+            : Task.FromResult(new RedeemOutcome(null, false));
+
+    internal Task<RedeemOutcome> RedeemAsync(RedeemEnrollmentV2 body, X509Certificate2? priorCertificate, CancellationToken ct) =>
+        RedeemCoreAsync(body, priorCertificate, null, ct);
+
+    private async Task<RedeemOutcome> RedeemCoreAsync(RedeemEnrollmentV2 body, X509Certificate2? priorCertificate,
+        EnrollmentScopeV2? expected, CancellationToken ct)
     {
         if (body.SchemaVersion != "2.0" || !WireJson.IsId(body.GrantId) ||
             !EnrollmentV2.TryToken(body.Code, out var bytes))
@@ -56,11 +65,17 @@ internal sealed class EnrollmentStore(NpgsqlDataSource database, EnrollmentIssue
         await using var db = await database.OpenConnectionAsync(ct);
         await using var tx = await db.BeginTransactionAsync(ct);
         GrantLookup grant;
-        await using (var lookup = new NpgsqlCommand("""
-            SELECT * FROM dc.lock_enrollment_grant(@grant,@code,@request,@presented)
-            """, db, tx))
+        var lockSql = expected is null ? "SELECT * FROM dc.lock_enrollment_grant(@grant,@code,@request,@presented)" :
+            "SELECT * FROM dc.lock_scoped_enrollment_grant(@grant,@code,@request,@presented,@tenant,@facility,@gateway)";
+        await using (var lookup = new NpgsqlCommand(lockSql, db, tx))
         {
             AddRedeemIdentity(lookup, grantId, codeDigest, requestDigest, presented);
+            if (expected is not null)
+            {
+                lookup.Parameters.AddWithValue("tenant", Guid.Parse(expected.TenantId));
+                lookup.Parameters.AddWithValue("facility", Guid.Parse(expected.FacilityId));
+                lookup.Parameters.AddWithValue("gateway", Guid.Parse(expected.GatewayId));
+            }
             await using var reader = await lookup.ExecuteReaderAsync(ct);
             if (!await reader.ReadAsync(ct))
                 return new(null, false);

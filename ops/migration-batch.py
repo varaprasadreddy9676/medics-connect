@@ -11,7 +11,7 @@ if selection in (["--build-02"], ["--build-03"], ["--build-04"]):
              "009_capture_commands.sql", "010_v2_parsing.sql", "011_enrollment.sql", "012_capture_policy.sql",
              "014_canonical_capture.sql")
     if selection in (["--build-03"], ["--build-04"]):
-        FILES = (*FILES, "013_catalog.sql")
+        FILES = (*FILES, "013_catalog.sql", "016_enrollment_scope.sql")
     if selection == ["--build-04"]:
         FILES = (*FILES, "015_relay_handoff.sql")
 elif selection:

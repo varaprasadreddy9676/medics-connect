@@ -1,0 +1,12 @@
+{
+  "schemaVersion": "2.0",
+  "grantId": "01000000-0000-4000-8000-000000000001",
+  "code": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "csrDerBase64": "AA==",
+  "proofBase64": "AA==",
+  "expectedScope": {
+    "tenantId": "02000000-0000-4000-8000-000000000001",
+    "facilityId": "03000000-0000-4000-8000-000000000001",
+    "gatewayId": "04000000-0000-4000-8000-000000000001"
+  }
+}

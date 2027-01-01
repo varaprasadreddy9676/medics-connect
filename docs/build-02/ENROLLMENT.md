@@ -1,11 +1,12 @@
 # V2 enrollment and renewal
 
-The dedicated HTTPS enrollment service exposes three routes under `/api/v2/enrollment`. Machine-readable schemas in `contracts/jsonschema` define the grant, redeem, revocation and response bodies.
+The dedicated HTTPS enrollment service exposes its routes under `/api/v2/enrollment`. Machine-readable schemas in `contracts/jsonschema` define the grant, redeem, revocation and response bodies.
 
 | Route | Authority | Result |
 | --- | --- | --- |
 | `POST /grants` | Bearer audience for enrollment, `enrollment:issue` scope, and an active provisioner row for the exact site | 201 with one-use code, nonce and expiry |
 | `POST /redeem` | One-use code plus new private-key proof. Renewal also requires the reserved previous certificate on the TLS connection. | 200 with exact client certificate and effective scope. An exact request replay returns the stored response. |
+| `POST /redeem-scoped` | Same authentication and proof, with a mandatory `expectedScope` containing the authorized local tenant, facility and gateway IDs. | Same response after migration 016 verifies the expected binding before fresh issuance or retrieval of an existing response. |
 | `POST /revoke` | Enrollment bearer audience, `enrollment:revoke` scope, and active site revoke grant | 204 for the exact managed certificate |
 
 Device code flow or Authorization Code with PKCE belongs to the approved enrollment identity provider and operator application. The API establishes authority from the validated issuer and subject plus a database provisioner row. It never creates a role or broad site access from the request alone.
@@ -20,6 +21,8 @@ dc.enrollment.proof.v2\n
 ```
 
 Here `\n` is a single LF byte. `EnrollmentV2.ProofMessage` is the shared implementation. The proof and CSR are standard canonical Base64. The code and nonce are unpadded Base64URL. Retain the exact redeem body temporarily if the response is lost. The API reconciles it for ten minutes after successful redemption. A different request on the same consumed grant receives a conflict. The issued certificate is a non-CA TLS client leaf for the verified gateway identity. CSR-supplied subject and extensions do not grant identity or capability.
+
+The scoped route compares the expected tenant, facility and gateway to the grant under the same lock as redemption. A mismatch uses the generic enrollment refusal and leaves the grant available for its authorized binding. An exact request issued through either route can be reconciled through the scoped route for that binding. The checked-in scoped JSON fixture illustrates the request shape and uses inert sample values.
 
 Renewal accepts only the current certificate as proof of the prior installation. The previous thumbprint remains valid for at most fifteen minutes, constrained by its own expiry. An authenticated provisioner can revoke an exact managed thumbprint immediately in the database. Overlap does not bypass a V2 ownership or capture grant pinned to a particular certificate. Create the new approved assignment or grant before switching the gateway to the rotated certificate.
 
@@ -46,3 +49,11 @@ The API is published at `https://localhost:8447/api/v2/enrollment`. The separate
 For setup automation, use the generated realm and smoke client metadata in `.dev/enrollment/fixture.json` and `.dev/enrollment/smoke-client-secret`. For an interactive device grant, use public client `dc-enrollment-operators` as `enrollment-operator` or `dc-enrollment-security` as `enrollment-security`. Their synthetic passwords remain in private `.dev/enrollment` files. Local HTTPS clients trust `.dev/pki/tls-ca.pem`; no TLS validation bypass is required.
 
 If the same project also uses other optional Build 02 overlays, supply the same Compose files on startup and pass the extra overlay pairs to `ops/enrollment/seed.sh`. To repeat first enrollment for the fixed fixture gateway, use a fresh disposable project instead of deleting or rotating the shared example identities.
+
+## Native Windows service component
+
+The native client requires migration 016 and reads approved enrollment trust from the administrator-owned service configuration directory. The approved deployment supplies `enrollment-policy.json`, `enrollment-https-authority.cer` and `enrollment-client-authority.cer`. The policy binds `schemaVersion`, `origin`, `tenantId`, `facilityId`, `gatewayId`, `httpsAuthoritySha256`, `httpsCertificateSha256`, `clientAuthoritySha256` and the nullable `priorCertificateSha256`. The client checks the HTTPS hostname, CA and exact approved server certificate. It checks the returned certificate against its approved client issuer, gateway and persistent machine key.
+
+Before sending redemption, the service component persists the exact CSR and signed proof under its Windows identity using DPAPI. A retry uses that exact request and requires the original grant again. The state stores digests of the grant code and nonce. An unexpected scope, trust change or conflicting result stays held. A verified credential is ready for activation by an exact signed assignment.
+
+The Windows engineering probe uses a disposable machine key and protected state to exercise these primitives. Its target runtime and the service-identity permissions have separate verification gates. Operator-to-service grant delivery and the graphical workflow still require an authorized local operation channel.

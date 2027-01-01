@@ -1,0 +1,151 @@
+using System.Buffers.Text;
+using System.Runtime.Versioning;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using DeviceConnect.Contracts;
+using DeviceConnect.Edge.WindowsService.Enrollment;
+
+[assembly: SupportedOSPlatform("windows")]
+
+if (!OperatingSystem.IsWindows() || args is not ["--synthetic"])
+    throw new InvalidOperationException("Use the synthetic enrollment probe on the Windows validation host.");
+
+using var httpsKey = RSA.Create(3072);
+using var issuerKey = RSA.Create(3072);
+using var otherKey = RSA.Create(3072);
+var now = DateTimeOffset.UtcNow;
+using var httpsCa = CreateAuthority(httpsKey, "Synthetic Enrollment HTTPS");
+using var issuer = CreateAuthority(issuerKey, "Synthetic Enrollment Issuance");
+using var other = CreateAuthority(otherKey, "Synthetic Other Enrollment Issuance");
+var policy = new EnrollmentPolicy("2.0", "https://localhost:8447/", Guid.NewGuid().ToString("D"),
+    Guid.NewGuid().ToString("D"), Guid.NewGuid().ToString("D"), WireJson.Sha256(httpsCa.RawData),
+    WireJson.Sha256("synthetic-server-leaf-pin"u8), WireJson.Sha256(issuer.RawData), null);
+Require(!((policy with { Origin = "https://localhost:8447/arbitrary" }).IsValid()), "endpoint cannot supply a path");
+Require(!((policy with { Origin = "http://localhost:8447/" }).IsValid()), "HTTP is refused");
+Require(!((policy with { Origin = "https://user@localhost:8447/" }).IsValid()), "URL credentials are refused");
+using var trust = WindowsEnrollmentTrust.Create(policy, httpsCa.RawData, issuer.RawData);
+Require(trust.RedeemUri == new Uri("https://localhost:8447/api/v2/enrollment/redeem-scoped"), "only scoped redeem route");
+try
+{
+    using var ignored = WindowsEnrollmentTrust.Create(policy, httpsCa.RawData, other.RawData);
+    throw new InvalidOperationException("An unapproved issuer was accepted.");
+}
+catch (InvalidDataException)
+{
+}
+
+var grant = Guid.NewGuid();
+var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+var code = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
+Require(EnrollmentV2.TryToken(nonce, out var nonceBytes), "test nonce bounds");
+Require(EnrollmentV2.TryToken(code, out var codeBytes), "test code bounds");
+var keyName = $"DeviceConnect.Enrollment.{policy.GatewayId}.{grant:D}";
+var scratch = Directory.CreateTempSubdirectory("device-connect-machine-enrollment-");
+try
+{
+    using var key = WindowsEnrollmentKey.Open(policy, grant.ToString("D"), create: true);
+    var (csr, proof) = WindowsEnrollmentKey.PrepareRequest(key, grant, nonce);
+    var csrBytes = Convert.FromBase64String(csr);
+    var parsed = CertificateRequest.LoadSigningRequest(csrBytes.AsSpan(), HashAlgorithmName.SHA256, out var read,
+        CertificateRequestLoadOptions.Default, RSASignaturePadding.Pkcs1);
+    using (var publicKey = parsed.PublicKey.GetRSAPublicKey())
+    {
+        Require(read == csrBytes.Length && publicKey is not null && publicKey.KeySize == 3072 &&
+            publicKey.VerifyData(EnrollmentV2.ProofMessage(grant, nonce, csrBytes), Convert.FromBase64String(proof),
+                HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), "exact nonce-bound CSR proof");
+    }
+    using (var reopened = WindowsEnrollmentKey.Open(policy, grant.ToString("D"), create: false))
+        Require(reopened.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(key.ExportSubjectPublicKeyInfo()), "same machine key survives open");
+    try
+    {
+        _ = key.ExportParameters(includePrivateParameters: true);
+        throw new InvalidOperationException("Enrollment key allowed private export.");
+    }
+    catch (CryptographicException)
+    {
+    }
+
+    var attempt = new EnrollmentAttempt("2.0", trust.Fingerprint, grant.ToString("D"), WireJson.Sha256(codeBytes),
+        WireJson.Sha256(nonceBytes), WireJson.Utc(now.AddMinutes(5)), csr, proof, null, null);
+    var statePath = Path.Combine(scratch.FullName, "attempt");
+    var state = new WindowsEnrollmentState(statePath, _ => { });
+    using (state.Lock())
+    {
+        state.Write(attempt);
+        Require(new WindowsEnrollmentState(statePath, _ => { }).Read() == attempt, "exact DPAPI request survives reopening");
+    }
+
+    using var leaf = Issue(issuer, key, policy.GatewayId);
+    var reply = Receipt(leaf);
+    Require(WindowsEnrollmentService.ValidateIssued(trust, attempt, reply, key, now), "exact independently issued certificate");
+    Require(!WindowsEnrollmentService.ValidateIssued(trust, attempt, reply with { TenantId = Guid.NewGuid().ToString("D") }, key, now) &&
+        !WindowsEnrollmentService.ValidateIssued(trust, attempt, reply with { FacilityId = Guid.NewGuid().ToString("D") }, key, now) &&
+        !WindowsEnrollmentService.ValidateIssued(trust, attempt, reply with { GatewayId = Guid.NewGuid().ToString("D") }, key, now) &&
+        !WindowsEnrollmentService.ValidateIssued(trust, attempt, reply with { PriorOverlapUntilUtc = WireJson.Utc(now) }, key, now),
+        "scope and enrollment mode are checked on response");
+    using (var wrongAuthority = Issue(other, key, policy.GatewayId))
+    using (var wrongSubject = Issue(issuer, key, Guid.NewGuid().ToString("D")))
+    using (var wrongKey = Issue(issuer, otherKey, policy.GatewayId))
+        Require(!WindowsEnrollmentService.ValidateIssued(trust, attempt, Receipt(wrongAuthority), key, now) &&
+            !WindowsEnrollmentService.ValidateIssued(trust, attempt, Receipt(wrongSubject), key, now) &&
+            !WindowsEnrollmentService.ValidateIssued(trust, attempt, Receipt(wrongKey), key, now),
+            "issuer, identity and persisted key are independently bound");
+
+    using var attached = leaf.CopyWithPrivateKey(key);
+    Require(attached.HasPrivateKey, "certificate attaches to system-owned key reference");
+    using (state.Lock())
+    {
+        state.Write(attempt with { Certificate = reply });
+        Require(state.Read()?.Certificate == reply, "durable certificate response");
+    }
+    var stateBytes = File.ReadAllBytes(statePath);
+    stateBytes[^1] ^= 1;
+    File.WriteAllBytes(statePath, stateBytes);
+    try
+    {
+        _ = state.Read();
+        throw new InvalidOperationException("Modified DPAPI state was accepted.");
+    }
+    catch (CryptographicException)
+    {
+    }
+    Console.WriteLine("PASS Windows synthetic enrollment: nonexportable machine key, scoped proof, approved leaf and exact durable state.");
+}
+finally
+{
+    if (CngKey.Exists(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.MachineKey))
+    {
+        using var fixtureKey = CngKey.Open(keyName, CngProvider.MicrosoftSoftwareKeyStorageProvider, CngKeyOpenOptions.MachineKey);
+        fixtureKey.Delete();
+    }
+    scratch.Delete(recursive: true);
+    CryptographicOperations.ZeroMemory(codeBytes);
+    CryptographicOperations.ZeroMemory(nonceBytes);
+}
+
+EnrollmentCertificateV2 Receipt(X509Certificate2 leaf) => new("2.0", grant.ToString("D"), policy.TenantId, policy.FacilityId,
+    policy.GatewayId, Convert.ToBase64String(leaf.RawData), WireJson.Sha256(leaf.RawData),
+    WireJson.Utc(leaf.NotAfter.ToUniversalTime()), null);
+
+X509Certificate2 Issue(X509Certificate2 authority, RSA key, string gateway)
+{
+    var request = new CertificateRequest($"CN=Device Connect Gateway {gateway}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+    request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+    request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.2") }, true));
+    return request.Create(authority, now.AddMinutes(-1), now.AddDays(29), RandomNumberGenerator.GetBytes(16));
+}
+
+X509Certificate2 CreateAuthority(RSA key, string name)
+{
+    var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+    request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+    request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+    return request.CreateSelfSigned(now.AddDays(-1), now.AddDays(60));
+}
+
+static void Require(bool condition, string check)
+{
+    if (!condition)
+        throw new InvalidOperationException($"Windows enrollment probe failed. {check}.");
+}

@@ -57,6 +57,17 @@ public sealed record IssueEnrollmentV2(string SchemaVersion, string TenantId, st
 public sealed record RedeemEnrollmentV2(string SchemaVersion, string GrantId, string Code,
     string CsrDerBase64, string ProofBase64);
 
+public sealed record EnrollmentScopeV2(string TenantId, string FacilityId, string GatewayId)
+{
+    public bool IsValid() => WireJson.IsId(TenantId) && WireJson.IsId(FacilityId) && WireJson.IsId(GatewayId);
+}
+
+public sealed record RedeemScopedEnrollmentV2(string SchemaVersion, string GrantId, string Code,
+    string CsrDerBase64, string ProofBase64, EnrollmentScopeV2 ExpectedScope)
+{
+    public RedeemEnrollmentV2 Unscoped() => new(SchemaVersion, GrantId, Code, CsrDerBase64, ProofBase64);
+}
+
 public sealed record RevokeEnrollmentV2(string SchemaVersion, string TenantId, string FacilityId, string GatewayId,
     string CertificateSha256)
 {
