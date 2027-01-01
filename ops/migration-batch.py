@@ -13,7 +13,7 @@ if selection in (["--build-02"], ["--build-03"], ["--build-04"]):
     if selection in (["--build-03"], ["--build-04"]):
         FILES = (*FILES, "013_catalog.sql", "016_enrollment_scope.sql")
     if selection == ["--build-04"]:
-        FILES = (*FILES, "015_relay_handoff.sql")
+        FILES = (*FILES, "015_relay_handoff.sql", "017_relay_application_receipt.sql")
 elif selection:
     raise SystemExit("Usage: ./scripts/migrate.sh [--build-02|--build-03|--build-04]")
 print("""BEGIN;

@@ -1,0 +1,298 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Security.Cryptography.Pkcs;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using DeviceConnect.Contracts;
+using DeviceConnect.Relay;
+using DeviceConnect.Relay.Core;
+using DeviceConnect.Relay.Receipts;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace DeviceConnect.Relay.Tests;
+
+public sealed class ReferenceRelayRunnerTests : IDisposable
+{
+    private readonly string directory = Directory.CreateTempSubdirectory("dc-relay-runner-").FullName;
+    private readonly RelayRouteBinding binding = new(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1);
+    private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+
+    [Fact]
+    public async Task CloudHandoffMustCommitBeforeTargetSendAndAmbiguousTargetIsNeverReposted()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var options = Options();
+        var (eventItem, representation) = Example();
+        var handoffCanCommit = false;
+        var handoffCommitted = false;
+        var targetPosts = 0;
+        Guid handoff = default;
+
+        using var cloudClient = new HttpClient(new TestHandler(async (request, token) =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            Assert.StartsWith($"/api/v2/relay/routes/{binding.RouteId:D}/", path, StringComparison.Ordinal);
+            if (path.EndsWith("/feed", StringComparison.Ordinal))
+            {
+                var initial = request.RequestUri.Query.Contains("after=0&", StringComparison.Ordinal);
+                return Json(new CanonicalCaptureFeedV2("2.0", initial ? [eventItem] : [], "1", false));
+            }
+            if (path.EndsWith("/representation", StringComparison.Ordinal))
+                return JsonBytes(representation);
+            Assert.Equal($"/api/v2/relay/routes/{binding.RouteId:D}/events/{eventItem.EventId:D}/handoff", path);
+            var body = JsonSerializer.Deserialize<RelayHandoffRequestV2>(
+                await request.Content!.ReadAsByteArrayAsync(token), WireJson.Options)!;
+            Assert.Equal(eventItem.RepresentationSha256, body.RepresentationSha256);
+            if (handoff == Guid.Empty)
+                handoff = body.HandoffId;
+            Assert.Equal(handoff, body.HandoffId);
+            if (!handoffCanCommit)
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            handoffCommitted = true;
+            return Json(new RelayCloudHandoffAcceptanceV2("2.0", "RELAY_ACCEPTED", handoff, eventItem.EventId,
+                eventItem.CreatedAtUtc));
+        }));
+        using var targetClient = new HttpClient(new TestHandler(async (request, token) =>
+        {
+            Assert.True(handoffCommitted);
+            Assert.Equal(options.TargetEndpoint, request.RequestUri);
+            Assert.Equal(handoff.ToString("D"), Header(request, "X-DeviceConnect-Handoff"));
+            Assert.Equal(eventItem.RepresentationSha256, Header(request, "X-DeviceConnect-Representation-Sha256"));
+            Assert.Equal(representation, await request.Content!.ReadAsByteArrayAsync(token));
+            targetPosts++;
+            return new HttpResponseMessage(HttpStatusCode.BadGateway);
+        }));
+
+        using var inbox = Open(new ReferenceApplicationVerifier(null, new string('a', 64), TimeProvider.System, _ => null));
+        var cloud = new ReferenceCloudRelay(cloudClient, options);
+        var target = new ReferenceRestTarget(targetClient, options);
+        var runner = new ReferenceRelayRunner(options, inbox, cloud, target, null, TimeProvider.System, _ => { });
+
+        await Assert.ThrowsAsync<RelayCloudRefusal>(() => runner.RunCycleAsync(deadline.Token));
+        Assert.Equal(0, targetPosts);
+        Assert.Equal("1", inbox.ReadCursor());
+        Assert.Equal(RelayEventState.InboxDurable, inbox.ReadStatus(eventItem.EventId)?.State);
+        handoffCanCommit = true;
+        Assert.True(await runner.RunCycleAsync(deadline.Token));
+        Assert.True(await runner.RunCycleAsync(deadline.Token));
+        Assert.Equal(RelayEventState.Uncertain, inbox.ReadStatus(eventItem.EventId)?.State);
+        Assert.Equal(1, targetPosts);
+        Assert.Empty(inbox.ReadPendingApplicationNotices());
+    }
+
+    [Fact]
+    public async Task PrivateTargetSignedCommitProofIsForwardedExactlyAfterTransportAcknowledgement()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var signerKey = RSA.Create(2048);
+        var request = new CertificateRequest("CN=Synthetic target app signer", signerKey,
+            HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        using var signer = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow.AddHours(1));
+        var options = Options() with { TargetReceiptSignerSha256 = WireJson.Sha256(signer.RawData) };
+        var (eventItem, representation) = Example();
+        var cloudAcceptance = Guid.NewGuid();
+        Guid acceptedHandoff = default;
+        Guid sentAttempt = default;
+        string? sentKey = null;
+        byte[]? signedEvidence = null;
+        var cloudReports = 0;
+        var targetPosts = 0;
+
+        using var cloudClient = new HttpClient(new TestHandler(async (http, token) =>
+        {
+            var path = http.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/feed", StringComparison.Ordinal))
+            {
+                var initial = http.RequestUri.Query.Contains("after=0&", StringComparison.Ordinal);
+                return Json(new CanonicalCaptureFeedV2("2.0", initial ? [eventItem] : [], "1", false));
+            }
+            if (path.EndsWith("/representation", StringComparison.Ordinal))
+                return JsonBytes(representation);
+            if (path.EndsWith("/handoff", StringComparison.Ordinal))
+            {
+                var body = JsonSerializer.Deserialize<RelayHandoffRequestV2>(
+                    await http.Content!.ReadAsByteArrayAsync(token), WireJson.Options)!;
+                acceptedHandoff = body.HandoffId;
+                return Json(new RelayCloudHandoffAcceptanceV2("2.0", "RELAY_ACCEPTED", acceptedHandoff, eventItem.EventId,
+                    eventItem.CreatedAtUtc));
+            }
+
+            Assert.EndsWith("/application-receipt", path, StringComparison.Ordinal);
+            var envelope = await http.Content!.ReadAsByteArrayAsync(token);
+            Assert.Equal(signedEvidence, envelope);
+            var submission = Assert.IsType<RelayTargetReceiptSubmissionV2>(RelayTargetReceiptSubmissionV2.Decode(envelope));
+            var proof = Assert.IsType<RelayTargetReceiptV2>(RelayTargetProof.Verify(submission,
+                options.TargetReceiptSignerSha256!, new string('b', 64), DateTimeOffset.UtcNow));
+            cloudReports++;
+            return Json(new RelayTargetReceiptAcceptanceV2("2.0", "APPLICATION_RECEIPT_RECORDED", proof.EventId,
+                proof.ApplicationReceiptId, cloudAcceptance, WireJson.Sha256(envelope), WireJson.Utc(DateTimeOffset.UtcNow)));
+        }));
+        using var receiver = new HttpClient(new TestHandler(async (http, token) =>
+        {
+            if (http.Method == HttpMethod.Get)
+            {
+                Assert.Equal($"/api/v2/reference-relay/receipts/{eventItem.EventId:D}", http.RequestUri!.AbsolutePath);
+                return signedEvidence is null ? new HttpResponseMessage(HttpStatusCode.NotFound) : JsonBytes(signedEvidence);
+            }
+
+            targetPosts++;
+            sentAttempt = Guid.Parse(Header(http, "X-DeviceConnect-Attempt"));
+            sentKey = Header(http, "Idempotency-Key");
+            var bytes = await http.Content!.ReadAsByteArrayAsync(token);
+            Assert.Equal(representation, bytes);
+            await using var durable = new FileStream(Path.Combine(directory, "receiver-commit"), FileMode.CreateNew,
+                FileAccess.Write, FileShare.None);
+            await durable.WriteAsync(bytes, token);
+            durable.Flush(flushToDisk: true);
+            return Json(new RelayTargetTransportReceipt("2.0", "TRANSPORT_ACCEPTED", binding.RouteId, acceptedHandoff,
+                eventItem.EventId, sentAttempt, eventItem.RepresentationSha256), HttpStatusCode.Accepted);
+        }));
+
+        RelayInbox? journal = null;
+        var verifier = new ReferenceApplicationVerifier(options.TargetReceiptSignerSha256, new string('b', 64),
+            TimeProvider.System, id => journal?.ReadCloudAcceptedHandoff(id));
+        using (journal = Open(verifier))
+        {
+            var target = new ReferenceRestTarget(receiver, options);
+            var cloud = new ReferenceCloudRelay(cloudClient, options);
+            var reconciler = new ReferenceApplicationReconciliation(target, cloud, verifier);
+            var runner = new ReferenceRelayRunner(options, journal, cloud, target, reconciler, TimeProvider.System, _ => { });
+            Assert.True(await runner.RunCycleAsync(deadline.Token));
+            Assert.Equal(RelayEventState.TransportAccepted, journal.ReadStatus(eventItem.EventId)?.State);
+            Assert.Equal(0, cloudReports);
+            var evidence = new RelayTargetReceiptV2("2.0", binding.TenantId, binding.FacilityId, binding.RelayId,
+                binding.RouteId, binding.DestinationId, "1", acceptedHandoff, eventItem.EventId, eventItem.ResultId,
+                eventItem.Revision, eventItem.RepresentationSha256, sentAttempt, sentKey!, Guid.NewGuid(),
+                "APPLICATION_CONFIRMED", "fixture:receiver-commit", WireJson.Utc(DateTimeOffset.UtcNow));
+            signedEvidence = Sign(evidence with { HandoffId = Guid.NewGuid() }, signer);
+            Assert.True(await runner.RunCycleAsync(deadline.Token));
+            Assert.Equal(0, cloudReports);
+            signedEvidence = Sign(evidence, signer);
+            Assert.True(await runner.RunCycleAsync(deadline.Token));
+            Assert.Equal(RelayEventState.ApplicationConfirmed, journal.ReadStatus(eventItem.EventId)?.State);
+            Assert.Empty(journal.ReadPendingApplicationNotices());
+            Assert.Equal(1, cloudReports);
+            Assert.Equal(1, targetPosts);
+        }
+    }
+
+    [Fact]
+    public async Task ActualLoopbackTlsHonorsPinnedLeafAndDoesNotFollowRedirect()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var now = DateTimeOffset.UtcNow;
+        using var rootKey = RSA.Create(2048);
+        var caRequest = new CertificateRequest("CN=Synthetic target root", rootKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        using var ca = caRequest.CreateSelfSigned(now.AddDays(-1), now.AddDays(1));
+        using var server = Leaf(ca, now, clientAuth: false);
+        using var client = Leaf(ca, now, clientAuth: true);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.WebHost.ConfigureKestrel(k => k.Listen(IPAddress.Loopback, 0, l => l.UseHttps(https =>
+        {
+            https.ServerCertificate = server;
+            https.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+            https.ClientCertificateValidation = (presented, _, _) => presented.RawData.AsSpan().SequenceEqual(client.RawData);
+        })));
+        await using var host = builder.Build();
+        var unexpected = 0;
+        host.MapGet(ReferenceRelayOptions.TargetPath, () => Results.Redirect("/unexpected"));
+        host.MapGet("/unexpected", () =>
+        {
+            Interlocked.Increment(ref unexpected);
+            return Results.NoContent();
+        });
+        await host.StartAsync(timeout.Token);
+        var listening = host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();
+        var endpoint = new Uri(new Uri(listening), ReferenceRelayOptions.TargetPath);
+        using var approved = RelayHttps.Create(endpoint, ca, client, IPAddress.Loopback, WireJson.Sha256(server.RawData));
+        using var response = await approved.GetAsync(endpoint, timeout.Token);
+        Assert.Equal(HttpStatusCode.Found, response.StatusCode);
+        Assert.Equal(0, unexpected);
+        using var refused = RelayHttps.Create(endpoint, ca, client, IPAddress.Loopback, new string('f', 64));
+        await Assert.ThrowsAsync<HttpRequestException>(() => refused.GetAsync(endpoint, timeout.Token));
+    }
+
+    private static X509Certificate2 Leaf(X509Certificate2 ca, DateTimeOffset now, bool clientAuth)
+    {
+        using var key = RSA.Create(2048);
+        var enrollment = new CertificateRequest("CN=Synthetic TLS fixture", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        enrollment.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        enrollment.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        enrollment.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(
+            [new Oid(clientAuth ? "1.3.6.1.5.5.7.3.2" : "1.3.6.1.5.5.7.3.1")], true));
+        if (!clientAuth)
+        {
+            var host = new SubjectAlternativeNameBuilder();
+            host.AddIpAddress(IPAddress.Loopback);
+            enrollment.CertificateExtensions.Add(host.Build());
+        }
+        using var leaf = enrollment.Create(ca, now.AddHours(-1), now.AddHours(1), RandomNumberGenerator.GetBytes(16));
+        return leaf.CopyWithPrivateKey(key);
+    }
+
+    private static byte[] Sign(RelayTargetReceiptV2 receipt, X509Certificate2 signer)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(receipt, WireJson.Options);
+        var cms = new SignedCms(new ContentInfo(bytes), detached: true);
+        cms.ComputeSignature(new CmsSigner(SubjectIdentifierType.IssuerAndSerialNumber, signer)
+        {
+            DigestAlgorithm = new Oid("2.16.840.1.101.3.4.2.1"), IncludeOption = X509IncludeOption.EndCertOnly,
+        });
+        return new RelayTargetReceiptSubmissionV2(Convert.ToBase64String(bytes), Convert.ToBase64String(cms.Encode())).Encode();
+    }
+
+    private (CanonicalCaptureEventV2 Event, byte[] Body) Example()
+    {
+        var id = Guid.NewGuid();
+        var now = WireJson.Utc(DateTimeOffset.UtcNow);
+        var digest = WireJson.Sha256("fixture"u8);
+        var representation = new CanonicalCaptureV2("2.0", id, 1, "SYNTHETIC_CAPTURE",
+            new(Guid.NewGuid(), Guid.NewGuid(), 1, "1", digest, new("urn:fixture", "ORDER", "SYNTHETIC"), null),
+            new("REFERENCE_CAPTURE", [CanonicalCaptureObservationV2.ReferenceDecimal(1, "R", "RIGHT", "15.0"),
+                CanonicalCaptureObservationV2.ReferenceDecimal(2, "L", "LEFT", "16.00")]),
+            new(Guid.NewGuid(), Guid.NewGuid(), "FIXTURE", "FINAL", "UNSOLICITED", null, Guid.NewGuid(), Guid.NewGuid(),
+                Guid.NewGuid(), Guid.NewGuid(), "1", "1", digest, digest, Guid.NewGuid(), "2.0.0", digest, digest,
+                "2.0.0", digest, new("UNAVAILABLE", null, null), now, now),
+            new("TECHNICALLY_ELIGIBLE", Guid.NewGuid(), digest, Guid.NewGuid(), 1, Guid.NewGuid(), "FIXTURE_APPROVED", now));
+        var body = JsonSerializer.SerializeToUtf8Bytes(representation, WireJson.Options);
+        return (new("2.0", Guid.NewGuid(), binding.DestinationId, "1", "CAPTURE_RESULT_ELIGIBLE", id, 1,
+            WireJson.Sha256(body), $"/api/v2/results/{id:D}/revisions/1", now), body);
+    }
+
+    private static string Header(HttpRequestMessage request, string name) => request.Headers.GetValues(name).Single();
+
+    private ReferenceRelayOptions Options() => new("2.0", true, binding, new Uri("https://localhost:8445/"), new string('a', 64),
+        new Uri("https://localhost:8446" + ReferenceRelayOptions.TargetPath), "127.0.0.1", new string('b', 64),
+        new string('c', 64), WireJson.Utc(DateTimeOffset.UtcNow.AddHours(1)), directory);
+
+    private RelayInbox Open(IRelayApplicationEvidenceVerifier verifier) =>
+        new(Path.Combine(directory, "relay.sqlite"), binding, key, TimeProvider.System, verifier, minimumFreeBytes: 0);
+
+    private static HttpResponseMessage Json<T>(T value, HttpStatusCode status = HttpStatusCode.OK) =>
+        JsonBytes(JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options), status);
+
+    private static HttpResponseMessage JsonBytes(byte[] bytes, HttpStatusCode status = HttpStatusCode.OK) => new(status)
+    {
+        Content = new ByteArrayContent(bytes) { Headers = { ContentType = new MediaTypeHeaderValue("application/json") } },
+    };
+
+    public void Dispose() => Directory.Delete(directory, recursive: true);
+
+    private sealed class TestHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handle) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            handle(request, cancellationToken);
+    }
+}

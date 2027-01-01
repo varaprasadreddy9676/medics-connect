@@ -44,3 +44,46 @@ active key and five-minute skew before trusting the envelope. The independent
 consumer must still store stable event/revision identity and reject conflicting
 replays. Application receipt requires a separate authenticated interface.
 V1 retains its original byte format.
+
+## Target-signed application receipts
+
+Migration 017 records an application decision only when the independent target
+signs the exact scoped handoff. Trusted provisioning inserts one active target
+signing certificate SHA-256 and target ID in `dc.relay_target_signer` for each
+route. The relay does not receive the private key. The leaf certificate must
+declare end-entity basic constraints and digital-signature key usage. TLS
+client, TLS server and any-purpose EKUs are refused. The embedded certificate
+must match the exact DER fingerprint in the active grant. A signer that uses
+the presented relay mTLS public key is refused even if its certificate differs.
+Revocation is checked in PostgreSQL and held stable through commit. No external
+PKI or certificate download supplies approval. [SignedCms detached verification](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.pkcs.signedcms.checksignature?view=windowsdesktop-10.0)
+
+The target signs the exact UTF-8 `RelayTargetReceiptV2` JSON with detached DER
+CMS, one embedded signer and SHA-256. It binds tenant, facility, relay, route,
+destination, grant epoch, handoff, event, result, revision, representation
+digest, attempt, target idempotency key and application receipt ID. The outcome
+is `APPLICATION_CONFIRMED` or `APPLICATION_REJECTED`, with a bounded external
+reference and millisecond UTC observation time. The signed time must be at or
+after the cloud handoff and within the certificate and signer grant validity.
+[Receipt, submission and acceptance schemas](../../contracts/jsonschema/relay-target-receipt.v2.schema.json)
+
+The relay posts the original canonical `RelayTargetReceiptSubmissionV2` bytes
+as application/json to
+`POST /api/v2/relay/routes/{routeId}/events/{eventId}/application-receipt`.
+The wrapper has `bodyBase64` and `signatureBase64` properties in that order,
+using standard Base64 in a compact JSON object without whitespace or escaped
+plus signs. The shared wrapper encoder produces the exact request bytes. The
+response returns their SHA-256. The relay retains these bytes
+for replay. A first durable commit returns HTTP 201 and
+`APPLICATION_RECEIPT_RECORDED` with a cloud acceptance ID, original event and
+application receipt IDs, exact evidence hash and UTC recording time. Exact
+replay returns HTTP 200 with the same values. A changed receipt for a committed
+event returns HTTP 409. Expired or revoked authorization refuses subsequent
+submissions and retains receipts already committed.
+
+HTTP 202 from local delivery, HL7 transport ACKs and the relay's own handoff
+cannot create this application record. The receiving application must make its
+own durable outcome available as signed evidence. A synthetic PostgreSQL smoke
+covers the proof, exact handoff join, concurrent replay, conflict and revocation.
+It runs with `./tests/RelayApplication.Smoke/test-relay-application.sh` after the
+Release build in the Build 04 verification batch.

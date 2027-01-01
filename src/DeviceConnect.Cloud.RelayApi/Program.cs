@@ -115,6 +115,7 @@ routes.MapPost("/events/{eventId}/handoff", async (HttpContext http, RelayStore 
         ? await store.HandoffAsync(Fingerprint(http), Guid.Parse(routeId), Guid.Parse(eventId), body, ct)
         : RelayStore.Problem(400, "RELAY_INVALID_HANDOFF");
 });
+routes.MapRelayApplicationReceipts(Fingerprint);
 await app.RunAsync();
 
 static string Fingerprint(HttpContext http) => http.Connection.ClientCertificate is { } client
