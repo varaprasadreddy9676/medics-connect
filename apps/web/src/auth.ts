@@ -14,6 +14,7 @@ export type RuntimeConfig = {
   directDeliveryStatus?: boolean
   relayStatus?: boolean
   maxPendingAgeSeconds?: number
+  maxDeliveryAgeSeconds?: number
 }
 
 export async function configure(): Promise<{ auth: Keycloak; config: RuntimeConfig }> {
@@ -25,8 +26,8 @@ export async function configure(): Promise<{ auth: Keycloak; config: RuntimeConf
       !/^[A-Za-z0-9._-]{1,64}$/.test(config.realm) || !/^[A-Za-z0-9._-]{1,100}$/.test(config.clientId)) {
     throw new Error('Console identity configuration is invalid.')
   }
-  const ageLimit = config.maxPendingAgeSeconds
-  if (ageLimit !== undefined && (!Number.isSafeInteger(ageLimit) || ageLimit < 1 || ageLimit > 86400))
+  if ([config.maxPendingAgeSeconds, config.maxDeliveryAgeSeconds].some(
+    limit => limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 86400)))
     throw new Error('Console alert configuration is invalid.')
   const auth = new Keycloak({ url: authority.href, realm: config.realm, clientId: config.clientId })
   await auth.init({ pkceMethod: 'S256', checkLoginIframe: false, responseMode: 'query' })

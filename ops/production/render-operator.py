@@ -66,10 +66,12 @@ def configurations(args):
         facilityId=str(facility), captureReview=args.capture_review, relayStatus=args.relay_status,
         directDeliveryStatus=args.direct_delivery_status,
     )
-    if args.max_pending_age_seconds is not None:
-        if not 1 <= args.max_pending_age_seconds <= 86400:
-            raise ValueError("The acquisition alert threshold must be between 1 and 86400 seconds.")
-        config["maxPendingAgeSeconds"] = args.max_pending_age_seconds
+    for name, limit in (("maxPendingAgeSeconds", args.max_pending_age_seconds),
+                        ("maxDeliveryAgeSeconds", args.max_delivery_age_seconds)):
+        if limit is not None:
+            if not 1 <= limit <= 86400:
+                raise ValueError("Each alert threshold must be between 1 and 86400 seconds.")
+            config[name] = limit
     routes = [
         location("= /api/v1/operations/health", "GET"),
         location("= /api/v1/review-items", "GET"),
@@ -113,6 +115,7 @@ def main():
     parser.add_argument("--relay-status", action="store_true")
     parser.add_argument("--direct-delivery-status", action="store_true")
     parser.add_argument("--max-pending-age-seconds", type=int)
+    parser.add_argument("--max-delivery-age-seconds", type=int)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:

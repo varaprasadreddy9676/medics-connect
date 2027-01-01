@@ -6,9 +6,10 @@ import { operationAlerts } from './operationAlerts'
 
 const numbers = new Intl.NumberFormat()
 
-export default function Overview({ api, maxPendingAgeSeconds, directDeliveryExpected }: {
+export default function Overview({ api, maxPendingAgeSeconds, maxDeliveryAgeSeconds, directDeliveryExpected }: {
   api: Api
   maxPendingAgeSeconds?: number
+  maxDeliveryAgeSeconds?: number
   directDeliveryExpected?: boolean
 }) {
   const health = useQuery({
@@ -17,7 +18,7 @@ export default function Overview({ api, maxPendingAgeSeconds, directDeliveryExpe
     refetchInterval: 30_000,
   })
   const snapshot = health.data
-  const alerts = snapshot ? operationAlerts(snapshot, maxPendingAgeSeconds) : []
+  const alerts = snapshot ? operationAlerts(snapshot, maxPendingAgeSeconds, maxDeliveryAgeSeconds) : []
   return <>
     <div className="page-actions">
       <p>{snapshot ? `Updated ${timestamp(snapshot.observedAtUtc)}` : 'Facility acquisition and delivery status'}</p>
@@ -97,5 +98,7 @@ function CountSection({ title, group, empty }: { title: string; group?: Operatio
       <ul className="status-list">{group.counts.map(item => <li key={item.state}>
         <span>{stateLabel(item.state)}</span><strong>{numbers.format(item.count)}</strong>
       </li>)}</ul>}
+    {group?.availability === 'AVAILABLE' && group.oldestPendingAgeSeconds !== undefined &&
+      <p>Oldest awaiting confirmation · {numbers.format(group.oldestPendingAgeSeconds)} seconds</p>}
   </section>
 }

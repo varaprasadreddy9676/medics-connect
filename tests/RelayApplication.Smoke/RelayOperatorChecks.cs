@@ -39,6 +39,10 @@ internal sealed class RelayOperatorChecks(NpgsqlDataSource dataSource, Guid faci
         AssertCount("captureCommands", "REQUESTED");
         AssertCount("capturePolicy", "HELD");
         AssertCount("relayOutcomes", relayState);
+        var relay = payload.GetProperty("relayOutcomes");
+        var hasPendingAge = relay.TryGetProperty("oldestPendingAgeSeconds", out var relayAge);
+        Verify(relayState == "APPLICATION_CONFIRMED" ? !hasPendingAge : hasPendingAge && relayAge.GetInt64() >= 0,
+            "only an unconfirmed relay event has a pending age");
         Verify((await control.ScopedAsync(actor, "ops:read", "HUMAN", (tx, p) => ReviewStore.OperationalHealthAsync(tx, p, ct), ct)).Status == 403,
             "relay details scope cannot read the operations aggregate");
 

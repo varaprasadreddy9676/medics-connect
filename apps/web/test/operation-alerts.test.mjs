@@ -61,3 +61,19 @@ test('reports V2 parser backlog and holds independently of V1 and hides unavaila
   data.captureAcquisition.availability = 'LIMIT_EXCEEDED'
   assert.deepEqual(operationAlerts(data, 300), [])
 })
+
+test('uses a separate overdue-confirmation threshold and only reports measured delivery ages', () => {
+  const data = snapshot()
+  data.directDelivery = { availability: 'AVAILABLE', counts: [], oldestPendingAgeSeconds: 600 }
+  data.relayOutcomes = { availability: 'LIMIT_EXCEEDED', counts: [], oldestPendingAgeSeconds: 900 }
+  assert.deepEqual(operationAlerts(data), [])
+  assert.deepEqual(operationAlerts(data, undefined, 601), [])
+  assert.deepEqual(operationAlerts(data, undefined, 600).map(({ id, count }) => [id, count]), [
+    ['direct-delivery-backlog', 600],
+  ])
+  data.relayOutcomes.availability = 'AVAILABLE'
+  delete data.directDelivery.oldestPendingAgeSeconds
+  assert.deepEqual(operationAlerts(data, undefined, 600).map(({ id, count }) => [id, count]), [
+    ['relay-delivery-backlog', 900],
+  ])
+})

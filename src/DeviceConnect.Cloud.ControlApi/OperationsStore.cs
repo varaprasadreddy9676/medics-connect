@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json.Serialization;
 using DeviceConnect.Contracts;
 using Npgsql;
 
@@ -53,9 +54,9 @@ internal sealed partial class ReviewStore
                 WHEN handoff.handoff_id IS NULL THEN 'AWAITING_HANDOFF'
                 WHEN application.outcome IN ('APPLICATION_CONFIRMED','APPLICATION_REJECTED') THEN application.outcome
                 ELSE 'HANDOFF_DURABLE_AWAITING_APPLICATION'
-            END AS state
+            END AS state, CASE WHEN application.outcome IS NULL THEN scoped_events.created_at END AS pending_since
             FROM (
-                SELECT r.tenant_id,r.facility_id,r.route_id,r.destination_id,e.event_id
+                SELECT r.tenant_id,r.facility_id,r.route_id,r.destination_id,e.event_id,e.created_at
                 FROM dc.relay_route r JOIN dc.capture_result_event e USING (tenant_id,facility_id,destination_id)
                 WHERE r.tenant_id=@tenant AND r.facility_id=@facility AND r.enabled LIMIT 10001
             ) scoped_events
@@ -66,14 +67,18 @@ internal sealed partial class ReviewStore
                 (handoff.tenant_id,handoff.facility_id,handoff.route_id,handoff.destination_id,
                  handoff.event_id,handoff.handoff_id,handoff.grant_epoch,handoff.relay_id)
             """, [("dc.relay_route", "tenant_id facility_id route_id destination_id enabled"),
-                ("dc.capture_result_event", "tenant_id facility_id destination_id event_id"),
+                ("dc.capture_result_event", "tenant_id facility_id destination_id event_id created_at"),
                 ("dc.relay_handoff", "tenant_id facility_id route_id destination_id event_id handoff_id grant_epoch relay_id"),
-                ("dc.relay_application_receipt", "tenant_id facility_id route_id destination_id event_id handoff_id grant_epoch relay_id outcome")], ct);
+                ("dc.relay_application_receipt", "tenant_id facility_id route_id destination_id event_id handoff_id grant_epoch relay_id outcome")], ct,
+            includePendingAge: true);
 
         var directDelivery = await ScopedCountsAsync(tx, p, """
-            SELECT state FROM dc.capture_direct_delivery
-            WHERE tenant_id=@tenant AND facility_id=@facility LIMIT 10001
-            """, [("dc.capture_direct_delivery", "tenant_id facility_id state")], ct);
+            SELECT q.state, CASE WHEN q.state IN ('PENDING','LEASED','TRANSPORT_ACCEPTED') THEN e.created_at END AS pending_since
+            FROM dc.capture_direct_delivery q
+            JOIN dc.capture_result_event e USING (tenant_id,facility_id,destination_id,event_id)
+            WHERE q.tenant_id=@tenant AND q.facility_id=@facility LIMIT 10001
+            """, [("dc.capture_direct_delivery", "tenant_id facility_id destination_id event_id state"),
+                ("dc.capture_result_event", "tenant_id facility_id destination_id event_id created_at")], ct, includePendingAge: true);
 
         var observedAt = await ServerTimeAsync(tx, ct);
         var oldestAge = ingest.Oldest is { } oldest
@@ -129,26 +134,31 @@ internal sealed partial class ReviewStore
     }
 
     private static async Task<OperationalCountGroup> ScopedCountsAsync(NpgsqlTransaction tx, Principal principal,
-        string sourceSql, (string Table, string Columns)[] sources, CancellationToken ct)
+        string sourceSql, (string Table, string Columns)[] sources, CancellationToken ct, bool includePendingAge = false)
     {
         if (!await CanReadOperationSourcesAsync(tx, sources, ct))
             return new("UNAVAILABLE", []);
 
         // The SQL source is an internal fixed query, never user input. An incomplete group is never reported as a count.
+        var pendingAge = includePendingAge
+            ? "floor(extract(epoch FROM statement_timestamp()-min(pending_since)))::bigint"
+            : "NULL::bigint";
         var rows = await Rows(tx, $"""
             WITH bounded AS MATERIALIZED ({sourceSql}),
                  states AS (SELECT state,count(*) amount FROM bounded WHERE state IS NOT NULL GROUP BY state)
-            SELECT totals.sample_size, states.state, states.amount
-            FROM (SELECT count(*) sample_size FROM bounded) totals LEFT JOIN states ON true
+            SELECT totals.sample_size, states.state, states.amount, totals.oldest_age
+            FROM (SELECT count(*) sample_size, {pendingAge} oldest_age FROM bounded) totals LEFT JOIN states ON true
             ORDER BY states.state
             """, row => (Size: row.GetInt64(0), Count: row.IsDBNull(1) ? null :
-                new OperationalStateCount(row.GetString(1), row.GetInt64(2))), ct, Scope(principal));
+                new OperationalStateCount(row.GetString(1), row.GetInt64(2)),
+                Age: row.IsDBNull(3) ? (long?)null : Math.Max(0, row.GetInt64(3))), ct, Scope(principal));
         return rows[0].Size > 10_000 ? new("LIMIT_EXCEEDED", []) :
-            new("AVAILABLE", rows.Select(row => row.Count).OfType<OperationalStateCount>().ToArray());
+            new("AVAILABLE", rows.Select(row => row.Count).OfType<OperationalStateCount>().ToArray(), rows[0].Age);
     }
 
     private sealed record CaptureAcquisitionHealth(string Availability, long? Pending, long? Leased,
         long? Held, long? OldestPendingAgeSeconds);
-    private sealed record OperationalCountGroup(string Availability, OperationalStateCount[] Counts);
+    private sealed record OperationalCountGroup(string Availability, OperationalStateCount[] Counts,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? OldestPendingAgeSeconds = null);
     private sealed record OperationalStateCount(string State, long Count);
 }

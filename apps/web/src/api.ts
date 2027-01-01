@@ -51,6 +51,7 @@ export type Api = ReturnType<typeof createApi>
 export type OperationsCountGroup = {
   availability: 'AVAILABLE' | 'UNAVAILABLE' | 'LIMIT_EXCEEDED'
   counts: { state: string; count: number }[]
+  oldestPendingAgeSeconds?: number
 }
 export type FacilityHealth = {
   facilityId: string

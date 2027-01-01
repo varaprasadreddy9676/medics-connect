@@ -3,13 +3,17 @@ import type { FacilityHealth } from '../api'
 const count = (items: FacilityHealth['delivery'], state: string) =>
   items.find(item => item.state === state)?.count ?? 0
 
-export function operationAlerts(snapshot: FacilityHealth, maxPendingAgeSeconds?: number) {
+export function operationAlerts(snapshot: FacilityHealth, maxPendingAgeSeconds?: number, maxDeliveryAgeSeconds?: number) {
   const captureAcquisition = snapshot.captureAcquisition?.availability === 'AVAILABLE' ? snapshot.captureAcquisition : null
   const captureAge = captureAcquisition?.oldestPendingAgeSeconds ?? null
   const capture = snapshot.captureCommands
   const relay = snapshot.relayOutcomes
   const direct = snapshot.directDelivery
   const directCounts = direct?.availability === 'AVAILABLE' ? direct.counts : []
+  const overdueDelivery = (group: FacilityHealth['directDelivery']) => {
+    const age = group?.availability === 'AVAILABLE' ? group.oldestPendingAgeSeconds : undefined
+    return age !== undefined && maxDeliveryAgeSeconds !== undefined && age >= maxDeliveryAgeSeconds ? age : 0
+  }
   const pendingAge = snapshot.acquisition.oldestPendingAgeSeconds
   return [
     { id: 'acquisition-backlog', severity: 'warning', count: pendingAge !== null &&
@@ -31,6 +35,10 @@ export function operationAlerts(snapshot: FacilityHealth, maxPendingAgeSeconds?:
     { id: 'capture-uncertain', severity: 'error', count: capture?.availability === 'AVAILABLE'
       ? count(capture.counts, 'UNCERTAIN') : 0,
       message: 'V2 capture outcomes are uncertain. Verify the instrument and HIS session before requesting capture again.' },
+    { id: 'direct-delivery-backlog', severity: 'warning', count: overdueDelivery(direct),
+      message: 'Seconds since the oldest unconfirmed direct HIS delivery. Check the route and receiving application.' },
+    { id: 'relay-delivery-backlog', severity: 'warning', count: overdueDelivery(relay),
+      message: 'Seconds since the oldest unconfirmed relay delivery. Check handoff and the receiving application.' },
     { id: 'direct-delivery-uncertain', severity: 'error', count: count(directCounts, 'UNCERTAIN'),
       message: 'Direct HIS delivery outcomes are uncertain. Reconcile the receiving application before any retry.' },
     { id: 'direct-delivery-stopped', severity: 'error', count: count(directCounts, 'DEAD_LETTER'),

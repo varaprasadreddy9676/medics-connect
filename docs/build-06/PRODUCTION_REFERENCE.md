@@ -399,7 +399,10 @@ counts are available. These are current facility console observations. Use
 `--max-pending-age-seconds` with the approved pilot threshold to warn when
 the oldest pending or processing V1 acquisition or V2 capture reaches that
 age. The V2 parser summary shows pending, processing and held records
-separately, without counting completed history. Verify with a synthetic hold and stalled
+separately, without counting completed history. Set `--max-delivery-age-seconds`
+separately for the oldest unconfirmed V2 delivery. The direct view measures
+pending or in-flight events. The relay view also covers events awaiting
+handoff. Terminal receipts and unavailable counts do not trigger this alert. Verify with a synthetic hold and stalled
 delivery, confirm the console updates within its refresh interval, and verify
 that unavailable source counts are shown as unavailable. An uncertain outcome
 requires reconciliation with the receiving application before any retry.
