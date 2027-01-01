@@ -62,10 +62,13 @@ EXE. Treat each version directory as a separate candidate.
 Run the installer check on a fresh disposable Windows x64 VM or PC. Keep
 upgrade validation separate from any workstation holding live data. Pass the
 signed original and a newer signed build to exercise upgrade, repair,
-uninstall and reinstall with an exact synthetic retention marker.
+uninstall and reinstall with an exact synthetic retention marker. Keep
+each EXE in its release folder with the MSI and manifest. The check compares
+both artifacts with the manifest and independently verifies their trusted
+signatures before starting either installer.
 
 ```powershell
-./scripts/test-windows-installer.ps1 -DisposableWindowsHost -Interactive `
+./scripts/test-windows-installer.ps1 -DisposableWindowsHost -Interactive -RequireCandidateManifest `
   -Setup ./artifacts/windows/installer/0.2.0/DeviceConnectSetup.exe `
   -ExpectedVersion 0.2.0 -ExpectedSignerThumbprint $SignerThumbprint `
   -UpgradeSetup ./artifacts/windows/installer/0.2.1/DeviceConnectSetup.exe `

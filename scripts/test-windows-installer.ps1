@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory)]
     [switch]$DisposableWindowsHost,
     [switch]$Interactive,
+    [switch]$RequireCandidateManifest,
     [ValidatePattern('^[a-fA-F0-9]{40}$')]
     [string]$ExpectedSignerThumbprint,
     [ValidatePattern('^\d{1,3}\.\d{1,3}\.\d{1,5}$')]
@@ -27,31 +28,73 @@ if ($Interactive) {
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
 }
-function Get-AuthorizedSetup {
+function Confirm-ArtifactSignature {
     param([Parameter(Mandatory)][string]$Path)
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or
+        $signature.SignerCertificate.Thumbprint -ine $ExpectedSignerThumbprint) {
+        throw "The signature for $([IO.Path]::GetFileName($Path)) did not match the authorized trusted signer."
+    }
+}
+
+function Confirm-CandidateManifest {
+    param([Parameter(Mandatory)][string]$SetupPath, [Parameter(Mandatory)][string]$Version)
+
+    $folder = Split-Path -Parent $SetupPath
+    $manifestPath = Join-Path $folder 'installer-manifest.json'
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+    if ($manifest -isnot [System.Collections.IDictionary] -or $manifest['platform'] -cne 'win-x64' -or
+        $manifest['channel'] -cne 'pilot-candidate' -or $manifest['version'] -cne $Version -or
+        $manifest['artifacts'] -isnot [array] -or $manifest['artifacts'].Count -ne 2 -or
+        [IO.Path]::GetFileName($SetupPath) -ine 'DeviceConnectSetup.exe') {
+        throw 'Choose an unmodified Windows x64 pilot release folder for the selected version.'
+    }
+
+    foreach ($name in @('DeviceConnect.msi', 'DeviceConnectSetup.exe')) {
+        $entries = @($manifest['artifacts'] | Where-Object {
+            $_ -is [System.Collections.IDictionary] -and $_['file'] -ceq $name
+        })
+        if ($entries.Count -ne 1) { throw "The installer manifest must list $name exactly once." }
+        $entry = $entries[0]
+        $artifactPath = Join-Path $folder $name
+        $artifact = Get-Item -LiteralPath $artifactPath
+        if ($artifact -isnot [IO.FileInfo] -or $entry['authenticodeStatus'] -cne 'Valid' -or
+            $entry['signerThumbprint'] -ine $ExpectedSignerThumbprint -or
+            $entry['byteLength'] -ne $artifact.Length -or
+            $entry['sha256'] -ine (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash) {
+            throw "The installer manifest does not match $name."
+        }
+        Confirm-ArtifactSignature -Path $artifactPath
+    }
+}
+
+function Get-AuthorizedSetup {
+    param([Parameter(Mandatory)][string]$Path, [string]$Version)
     $fullPath = (Resolve-Path -LiteralPath $Path).Path
     if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf) -or
         [IO.Path]::GetExtension($fullPath) -ine '.exe') {
         throw 'Select a Device Connect Setup EXE.'
     }
-    if ($ExpectedSignerThumbprint) {
-        $signature = Get-AuthenticodeSignature -LiteralPath $fullPath
-        if ($signature.Status -ne 'Valid' -or -not $signature.SignerCertificate -or
-            $signature.SignerCertificate.Thumbprint -ine $ExpectedSignerThumbprint) {
-            throw 'The installer signature did not match the authorized trusted signer.'
-        }
+    if ($RequireCandidateManifest) {
+        Confirm-CandidateManifest -SetupPath $fullPath -Version $Version
+    }
+    elseif ($ExpectedSignerThumbprint) {
+        Confirm-ArtifactSignature -Path $fullPath
     }
     return $fullPath
 }
 
-$setupPath = Get-AuthorizedSetup -Path $Setup
+if ($RequireCandidateManifest -and (-not $ExpectedVersion -or -not $ExpectedSignerThumbprint)) {
+    throw 'Candidate manifest verification requires the explicit installer version and trusted signer thumbprint.'
+}
+$setupPath = Get-AuthorizedSetup -Path $Setup -Version $ExpectedVersion
 $upgradePath = $null
 if ($UpgradeSetup -or $UpgradeVersion) {
     if (-not $UpgradeSetup -or -not $UpgradeVersion -or -not $ExpectedVersion -or
         [version]$UpgradeVersion -le [version]$ExpectedVersion) {
         throw 'Upgrade validation requires an explicit baseline version and a strictly newer Setup EXE and version.'
     }
-    $upgradePath = Get-AuthorizedSetup -Path $UpgradeSetup
+    $upgradePath = Get-AuthorizedSetup -Path $UpgradeSetup -Version $UpgradeVersion
     if ($upgradePath -ieq $setupPath -or
         (Get-FileHash -LiteralPath $upgradePath -Algorithm SHA256).Hash -eq
         (Get-FileHash -LiteralPath $setupPath -Algorithm SHA256).Hash) {
