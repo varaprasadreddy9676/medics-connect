@@ -23,7 +23,7 @@ if phase is not None:
         FILES = (*FILES, "022_capture_correction_assertion.sql")
     if selection == ["--build-04-correction-publication"]:
         FILES = (*FILES, "022_capture_correction_assertion.sql", "024_capture_direct_route.sql",
-                 "028_capture_correction_publication.sql")
+                 "028_capture_correction_publication.sql", "029_capture_correction_route_lock.sql")
     if selection[0] in {"--build-04-his-capture", "--build-04-his-direct", "--build-04-his-artifact"}:
         FILES = (*FILES, "023_capture_operator_cancel.sql")
     if selection == ["--build-04-his-direct"]:

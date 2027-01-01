@@ -42,6 +42,11 @@
           "SQLitePCLRaw.core": "2.1.14"
         }
       },
+      "System.Security.Cryptography.Pkcs": {
+        "type": "Transitive",
+        "resolved": "10.0.16",
+        "contentHash": "gRnExUQuTqqhqKjmluyrH+oALicoAA+2wXWgT4zEIwOdLkNdcZwnUh4nEjyNh1HjhFEQLDwA2fCibQaNbMPKag=="
+      },
       "Microsoft.TestPlatform.ObjectModel": {
         "type": "Transitive",
         "resolved": "18.13.0",
@@ -133,12 +138,28 @@
       "deviceconnect.contracts": {
         "type": "Project"
       },
+      "deviceconnect.consumer.relayreference": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )",
+          "DeviceConnect.Relay.Receipts": "[1.0.0, )",
+          "Microsoft.Data.Sqlite.Core": "[10.0.16, )",
+          "SQLitePCLRaw.bundle_e_sqlite3": "[3.0.5, )"
+        }
+      },
       "deviceconnect.relay.core": {
         "type": "Project",
         "dependencies": {
           "DeviceConnect.Contracts": "[1.0.0, )",
           "Microsoft.Data.Sqlite.Core": "[10.0.16, )",
           "SQLitePCLRaw.bundle_e_sqlite3": "[3.0.5, )"
+        }
+      },
+      "deviceconnect.relay.receipts": {
+        "type": "Project",
+        "dependencies": {
+          "DeviceConnect.Contracts": "[1.0.0, )",
+          "System.Security.Cryptography.Pkcs": "[10.0.16, )"
         }
       }
     }

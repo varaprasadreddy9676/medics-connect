@@ -73,7 +73,7 @@ try {
   assert.match(response.headers()['content-security-policy'], /frame-ancestors 'none'/);
 
   if (mode === 'probe') {
-    await page.getByRole('status').getByText('Waiting for an approved result.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('status').innerText(), 'Waiting for an approved result.');
     assert.equal(await page.getByRole('link', { name: 'Approved result', exact: true }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Save result', exact: true }).count(), 0);
   } else {
@@ -104,6 +104,8 @@ try {
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'Save result', exact: true }).waitFor();
+    const saveToken = await hidden.inputValue();
+    assert.ok(saveToken);
     const saved = page.waitForResponse(item => item.url() === saveUrl && item.request().method() === 'POST');
     await page.getByRole('button', { name: 'Save result', exact: true }).click();
     const saveResponse = await saved;
@@ -114,7 +116,7 @@ try {
     assert.match(receipt, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
 
     const replay = await context.request.post(saveUrl, {
-      headers: { Origin: origin }, form: { [tokenName]: token }, maxRedirects: 0,
+      headers: { Origin: origin }, form: { [tokenName]: saveToken }, maxRedirects: 0,
     });
     assert.equal(replay.status(), 303);
     await page.reload({ waitUntil: 'domcontentloaded' });

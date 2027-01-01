@@ -85,7 +85,7 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
             throw new InvalidOperationException("V2 scoped technical review exposed an unauthorized resource.");
     }
 
-    public async Task AssertCanonicalFeedAsync(Guid firstRaw)
+    public async Task AssertCanonicalFeedAsync(Guid firstRaw, bool includesCorrection)
     {
         var consumer = new TokenActor(TokenIssuer, Consumer, ["results:read"], scope.FacilityId);
         Task<Reply> Feed(TokenActor identity, long after, int limit) => store.ScopedAsync(identity, "results:read",
@@ -101,8 +101,9 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
 
         var tailPage = await Feed(consumer, 1, 10);
         var tail = tailPage.Payload?.Deserialize<CanonicalCaptureFeedV2>(WireJson.Options);
-        if (tailPage.Status != 200 || tail is not { Items: [var second, var third], HasMore: false, NextCursor: "3" } ||
-            second.Cursor != "2" || third.Cursor != "3")
+        var expectedCursors = includesCorrection ? new[] { "2", "3", "4" } : new[] { "2", "3" };
+        if (tailPage.Status != 200 || tail is not { HasMore: false } ||
+            tail.NextCursor != expectedCursors[^1] || !tail.Items.Select(eventItem => eventItem.Cursor).SequenceEqual(expectedCursors))
             throw new InvalidOperationException("Canonical cursor skipped or duplicated an eligible event.");
 
         var reply = await Result(consumer, first.ResultId, first.Revision);
@@ -111,9 +112,22 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
         if (reply.Status != 200 || WireJson.Sha256(bytes) != first.RepresentationSha256 ||
             canonical is not { Revision: 1, Source.Status: "FINAL", Decision.Disposition: "TECHNICALLY_ELIGIBLE" } ||
             canonical.Source.RawId != firstRaw || canonical.Panel.Observations[1].ValueOriginal != "16.00" ||
-            canonical.Panel.Observations[1].DecimalScale != 2 || canonical.Panel.Observations[1].UnitOriginal is not null ||
-            (await Result(consumer, first.ResultId, 2)).Status != 404)
+            canonical.Panel.Observations[1].DecimalScale != 2 || canonical.Panel.Observations[1].UnitOriginal is not null)
             throw new InvalidOperationException("Canonical result lost original values, provenance, or exact revision.");
+
+        var correctedReply = await Result(consumer, first.ResultId, 2);
+        if (includesCorrection)
+        {
+            var correctedEvent = tail.Items[0];
+            if (correctedReply.Status != 200 || correctedReply.ExactBody is not { } correctedBytes ||
+                correctedEvent.EventType != CanonicalCaptureEventV2.CorrectedEventType ||
+                correctedEvent.ReadDeliverableRepresentation(correctedBytes) is not { Correction: { } lineage } ||
+                correctedEvent.ResultId != first.ResultId || lineage.PredecessorEventId != first.EventId ||
+                lineage.PredecessorRepresentationSha256 != first.RepresentationSha256)
+                throw new InvalidOperationException("The corrected feed event did not resolve to the exact linked revision.");
+        }
+        else if (correctedReply.Status != 404)
+            throw new InvalidOperationException("An unpublished correction was visible to the destination.");
 
         var foreign = consumer with { Facility = _foreign.FacilityId };
         var foreignFeed = await Feed(foreign, 0, 10);

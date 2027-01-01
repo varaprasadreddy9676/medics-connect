@@ -30,7 +30,6 @@ internal sealed partial class ReviewStore
             SELECT approver_id,assertion_sha256,reason,result_id,event_id,cursor,published_at
             FROM dc.capture_correction_publication
             WHERE tenant_id=@tenant AND facility_id=@facility AND assertion_id=@assertion
-            FOR SHARE
             """, r => (Actor: r.GetGuid(0), Digest: r.GetString(1), Reason: r.GetString(2),
                 Result: r.GetGuid(3), Event: r.GetGuid(4), Cursor: r.GetInt64(5), At: r.GetDateTime(6)), ct,
             Scope(principal, ("assertion", assertionId)))).SingleOrDefault();
@@ -50,7 +49,7 @@ internal sealed partial class ReviewStore
             WHERE a.tenant_id=@tenant AND a.facility_id=@facility AND a.assertion_id=@assertion
                 AND a.request_sha256=@digest AND i.current_state='ACTIVE' AND i.current_version=a.context_version
                 AND i.correlation_sha256=a.correlation_sha256 AND i.issuer=a.issuer
-            FOR SHARE OF a,i
+            FOR SHARE OF i
             """, r => r.GetGuid(0), ct, Scope(principal, ("assertion", assertionId), ("digest", assertion.Digest)))).Count == 1;
         if (!currentAssertion)
             return Reply.Error(409, "CAPTURE_CORRECTION_ASSERTION_STALE");
@@ -74,9 +73,6 @@ internal sealed partial class ReviewStore
                 (raw.tenant_id,raw.facility_id,raw.raw_id) = (c.tenant_id,c.facility_id,c.raw_id)
             JOIN dc.raw_evidence_identity lane ON
                 (lane.tenant_id,lane.facility_id,lane.raw_id) = (raw.tenant_id,raw.facility_id,raw.raw_id)
-            JOIN dc.context_issuance_version version ON
-                (version.tenant_id,version.facility_id,version.context_id,version.version) =
-                (a.tenant_id,a.facility_id,a.context_id,a.context_version)
             JOIN dc.capture_parse_profile profile ON
                 (profile.tenant_id,profile.facility_id,profile.profile_lock) =
                 (lane.tenant_id,lane.facility_id,lane.profile_lock)
@@ -86,7 +82,6 @@ internal sealed partial class ReviewStore
             WHERE a.tenant_id=@tenant AND a.facility_id=@facility AND a.assertion_id=@assertion
                 AND a.raw_id=@raw AND a.attempt_id=@attempt AND a.payload_sha256=@payload
                 AND a.candidate_sha256=c.output_sha256 AND a.candidate_sha256=@candidate
-                AND a.source_evidence_sha256=version.source_evidence_sha256
                 AND c.source_status='CORRECTED' AND c.mode='UNSOLICITED'
                 AND job.state='HELD' AND job.outcome_code='SOURCE_REVISION_REVIEW_REQUIRED'
                 AND job.candidate_attempt_id=c.attempt_id
@@ -133,12 +128,6 @@ internal sealed partial class ReviewStore
                 (revision.tenant_id,revision.facility_id,revision.destination_id,revision.result_id,revision.revision,
                     revision.representation_sha256) =
                 (a.tenant_id,a.facility_id,a.destination_id,a.result_id,a.revision,a.representation_sha256)
-            JOIN dc.relay_route relay ON
-                (relay.tenant_id,relay.facility_id,relay.route_id,relay.destination_id) =
-                (a.tenant_id,a.facility_id,a.route_id,a.destination_id)
-            JOIN dc.destination destination ON
-                (destination.tenant_id,destination.facility_id,destination.destination_id) =
-                (a.tenant_id,a.facility_id,a.destination_id)
             JOIN dc.capture_technical_outcome original ON
                 (original.tenant_id,original.facility_id,original.raw_id,original.evaluation_id) =
                 (revision.tenant_id,revision.facility_id,revision.raw_id,revision.evaluation_id)
@@ -152,10 +141,7 @@ internal sealed partial class ReviewStore
                 AND signed_receipt.cloud_acceptance_id=a.cloud_acceptance_id
                 AND signed_receipt.evidence_sha256=a.application_evidence_sha256
                 AND predecessor_event.cursor>0 AND revision.correction_assertion_id IS NULL
-                AND relay.enabled AND relay.capture_transport='PRIVATE_RELAY'
-                AND destination.enabled AND destination.idempotent AND destination.capture_transport='PRIVATE_RELAY'
                 AND original.disposition='ELIGIBLE'
-            FOR SHARE OF a,signed_receipt,predecessor_event,revision,relay,destination,original
             """, r => new CorrectionPredecessor(r.GetGuid(0), r.GetGuid(1), r.GetGuid(2), r.GetGuid(3),
                 r.GetInt32(4), r.GetString(5), r.GetGuid(6), r.GetGuid(7), r.GetGuid(8), r.GetString(9),
                 r.GetGuid(10), r.GetInt32(11), r.GetGuid(12), r.GetString(13), r.GetFieldValue<byte[]>(14)), ct,
@@ -176,6 +162,11 @@ internal sealed partial class ReviewStore
         if (manualPolicies.Length != 1 || manualPolicies[0].Destination != proof.DestinationId)
             return Reply.Error(409, "CAPTURE_CORRECTION_POLICY_STALE");
         var manualPolicy = manualPolicies[0];
+
+        var routeActive = (await Rows(tx, "SELECT dc.lock_private_correction_route(@tenant,@facility,@route,@destination)",
+            r => r.GetBoolean(0), ct, Scope(principal, ("route", proof.RouteId), ("destination", proof.DestinationId)))).Single();
+        if (!routeActive)
+            return Reply.Error(409, "CAPTURE_CORRECTION_POLICY_STALE");
 
         var current = await ReadCurrentCaptureContextAsync(tx, principal, candidate.Context.ContextId, ct);
         if (current is not { IsActive: true } || current.Identity != candidate.Context)

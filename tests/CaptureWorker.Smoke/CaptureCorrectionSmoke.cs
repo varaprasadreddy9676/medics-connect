@@ -116,11 +116,15 @@ internal static class CaptureCorrectionSmoke
         var created = await Submit("assert-correction", request);
         var replay = await Submit("assert-correction", request);
         var replayOtherKey = await Submit("assert-correction-other", request);
+        var assertionDigest = WireJson.Sha256(JsonSerializer.SerializeToUtf8Bytes(request, WireJson.Options));
         Check(created.Status == 201 && replay.Status == 200 && replayOtherKey.Status == 200 &&
             created.Payload is { } safe && safe.GetProperty("state").GetString() == "ASSERTION_RECORDED_HELD" &&
             safe.GetProperty("assertionId").GetGuid() == replay.Payload!.Value.GetProperty("assertionId").GetGuid() &&
             safe.GetProperty("assertionId").GetGuid() == replayOtherKey.Payload!.Value.GetProperty("assertionId").GetGuid() &&
-            safe.EnumerateObject().Count() == 5, "one safe immutable assertion and idempotent status");
+            safe.GetProperty("assertionSha256").GetString() == assertionDigest &&
+            replay.Payload.Value.GetProperty("assertionSha256").GetString() == assertionDigest &&
+            replayOtherKey.Payload.Value.GetProperty("assertionSha256").GetString() == assertionDigest &&
+            safe.EnumerateObject().Count() == 6, "one safe immutable assertion, reviewer digest and idempotent status");
         Check((await Submit("assert-correction", request with { SourceEvidenceSha256 = new string('e', 64) })).Status == 409,
             "changed source assertion cannot replace the original");
         Check(await scalar("""
@@ -144,7 +148,7 @@ internal static class CaptureCorrectionSmoke
         Func<string, (string Name, object Value)[], Task<object?>> scalar, CancellationToken ct)
     {
         var assertionId = assertionReply.GetProperty("assertionId").GetGuid();
-        var assertionDigest = WireJson.Sha256(JsonSerializer.SerializeToUtf8Bytes(request, WireJson.Options));
+        var assertionDigest = assertionReply.GetProperty("assertionSha256").GetString()!;
         const string approvalIssuer = "https://id.test.invalid/realms/capture";
         const string approvalSubject = "synthetic-correction-approver";
         await sql("""
@@ -185,6 +189,14 @@ internal static class CaptureCorrectionSmoke
             approver with { Scopes = ["technical:review"] })).Status == 403, "separate technical approval scope required");
         Check((await Approve("correction-publication-stale", body with { ExpectedAssertionSha256 = new string('e', 64) })).Status == 409,
             "stale assertion digest refused");
+        const string setRouteAvailability = """
+            UPDATE dc.relay_route SET enabled=@enabled
+            WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route
+            """;
+        await sql(setRouteAvailability, [..parameters, ("enabled", false)]);
+        Check((await Approve("correction-publication-disabled-route", body)).Status == 409,
+            "disabled private relay route refuses publication");
+        await sql(setRouteAvailability, [..parameters, ("enabled", true)]);
         var published = await Approve("correction-publication", body);
         var replay = await Approve("correction-publication-replay", body);
         Check(published.Status == 201 && replay.Status == 200 &&

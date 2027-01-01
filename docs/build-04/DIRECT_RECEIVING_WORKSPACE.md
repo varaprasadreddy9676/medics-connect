@@ -120,7 +120,9 @@ non-root Linux host, keep the opt-in variables set and run
 operator workspace, performs the original browser acquisition and technical
 approval, then verifies the separate Save and reconciles its exact signed
 receipt against SQLite and PostgreSQL. Install the existing HIS Playwright
-dependencies on the reference host before running the probe.
+dependencies on the reference host before running the probe. The manual
+`build-04-his-direct-save` workflow prepares the direct stack and runs the
+same probe on a disposable hosted runner.
 
 ## Linked source preview development fixture
 

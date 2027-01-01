@@ -40,7 +40,8 @@ if (correctionAssertions)
         "019_relay_receipt_skew.sql", "020_relay_operator_status.sql", "022_capture_correction_assertion.sql" })
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 if (correctionPublication)
-    foreach (var migration in new[] { "024_capture_direct_route.sql", "028_capture_correction_publication.sql" })
+    foreach (var migration in new[] { "024_capture_direct_route.sql", "028_capture_correction_publication.sql",
+        "029_capture_correction_route_lock.sql" })
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 if (operatorCommands)
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "023_capture_operator_cancel.sql"), ct));
@@ -316,14 +317,16 @@ try
     var unavailable = await Accept(14, "EXACT-BUT-NO-PACKAGE", "FINAL", "17.00", contextVersion: 2);
     await Execute("UPDATE dc.capture_parse_profile SET revoked_at=clock_timestamp() WHERE profile_lock=@profile", ("profile", profile));
     await Complete(await Claim(unavailable), "CAPTURE_EXACT_PACKAGE_UNAVAILABLE");
-    Check(await Scalar("SELECT count(*) FROM dc.capture_technical_outcome WHERE disposition='ELIGIBLE'") is 3L,
-        "exactly three immutable eligibility outcomes");
+    var expectedPublications = correctionPublication ? 4L : 3L;
+    Check(await Scalar("SELECT count(*) FROM dc.capture_technical_outcome WHERE disposition='ELIGIBLE'") is long outcomes &&
+        outcomes == expectedPublications, "exact count of immutable eligibility outcomes");
     Check(await Scalar("SELECT count(*) FROM dc.result_revision") is 0L, "parser has no results authority");
     Check(await Scalar("SELECT count(*) FROM dc.outbox") is 0L, "V1 outbox remains unchanged");
-    Check(await Scalar("SELECT count(*) FROM dc.capture_result_revision") is 3L, "each eligible outcome created one V2 result");
-    Check(await Scalar("SELECT count(*) FROM dc.capture_result_event") is 3L, "each eligible outcome created one V2 event");
-    if (!correctionPublication)
-        await policy.AssertCanonicalFeedAsync(first);
+    Check(await Scalar("SELECT count(*) FROM dc.capture_result_revision") is long revisions &&
+        revisions == expectedPublications, "each eligible outcome created one V2 revision");
+    Check(await Scalar("SELECT count(*) FROM dc.capture_result_event") is long events &&
+        events == expectedPublications, "each eligible outcome created one V2 event");
+    await policy.AssertCanonicalFeedAsync(first, correctionPublication);
 
     try
     {

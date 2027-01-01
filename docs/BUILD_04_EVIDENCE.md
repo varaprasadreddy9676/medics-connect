@@ -34,13 +34,13 @@ and `DC_ENABLE_CAPTURE_CORRECTION_ASSERTIONS_V2=true` for the Control API.
 The caller needs `capture:assert-correction` in its token and facility
 grant and an active grant for the context issuer. The
 [issuance OpenAPI](../contracts/openapi/device-connect-issuance-v2.json)
-describes the request and safe response. The source supplies its own
-evidence digest. The service independently matches the held parser
-attempt, active issuance and subject, original result revision, and
-archived application-confirmed relay evidence. The assertion leaves the
+describes the request and safe response. The source attests to the
+correction with its own evidence digest. The service independently matches
+the held parser attempt, active issuance and subject, original result
+revision, and archived application-confirmed relay evidence. The assertion leaves the
 correction held.
 
-The opt-in private path adds migration 028 through
+The opt-in private path applies migrations 028 and 029 through
 `./scripts/migrate.sh --build-04-correction-publication`. With assertion
 intake enabled, set `DC_ENABLE_CAPTURE_CORRECTION_PUBLICATION_V2=1`. A
 facility-scoped human reviewer with `technical:approve` can approve the
@@ -53,8 +53,11 @@ corrected revision.
 The affected executables and tests compiled. The optional smoke uses a
 seeded predecessor receipt to exercise approval and stable replay. The
 relay test checks that missing confirmation blocks the successor across
-restart. Both checks and the combined corrected delivery journey still
-need execution. Automated retraction remains open.
+restart. The receiver test uses the actual signing and SQLite commit code
+to check the corrected revision, restart, and exact replay of both revisions.
+These checks and the combined corrected delivery journey still need execution. Run the configured checks on the disposable runner with
+the `build-04-capture-correction` workflow selection. Automated retraction
+remains open.
 
 ```sh
 DC_TEST_CAPTURE_CORRECTION_PUBLICATION=1 ./scripts/test-build-02.sh capture-worker

@@ -53,8 +53,6 @@ internal sealed class ReceiverStore
 
         using var db = Open();
         using var tx = db.BeginTransaction(deferred: false);
-        if (slot.IsCorrection && ConfirmedPredecessor(db, tx, request.EventId, body) is null)
-            return null;
         using var prior = Command(db, tx, "SELECT handoff,attempt,idempotency,representation FROM transit WHERE event_id=$event",
             ("$event", request.EventId.ToString("D")));
         bool seen;
@@ -65,6 +63,8 @@ internal sealed class ReceiverStore
                 row.GetString(2) != request.IdempotencyKey || !((byte[])row[3]).AsSpan().SequenceEqual(body)))
                 return null;
         }
+        if (!seen && slot.IsCorrection && ConfirmedPredecessor(db, tx, request.EventId, body) is null)
+            return null;
         using var command = seen
             ? Command(db, tx, "UPDATE transit SET transport_count=MIN(transport_count+1,2147483647) WHERE event_id=$event",
                 ("$event", request.EventId.ToString("D")))
@@ -122,13 +122,14 @@ internal sealed class ReceiverStore
             representation = (byte[])row[3];
             if (WireJson.Sha256(representation) != slot.RepresentationSha256)
                 throw new InvalidDataException("The staged representation failed integrity verification.");
-            if (slot.IsCorrection && (predecessor = ConfirmedPredecessor(db, tx, eventId, representation)) is null)
-                return null;
             receipt = new("2.0", options.TenantId, options.FacilityId, options.RelayId, options.RouteId, options.DestinationId,
                 options.GrantEpoch, Guid.Parse(row.GetString(0)), eventId, options.ResultId, slot.Revision, slot.RepresentationSha256,
                 Guid.Parse(row.GetString(1)), row.GetString(2), Guid.NewGuid(), "APPLICATION_CONFIRMED",
                 $"synthetic:{commitId:D}", WireJson.Utc(DateTimeOffset.UtcNow));
         }
+        if (slot.IsCorrection && (predecessor = ConfirmedPredecessor(db, tx, eventId, representation)) is null)
+            return null;
+
         var body = JsonSerializer.SerializeToUtf8Bytes(receipt, WireJson.Options);
         var cms = new SignedCms(new ContentInfo(body), detached: true);
         // The receiving application owns this signer. No signing credential is available to the relay.
@@ -269,8 +270,8 @@ internal sealed class ReceiverStore
             CanonicalCaptureEventV2.EligibleEventType, options.ResultId, 1, options.RepresentationSha256,
             CanonicalCaptureEventV2.PathFor(options.ResultId, 1), WireJson.Utc(DateTimeOffset.UtcNow));
         if (WireJson.Sha256(originalRepresentation) != options.RepresentationSha256 ||
-            originalEvent.ReadEligibleRepresentation(originalRepresentation) is null ||
-            !originalRepresentation.AsSpan().SequenceEqual(appliedRepresentation) || WireJson.Sha256(exactProof) != proofDigest ||
+            originalEvent.ReadEligibleRepresentation(originalRepresentation) is not { } original ||
+            corrected.Context != original.Context || !originalRepresentation.AsSpan().SequenceEqual(appliedRepresentation) || WireJson.Sha256(exactProof) != proofDigest ||
             proofDigest != lineage.PredecessorApplicationEvidenceSha256 ||
             RelayTargetReceiptSubmissionV2.Decode(exactProof) is not { } wrapper ||
             RelayTargetProof.Verify(wrapper, options.TargetSignerSha256, options.RelayCloudKeySha256, DateTimeOffset.UtcNow) is not

@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -278,6 +278,81 @@ jobs:
             ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
               down --volumes --remove-orphans
           fi
+  capture-direct-save:
+    name: Build 04 same-capture direct receiving Save
+    if: inputs.selection == 'build-04-his-direct-save'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      COMPOSE_PROJECT_NAME: device-connect-capture-smoke
+      DC_HIS_CAPTURE_DIRECT_FIXTURE: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Prepare the exact signed parser and browser
+        run: |
+          ./scripts/bootstrap-dev.sh
+          ./scripts/test-build-02.sh capture-parser-unit
+          DC_CAPTURE_PLUGIN_TEST_TRX="$PWD/artifacts/build-02/capture-plugin.trx" ./scripts/package-capture-parser.sh
+          python3 -B ops/capture/setup.py
+          python3 -B ops/web/setup.py --his-capture
+          npm ci --prefix ops/browser
+          npm exec --prefix ops/browser -- playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+      - name: Start the disposable direct capture stack
+        run: ./scripts/start-capture-direct-reference.sh
+      - name: Verify same-capture browser Save and exact independent receipt
+        run: |
+          for endpoint in https://localhost:8543/realms/device-connect/.well-known/openid-configuration \
+              https://localhost:8444/health/live https://localhost:8448/runtime-config.json; do
+            curl --ipv4 --fail --silent --show-error --retry 20 --retry-delay 2 --retry-all-errors --max-time 4 \
+              --cacert .dev/pki/tls-ca.pem "$endpoint" >/dev/null
+          done
+          ./scripts/test-capture-direct-reference.sh
+      - name: Remove the disposable direct capture stack
+        if: always()
+        run: |
+          if test -f .dev/capture-parser/worker.env; then
+            overlays=(-f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
+              -f ops/compose.web.yaml -f ops/compose.his-capture.yaml)
+            if test -f .dev/capture/direct/consumer/runtime.env; then
+              overlays+=(-f ops/compose.capture-direct.yaml)
+            fi
+            ./ops/compose.sh "${overlays[@]}" down --volumes --remove-orphans
+          fi
+  capture-correction:
+    name: Build 04 correction publication and private relay ordering
+    if: inputs.selection == 'build-04-capture-correction'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify approval against actual held parser evidence
+        env:
+          DC_TEST_CAPTURE_CORRECTION_PUBLICATION: '1'
+        run: |
+          if ! test -x "$(pg_config --bindir)/postgres"; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql libpq-dev
+          fi
+          ./scripts/test-build-02.sh capture-worker
+      - name: Verify private relay ordering and signed receiver replay
+        run: ./scripts/test-build-04.sh relay-inbox
   artifact-reference:
     name: Build 02 versioned S3 and isolated ClamAV
     if: inputs.selection == 'build-02-artifacts'
