@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, rollout-history, history-restore, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, rollout-history, history-restore, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -245,10 +245,12 @@ jobs:
             ./scripts/test-relay-reference.sh
           fi
   scale-smoke:
-    name: Multi-tenant synthetic ingress scale subset
-    if: inputs.selection == 'scale-smoke'
+    name: Multi-tenant synthetic ingress benchmark
+    if: inputs.selection == 'scale-smoke' || inputs.selection == 'scale-reference'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
+    env:
+      SCALE_PROFILE: ${{ inputs.selection }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -256,7 +258,11 @@ jobs:
       - name: Set up fresh independent synthetic lanes
         run: |
           ./scripts/bootstrap-dev.sh
-          python3 -B ops/scale/setup.py --tenants 2 --gateways 4 --devices-per-gateway 2
+          if [[ "$SCALE_PROFILE" == scale-reference ]]; then
+            python3 -B ops/scale/setup.py --tenants 5 --gateways 100 --devices-per-gateway 10
+          else
+            python3 -B ops/scale/setup.py --tenants 2 --gateways 4 --devices-per-gateway 2
+          fi
           ./ops/compose.sh up -d --wait postgres
           ./scripts/migrate.sh
           ./ops/compose.sh exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect < .dev/scale/seed.sql
@@ -264,10 +270,42 @@ jobs:
           curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 \
             --cacert .dev/pki/tls-ca.pem --cert .dev/scale/gw-000/client.pem --key .dev/scale/gw-000/client.key \
             https://127.0.0.1:8443/health/live >/dev/null
-      - name: Measure the isolated mTLS ingress subset
+      - name: Measure the isolated mTLS ingress
         run: |
-          python3 -B ops/scale/ingress.py --seconds 30 --per-second 10 --burst-seconds 10 --burst-per-second 20 \
-            --report "$RUNNER_TEMP/device-connect-ingress-scale.json"
+          mkdir "$RUNNER_TEMP/dc-scale-evidence"
+          evidence="$RUNNER_TEMP/dc-scale-evidence"
+          {
+            uname -sm
+            nproc
+            free -b
+            df -PB1 "$PWD"
+            docker version --format '{{.Server.Version}}'
+            ./ops/compose.sh images
+          } > "$evidence/environment.txt"
+          workload=(--seconds 30 --per-second 10 --burst-seconds 10 --burst-per-second 20)
+          if [[ "$SCALE_PROFILE" == scale-reference ]]; then
+            workload=(--seconds 1800 --per-second 100 --burst-seconds 60 --burst-per-second 300)
+          fi
+          result=0
+          python3 -B ops/scale/ingress.py "${workload[@]}" --report "$evidence/ingress-scale.json" || result=$?
+          ./ops/compose.sh exec -T postgres psql -XqAt -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect <<'SQL' > "$evidence/database.json"
+          SELECT jsonb_build_object('databaseBytes',pg_database_size(current_database()),
+              'rawRecords',(SELECT count(*) FROM dc.raw_record),
+              'durableReceipts',(SELECT count(*) FROM dc.receipt),
+              'parseJobs',(SELECT count(*) FROM dc.parse_job));
+          SQL
+          [[ $result == 0 ]] || exit "$result"
+          jq -e --slurpfile b "$evidence/database.json" '
+            (.counts.sustainedCommitted + .counts.burstCommitted) as $total |
+            $b[0].rawRecords==$total and $b[0].durableReceipts==$total and $b[0].parseJobs==$total
+          ' "$evidence/ingress-scale.json"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: device-connect-ingress-measurement
+          path: ${{ runner.temp }}/dc-scale-evidence/*
+          if-no-files-found: warn
+          retention-days: 14
       - name: Remove the disposable fixture
         if: always()
         run: |
