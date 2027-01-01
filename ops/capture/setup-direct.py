@@ -178,6 +178,9 @@ write_file(dispatcher / "routes.json", json.dumps(route_config, separators=(",",
 
 _, consumer_claims = service_token("dc-consumer-demo", DEV / "consumer/configuration/client-secret", bootstrap.CONSUMER_SCOPES)
 insert_sql = f"""BEGIN;
+INSERT INTO dc.worker_scope_grant (worker_name,tenant_id,facility_id)
+VALUES ('dc_dispatcher_login',{guid(site['tenantId'])},{guid(site['facilityId'])})
+ON CONFLICT DO NOTHING;
 UPDATE dc.destination SET enabled=false
 WHERE tenant_id={guid(site['tenantId'])} AND facility_id={guid(site['facilityId'])}
     AND destination_id={guid(base['destinationId'])};
