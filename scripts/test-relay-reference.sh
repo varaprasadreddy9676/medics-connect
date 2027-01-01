@@ -255,6 +255,9 @@ if [[ -n "$publication" ]]; then
     [[ "$(timeout 10 "${db[@]}" -c "
         SELECT event_id::text||'|'||result_id::text||'|'||revision::text||'|'||representation_sha256
         FROM dc.relay_application_receipt WHERE outcome='APPLICATION_CONFIRMED'")" == "$event|$result|1|$digest" ]]
+    route=$(python3 -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["binding"]["routeId"])' "$scratch/relay/relay.json")
+    IFS='|' read -r _ application_receipt _ <<< "$cloud_receipt"
+    python3 -B ops/capture/check-pilot-evidence-fixture.py relay "$publication" "$route" save "$application_receipt" -- "${db[@]}"
     printf '%s\n' 'PASS private receiving application saved the exact original on-demand capture publication in its own journal and cloud confirmed its independent receipt.'
 fi
 

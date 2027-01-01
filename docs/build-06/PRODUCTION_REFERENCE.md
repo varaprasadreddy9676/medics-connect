@@ -618,6 +618,11 @@ at cloud acceptance, so keep separate Windows timing and independent HIS
 evidence for the complete workflow. The report contains no results, raw IDs,
 or receipt bodies.
 
+The disposable direct Save and rejection rehearsals and the private relay
+Save rehearsal reuse these load and restore queries. They check the actual
+synthetic application's receipt and verify that a rejection fails to produce
+confirmation or latency evidence.
+
 ### Compare an approved receipt after a database restore
 
 Before the approved recovery point, prepare a protected JSON selector for

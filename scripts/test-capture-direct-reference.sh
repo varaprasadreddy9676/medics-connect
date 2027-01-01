@@ -58,3 +58,6 @@ export DC_TEST_HIS_CAPTURE_PUBLICATION_FILE="$scratch/publication.json"
 ./scripts/test-capture-reference.sh
 receipt=$(browser "$decision")
 python3 -B ops/capture/verify-direct-receipt.py "$scratch/publication.json" "$receipt" "$decision" -- "${caller[@]}"
+route=$(python3 -B -c 'import json; print(json.load(open(".dev/capture/direct/fixture.json"))["routeId"])')
+python3 -B ops/capture/check-pilot-evidence-fixture.py direct "$scratch/publication.json" "$route" "$decision" "$receipt" -- \
+    "${caller[@]}" exec -T postgres psql -X -qAt -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect
