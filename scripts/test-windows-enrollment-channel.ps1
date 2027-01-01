@@ -120,7 +120,12 @@ if ($ExpectIngressTlsRefusal) {
             [long]$observed.pendingRecords -ne $ExpectedPendingCaptureCount -or [long]$observed.pendingBytes -le 0) {
             throw 'The V2 journal did not report the expected retained pending count during ingress refusal.'
         }
-        Write-Host 'The local service reported the expected retained V2 capture count during ingress refusal.'
+        foreach ($measure in @('unsettledCaptureCommands', 'uncertainCaptureCommands', 'heldCaptureFrames')) {
+            if ($measure -notin $observed.Keys -or [long]$observed[$measure] -lt 0) {
+                throw 'The V2 journal did not report all command and held-frame measures during ingress refusal.'
+            }
+        }
+        Write-Host 'The local service reported retained V2 capture and review measures during ingress refusal.'
     }
 
     Write-Host 'The isolated ownership lane reported private ingress TLS refusal.'

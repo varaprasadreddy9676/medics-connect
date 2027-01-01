@@ -31,4 +31,7 @@ message StatusSnapshot {
   int32 capture_command_version = 19;
   string capture_issue_code = 20;
   string effective_enrolled_certificate_sha256 = 21;
+  optional int64 unsettled_capture_commands = 22;
+  optional int64 uncertain_capture_commands = 23;
+  optional int64 held_capture_frames = 24;
 }

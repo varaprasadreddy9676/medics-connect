@@ -53,6 +53,8 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial string CaptureSession { get; private set; } = Unmeasured;
     [ObservableProperty]
+    public partial string CaptureAttention { get; private set; } = Unmeasured;
+    [ObservableProperty]
     public partial string Cloud { get; private set; } = Unmeasured;
     [ObservableProperty]
     public partial string LastReceipt { get; private set; } = Unmeasured;
@@ -212,10 +214,16 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             "HELD" => "Ownership held",
             _ => Unmeasured
         };
-        HasCaptureStatus = snapshot.CaptureState.Length > 0;
+        var hasAttentionCounts = snapshot.HasUnsettledCaptureCommands &&
+            snapshot.HasUncertainCaptureCommands && snapshot.HasHeldCaptureFrames;
+        HasCaptureStatus = snapshot.CaptureState.Length > 0 || hasAttentionCounts;
         CaptureStatus = snapshot.CaptureCommandId.Length > 0
             ? $"{snapshot.CaptureState} · revision {snapshot.CaptureCommandVersion}\nCommand {snapshot.CaptureCommandId}"
-            : snapshot.CaptureState;
+            : snapshot.CaptureState.Length > 0 ? snapshot.CaptureState : "Waiting for capture session";
+        CaptureAttention = hasAttentionCounts
+            ? $"{snapshot.UnsettledCaptureCommands:N0} commands awaiting reconciliation · " +
+                $"{snapshot.UncertainCaptureCommands:N0} uncertain outcomes · {snapshot.HeldCaptureFrames:N0} held frames"
+            : Unmeasured;
         CaptureSession = snapshot.CaptureSessionId.Length > 0
             ? $"Authorized session {snapshot.CaptureSessionId}"
             : "No registered capture session";
@@ -247,7 +255,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     {
         Configuration = Acquisition = OwnershipStatus = Cloud = LastReceipt = PendingRecords = PendingPayload = RemainingCapacity = Unmeasured;
         HasCaptureStatus = false;
-        CaptureStatus = CaptureEvidence = CaptureSession = Unmeasured;
+        CaptureStatus = CaptureEvidence = CaptureSession = CaptureAttention = Unmeasured;
         Sample = lastValidSample is { } time ? $"Last available sample at {DisplayTime(time)}" : "No verified service sample";
         SampleDetails = "No current authenticated service sample.";
         ServiceStatus = observation.Missing ? "Windows service not installed" : observation.State switch
@@ -387,6 +395,9 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
                 snapshot.ConfigurationState, snapshot.AcquisitionState, snapshot.CloudState, snapshot.IssueCode, snapshot.OwnershipState,
                 snapshot.CaptureState, snapshot.CaptureEvidenceState, snapshot.CaptureIssueCode,
                 snapshot.CaptureCommandVersion, snapshot.CaptureObservedAtUtc,
+                unsettledCaptureCommands = snapshot.HasUnsettledCaptureCommands ? (long?)snapshot.UnsettledCaptureCommands : null,
+                uncertainCaptureCommands = snapshot.HasUncertainCaptureCommands ? (long?)snapshot.UncertainCaptureCommands : null,
+                heldCaptureFrames = snapshot.HasHeldCaptureFrames ? (long?)snapshot.HeldCaptureFrames : null,
                 pendingRecords = snapshot.HasPendingRecords ? (long?)snapshot.PendingRecords : null,
                 pendingPayloadBytes = snapshot.HasPendingBytes ? (long?)snapshot.PendingBytes : null,
                 availableSpoolBytes = snapshot.HasAvailableSpoolBytes ? (long?)snapshot.AvailableSpoolBytes : null,

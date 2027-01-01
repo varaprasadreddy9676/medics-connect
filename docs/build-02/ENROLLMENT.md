@@ -257,6 +257,11 @@ and the isolated cloud has no receipt for that attempt. If the same disposable
 assignment lane already holds a known number of pending V2 captures, add
 `-ExpectedPendingCaptureCount N` to verify the local admin probe still reports
 that count and a positive byte count during ingress refusal. This checks
-already-retained evidence while acquisition is held. Site instrument
+already-retained evidence while acquisition is held. The Windows desktop and
+its diagnostics show three additional V2 counts from the local journal:
+commands awaiting reconciliation, reported uncertain outcomes, and held frames.
+These counts remain available after journal reopen. They provide context for
+the existing cutover guard and the site's review of retained evidence.
+Site instrument
 qualification uses the approved instrument's protocol and physical-identity
 evidence.

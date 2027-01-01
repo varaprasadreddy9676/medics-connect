@@ -116,6 +116,9 @@
                                AutomationProperties.AutomationId="CaptureSession" />
                     <TextBlock Text="{Binding CaptureEvidence}" Style="{StaticResource Label}" Margin="0,6,0,0"
                                AutomationProperties.AutomationId="CaptureEvidence" />
+                    <TextBlock Text="{Binding CaptureAttention}" TextWrapping="Wrap"
+                               Style="{StaticResource Label}" Margin="0,6,0,0"
+                               AutomationProperties.AutomationId="CaptureAttention" />
                 </StackPanel>
             </Border>
             <Border Grid.Row="5" Style="{StaticResource Panel}" Margin="0,14,0,0">

@@ -6,7 +6,6 @@ using DeviceConnect.Contracts;
 using DeviceConnect.Edge.Capture;
 using DeviceConnect.Edge.Core;
 using DeviceConnect.Simulator;
-using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace DeviceConnect.Tests;
@@ -58,7 +57,7 @@ public sealed class CaptureConformance : IDisposable
             Assert.Equal(CaptureExecutionDisposition.Durable, capture.State);
             var pending = Assert.IsType<PendingCaptureEvidence>(capture.Pending);
             Assert.Equal("1", pending.Evidence.Sequence);
-            Assert.Equal(1, CountHolds());
+            Assert.Equal(new CaptureJournalAttention(1, 0, 1), journal.GetStatus().CaptureAttention);
             var (bytes, frame) = pending.Evidence.Decode(command.CommandId);
             Assert.Equal(command.IssuanceId, frame.IssuanceId);
             Assert.Equal(command.CorrelationSha256, frame.CorrelationSha256);
@@ -89,6 +88,7 @@ public sealed class CaptureConformance : IDisposable
         Assert.True(reopened.RecordReceipt(receipt));
         Assert.True(reopened.RecordCompletion(command.CommandId));
         Assert.Empty(reopened.ReadUnfinishedExecutions());
+        Assert.Equal(new CaptureJournalAttention(0, 0, 1), reopened.GetStatus().CaptureAttention);
     }
 
     [Fact]
@@ -126,6 +126,8 @@ public sealed class CaptureConformance : IDisposable
         Assert.Equal(CaptureExecutionDisposition.Uncertain, replay.State);
         Assert.Equal(0, simulator.Executions);
         Assert.True(reopened.RecordUncertain(command.CommandId));
+        Assert.Equal(new CaptureJournalAttention(0, 1, 0), reopened.GetStatus().CaptureAttention);
+        Assert.Equal(0, reopened.GetStatus().PendingCount);
     }
 
     [Fact]
@@ -250,15 +252,6 @@ public sealed class CaptureConformance : IDisposable
 
     private SyntheticCaptureDevice CreateSimulator() => new(lane.DeviceId, TimeProvider.System,
         new SyntheticReferenceDeviceLedger(Path.Combine(directory, "test-device.db"), lane.DeviceId));
-
-    private long CountHolds()
-    {
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = JournalPath, Pooling = false }.ToString());
-        connection.Open();
-        using var query = connection.CreateCommand();
-        query.CommandText = "SELECT count(*) FROM capture_hold";
-        return (long)query.ExecuteScalar()!;
-    }
 
     public void Dispose() => Directory.Delete(directory, recursive: true);
 

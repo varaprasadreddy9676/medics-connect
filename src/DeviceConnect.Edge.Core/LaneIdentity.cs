@@ -38,4 +38,9 @@ public sealed record JournalStatus(
     long? OldestPendingAgeSeconds,
     long AvailableSpoolBytes,
     string? LastReceiptAtUtc,
-    string? LastErrorCode);
+    string? LastErrorCode)
+{
+    public CaptureJournalAttention? CaptureAttention { get; init; }
+}
+
+public sealed record CaptureJournalAttention(long UnsettledCommands, long UncertainCommands, long HeldFrames);

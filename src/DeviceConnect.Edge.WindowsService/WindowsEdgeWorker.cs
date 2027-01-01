@@ -642,6 +642,12 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
             snapshot.LastCloudReceiptAtUtc = measurements.LastReceiptAtUtc ?? "";
             if (measurements.OldestPendingAgeSeconds is { } age)
                 snapshot.OldestPendingAgeSeconds = age;
+            if (measurements.CaptureAttention is { } attention)
+            {
+                snapshot.UnsettledCaptureCommands = attention.UnsettledCommands;
+                snapshot.UncertainCaptureCommands = attention.UncertainCommands;
+                snapshot.HeldCaptureFrames = attention.HeldFrames;
+            }
         }
         return snapshot;
     }

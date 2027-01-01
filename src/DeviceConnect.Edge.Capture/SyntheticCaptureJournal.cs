@@ -421,7 +421,10 @@ public sealed class SyntheticCaptureJournal : IDisposable
         using var db = Open();
         using var status = Command(db, null, """
             SELECT COUNT(*),COALESCE(SUM(byte_length),0),MIN(received_at),
-                (SELECT MAX(receipt_at) FROM acquisition),(SELECT storage_cost FROM capture_state WHERE id=1)
+                (SELECT MAX(receipt_at) FROM acquisition),(SELECT storage_cost FROM capture_state WHERE id=1),
+                (SELECT COUNT(*) FROM command_intent WHERE state IN ('EXECUTING','EVIDENCE_DURABLE')),
+                (SELECT COUNT(*) FROM command_intent WHERE state='UNCERTAIN'),
+                (SELECT COUNT(*) FROM capture_hold)
             FROM acquisition WHERE receipt IS NULL
             """);
         using var row = status.ExecuteReader();
@@ -430,7 +433,10 @@ public sealed class SyntheticCaptureJournal : IDisposable
         long? oldest = row.IsDBNull(2) ? null : Math.Max(0, (long)(DateTimeOffset.UtcNow -
             DateTimeOffset.Parse(row.GetString(2), CultureInfo.InvariantCulture)).TotalSeconds);
         return new JournalStatus(row.GetInt64(0), row.GetInt64(1), oldest, capacity,
-            row.IsDBNull(3) ? null : row.GetString(3), null);
+            row.IsDBNull(3) ? null : row.GetString(3), null)
+        {
+            CaptureAttention = new CaptureJournalAttention(row.GetInt64(5), row.GetInt64(6), row.GetInt64(7)),
+        };
     }
 
     private PendingCaptureEvidence? FindForCommand(SqliteConnection db, SqliteTransaction tx, Guid command)
@@ -508,6 +514,7 @@ public sealed class SyntheticCaptureJournal : IDisposable
             );
             CREATE INDEX IF NOT EXISTS unfinished_capture_intent ON command_intent (started_at,command_id)
                 WHERE state IN ('EXECUTING','EVIDENCE_DURABLE');
+            CREATE INDEX IF NOT EXISTS uncertain_capture_intent ON command_intent (command_id) WHERE state='UNCERTAIN';
             CREATE TABLE IF NOT EXISTS acquisition (
                 sequence INTEGER PRIMARY KEY CHECK (sequence>0),raw_id TEXT NOT NULL UNIQUE,
                 command_id TEXT UNIQUE REFERENCES command_intent(command_id),source_index BLOB NOT NULL UNIQUE,
