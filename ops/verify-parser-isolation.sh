@@ -25,7 +25,7 @@ if [[ -z "$container" || "$container" == *$'\n'* ]]; then
     printf '%s\n' 'PARSER_ISOLATION_EXPECTED_SINGLE_CONTAINER' >&2
     exit 1
 fi
-format='{"running":{{json .State.Running}},"user":{{json .Config.User}},"network":{{json .HostConfig.NetworkMode}},"memory":{{json .HostConfig.Memory}},"nanoCpus":{{json .HostConfig.NanoCpus}},"cpuQuota":{{json .HostConfig.CpuQuota}},"cpuPeriod":{{json .HostConfig.CpuPeriod}},"readOnlyRoot":{{json .HostConfig.ReadonlyRootfs}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},"tmpfs":{{json .HostConfig.Tmpfs}},"mountConfiguration":{{json .HostConfig.Mounts}},"mounts":[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"destination":{{json $m.Destination}},"type":{{json $m.Type}},"name":{{json $m.Name}},"writable":{{json $m.RW}}}{{end}}]}'
+format='{"running":{{json .State.Running}},"user":{{json .Config.User}},"network":{{json .HostConfig.NetworkMode}},"memory":{{json .HostConfig.Memory}},"nanoCpus":{{json (index .HostConfig "NanoCpus")}},"cpuQuota":{{json (index .HostConfig "CpuQuota")}},"cpuPeriod":{{json (index .HostConfig "CpuPeriod")}},"readOnlyRoot":{{json .HostConfig.ReadonlyRootfs}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},"tmpfs":{{json (index .HostConfig "Tmpfs")}},"mountConfiguration":{{json (index .HostConfig "Mounts")}},"mounts":[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"destination":{{json $m.Destination}},"type":{{json $m.Type}},"name":{{json (index $m "Name")}},"writable":{{json $m.RW}}}{{end}}]}'
 docker inspect --format "$format" "$container" | python3 -B ops/check-parser-inspect.py
 ./ops/compose.sh "${compose_args[@]}" exec -T parser sh -ec '
   fail() { printf "%s\n" "$1" >&2; exit 1; }
