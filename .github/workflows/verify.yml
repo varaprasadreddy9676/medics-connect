@@ -138,7 +138,7 @@ jobs:
           python3 ops/seed-load-lane.py | ./ops/compose.sh exec -T postgres \
             psql --no-psqlrc -q -v ON_ERROR_STOP=1 -U dc_migrator -d device_connect
           ./ops/compose.sh up -d --build ingress
-          curl --fail --silent --show-error --retry 8 --retry-delay 1 --retry-connrefused --max-time 4 \
+          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors --max-time 4 \
             --cacert .dev/pki/tls-ca.pem --cert .dev/pki/gateway-b.pem --key .dev/pki/gateway-b.key \
             https://127.0.0.1:8443/health/live >/dev/null
       - name: Verify durable receipts and bounded rate-limit recovery
