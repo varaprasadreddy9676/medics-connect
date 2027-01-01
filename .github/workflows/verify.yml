@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-pilot-preflight, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-his-direct-reject, build-04-direct-reconciliation, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-pilot-preflight, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-his-direct-reject, build-04-direct-reconciliation, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, pilot-image-export, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -729,6 +729,49 @@ jobs:
             sudo apt-get install -y -qq postgresql libpq-dev
           fi
           ./ops/production/test-pilot-restore-sql.sh
+  pilot-image-export:
+    name: Private pilot OCI export rehearsal
+    if: inputs.selection == 'pilot-image-export'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build local OCI archives and verify the revision and archive checksums
+        run: |
+          python3 -B ops/production/test-pilot-image-build.py
+          docker buildx create --name device-connect-pilot --driver docker-container
+          output="$RUNNER_TEMP/device-connect-pilot"
+          python3 -B ops/production/build-pilot-images.py --route direct --platform linux/amd64 \
+            --builder device-connect-pilot --enrollment --operator --output "$output"
+          python3 -B - "$output" "$GITHUB_SHA" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+
+          output, revision = Path(sys.argv[1]), sys.argv[2]
+          inventory = json.loads((output / "pilot-image-inventory.json").read_text())
+          if inventory["sourceRevision"] != revision or inventory["route"] != "direct" or \
+                  inventory["platform"] != "linux/amd64" or set(inventory["images"]) != {
+                      "ingress", "control", "capture_worker", "dispatcher", "enrollment", "operator"}:
+              raise SystemExit("The export inventory does not match the selected fixture and revision.")
+          for role, item in inventory["images"].items():
+              archive = output / f"{role}.oci.tar"
+              with archive.open("rb") as content:
+                  digest = hashlib.file_digest(content, "sha256").hexdigest()
+              if archive.name != item["archive"] or archive.stat().st_size != item["archiveBytes"] or \
+                      digest != item["archiveSha256"]:
+                  raise SystemExit(f"Archive inventory mismatch for {role}.")
+          print("PASS six private pilot archives matched the selected revision inventory.")
+          PY
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-direct-pilot-image-inventory
+          path: ${{ runner.temp }}/device-connect-pilot/pilot-image-inventory.json
+          if-no-files-found: error
+          retention-days: 14
   dependency-audit:
     name: Locked source dependency audit and CycloneDX SBOMs
     if: inputs.selection == 'dependency-audit' || startsWith(github.ref, 'refs/tags/build-06-checkpoint-')
