@@ -94,6 +94,19 @@ app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapGet("/health/live", () => Results.NoContent());
+app.MapGet("/health/ready", async (EnrollmentStore store, CancellationToken ct) =>
+{
+    try
+    {
+        return await store.IsReadyAsync(ct) ? Results.NoContent() : Results.StatusCode(503);
+    }
+    catch (NpgsqlException)
+    {
+        return Results.StatusCode(503);
+    }
+}).RequireRateLimiting("enrollment");
+
 var enrollment = app.MapGroup("/api/v2/enrollment").RequireRateLimiting("enrollment");
 enrollment.AddEndpointFilter(async (context, next) =>
 {

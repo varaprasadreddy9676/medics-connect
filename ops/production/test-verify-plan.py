@@ -49,7 +49,7 @@ def main():
         root = Path(scratch)
         env_file = root / "site.env"
         seed = (HERE / "site.env.example").read_text()
-        for component in ("ingress", "control", "worker", "capture_worker", "relay", "dispatcher"):
+        for component in ("ingress", "control", "worker", "capture_worker", "relay", "dispatcher", "enrollment"):
             key = f"DC_PROD_{component.upper()}_IMAGE="
             seed = seed.replace(key + "\n", f"{key}example.invalid/device-connect/{component}@sha256:{DUMMY_DIGEST}\n")
         for worker_name in ("WORKER", "CAPTURE_WORKER"):
@@ -65,6 +65,7 @@ def main():
         capture = resolved_plan(compose, environment, env_file, "capture")
         relay = resolved_plan(compose, environment, env_file, "capture", "relay")
         direct = resolved_plan(compose, environment, env_file, "capture", "direct")
+        enrollment = resolved_plan(compose, environment, env_file, "capture", "enrollment")
         site_env = root / "site-relay.env"
         site_env.write_text((HERE / "relay-site-reference.env.example").read_text().replace(
             "DC_SITE_RELAY_IMAGE=\n", f"DC_SITE_RELAY_IMAGE=example.invalid/reference@sha256:{DUMMY_DIGEST}\n"))
@@ -74,7 +75,7 @@ def main():
     for label, model in (("ingress/control", base), ("ingress/control and scoped worker", worker),
                          ("ingress/control and scoped capture worker", capture),
                          ("capture and private relay", relay), ("capture and private direct dispatcher", direct),
-                         ("standalone site reference relay", site_relay)):
+                         ("capture and private enrollment", enrollment), ("standalone site reference relay", site_relay)):
         result = verify(model)
         if result.returncode or not result.stdout.startswith("PASS"):
             raise AssertionError(f"Checked-in {label} profile did not pass. {result.stderr}")
@@ -88,7 +89,10 @@ def main():
         migration_batch.index(baseline_marker) >= migration_batch.index(cancel_marker)
     ):
         raise AssertionError("The private capture migration must include cancellation after the canonical capture schema.")
-    print("PASS private capture migration includes operator cancellation.")
+    scope_marker = "VALUES ('016_enrollment_scope.sql',"
+    if migration_batch.count(scope_marker) != 1:
+        raise AssertionError("The private capture migration must include scoped gateway enrollment.")
+    print("PASS private capture migration includes operator cancellation and scoped enrollment.")
 
     direct_batch = subprocess.check_output(
         [sys.executable, str(HERE.parent / "migration-batch.py"), "--private-direct"], text=True, timeout=10)
@@ -111,7 +115,16 @@ def main():
     capture_runner = ("services", "capture_worker")
     relay_api = ("services", "relay")
     dispatcher = ("services", "dispatcher")
+    enroll = ("services", "enrollment")
     negative = [
+        ("public enrollment listener", enrollment, enroll + ("ports", 0, "host_ip"), "0.0.0.0", "loopback HTTPS port"),
+        ("enrollment password in environment", enrollment, enroll + ("environment", "DC_ENROLLMENT_ISSUER_PASSWORD"),
+         "synthetic-password", "environment differs"),
+        ("enrollment signing key mounted as HTTPS leaf", enrollment,
+         enroll + ("environment", "DC_ENROLLMENT_TLS_PFX"), "/run/secrets/enrollment_issuer", "environment differs"),
+        ("unapproved enrollment issuer", enrollment, enroll + ("environment", "DC_ENROLLMENT_OIDC_AUTHORITY"),
+         "http://oidc.example.invalid/realms/enrollment", "fixed HTTPS DNS issuer"),
+
         ("direct dispatcher listener", direct, dispatcher + ("ports",), base["services"]["control"]["ports"],
          "must have no listener"),
         ("synthetic dispatcher mode", direct, dispatcher + ("command",), ["--synthetic", "/run/secrets/dispatcher_routes"],

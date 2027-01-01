@@ -489,3 +489,62 @@ If the direct destination is configured while the direct Control feature is
 disabled, technical approval returns `CAPTURE_DIRECT_ROUTE_UNAVAILABLE` and
 the approval transaction rolls back. Reconcile the selected deployment and
 route configuration before attempting approval again.
+
+## Stage private Windows gateway enrollment
+
+Build the approved `DeviceConnect.Cloud.EnrollmentApi` image with
+`ops/Dockerfile`. Add the immutable image digest, dedicated enrollment
+network, HTTPS Keycloak issuer and exact enrollment audience to the protected
+site environment. Provision the enrollment network to reach only PostgreSQL,
+the approved identity provider and the site resolver. Use the approved
+private TCP pass-through to loopback port 18447 for Windows gateways and
+authorized enrollment operators. The pass-through preserves the client's
+certificate for renewal.
+
+Apply the direct or private capture migration batch for the chosen site
+deployment. Both include the scoped enrollment function required by the
+native Windows client. Then provision the enrollment service role.
+
+```bash
+psql -X -v ON_ERROR_STOP=1 'service=dc-maintenance' -f ops/production/enrollment-roles.sql
+```
+
+The site's credential manager provisions `dc_enrollment_login`. The DBA
+assigns exact facility enroll or revoke grants to authorized OIDC subjects
+using the enrollment provisioner table. Keep the enrollment audience separate
+from the ordinary Control audience.
+
+| File under the protected site secret root | Contents |
+| --- | --- |
+| `enrollment/server.pfx` | Approved enrollment service HTTPS leaf and chain |
+| `enrollment/issuer.pfx` | Dedicated RSA gateway client signing CA with its private key |
+| `enrollment/appsettings.Production.json` | JSON containing only `DC_ENROLLMENT_TLS_PASSWORD` and `DC_ENROLLMENT_ISSUER_PASSWORD` |
+| `enrollment/pgpass` | Dedicated enrollment database credential |
+| `trust/enrollment-oidc-ca.pem` | Approved CA for the enrollment identity provider |
+| `trust/gateway-ca.pem` | The corresponding public client CA used by ingress |
+
+Restrict the private files to the enrollment service UID 16548 and the
+authorized secret manager. The Windows trust package binds the exact TLS leaf,
+its approved issuer, the matching gateway client CA, and the intended tenant,
+facility and gateway. Use the site's approved provisioning channel to obtain
+the initial grant and activate the exact signed assignment.
+
+Include `compose.enrollment.yaml` alongside the same Compose files used
+by the selected site deployment. The example below shows capture with
+enrollment.
+
+```bash
+enrollment=(docker compose --env-file "$site" -f ops/production/compose.yaml \
+  -f ops/production/compose.capture.yaml -f ops/production/compose.enrollment.yaml)
+"${enrollment[@]}" config --format json | python3 -B ops/production/verify-plan.py
+"${enrollment[@]}" up -d
+./scripts/test-private-enrollment.sh \
+  https://enrollment.device-connect.invalid /path/to/enrollment-server-ca.pem
+```
+
+The smoke script checks HTTPS, database function availability and permissions,
+and anonymous grant, revoke and malformed scoped redemption boundaries.
+Site acceptance also requires an authorized Windows redemption, exact
+lost-response retry, activation of the signed assignment, renewal, and
+revocation on an isolated test gateway. Keep those records with the
+[Windows enrollment evidence](../build-02/ENROLLMENT.md).

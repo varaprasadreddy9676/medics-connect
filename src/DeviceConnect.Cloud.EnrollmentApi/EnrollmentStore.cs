@@ -10,6 +10,20 @@ namespace DeviceConnect.Cloud.EnrollmentApi;
 
 internal sealed class EnrollmentStore(NpgsqlDataSource database, EnrollmentIssuer issuer)
 {
+    internal async Task<bool> IsReadyAsync(CancellationToken ct)
+    {
+        await using var command = database.CreateCommand("""
+            SELECT bool_and(COALESCE(has_function_privilege(to_regprocedure(signature), 'EXECUTE'),false))
+            FROM unnest(ARRAY[
+                'dc.issue_enrollment_grant(text,text,uuid,uuid,uuid,text,text,uuid,bytea,text)',
+                'dc.lock_scoped_enrollment_grant(uuid,bytea,bytea,text,uuid,uuid,uuid)',
+                'dc.finish_enrollment(uuid,bytea,bytea,text,timestamptz,text,timestamptz,jsonb)',
+                'dc.revoke_enrollment_certificate(text,text,uuid,uuid,uuid,text)'
+            ]) AS required(signature)
+            """);
+        return await command.ExecuteScalarAsync(ct) is true;
+    }
+
     internal async Task<EnrollmentGrantV2?> IssueAsync(EnrollmentActor actor, IssueEnrollmentV2 body, CancellationToken ct)
     {
         var grant = Guid.NewGuid();

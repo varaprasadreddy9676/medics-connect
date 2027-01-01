@@ -50,6 +50,10 @@ For setup automation, use the generated realm and smoke client metadata in `.dev
 
 If the same project also uses other optional Build 02 overlays, supply the same Compose files on startup and pass the extra overlay pairs to `ops/enrollment/seed.sh`. To repeat first enrollment for the fixed fixture gateway, use a fresh disposable project instead of deleting or rotating the shared example identities.
 
+For an approved private site, use the
+[enrollment deployment profile](../build-06/PRODUCTION_REFERENCE.md#stage-private-windows-gateway-enrollment)
+and retain the site's own certificate and OIDC bindings.
+
 ## Native Windows service component
 
 The native client requires migration 016 and reads approved enrollment trust from the administrator-owned service configuration directory. The approved deployment supplies `enrollment-policy.json`, `enrollment-https-authority.cer` and `enrollment-client-authority.cer`. The policy binds `schemaVersion`, `origin`, `tenantId`, `facilityId`, `gatewayId`, `httpsAuthoritySha256`, `httpsCertificateSha256`, `clientAuthoritySha256` and the nullable `priorCertificateSha256`. The client checks the HTTPS hostname, CA and exact approved server certificate. It checks the returned certificate against its approved client issuer, gateway and persistent machine key.
