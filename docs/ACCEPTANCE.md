@@ -2,16 +2,29 @@
 
 Every requirement below links to its original criterion. Update only with executed evidence that covers the full criterion.
 
-## First production release scope
+## Active release objective
 
-AI-assisted authoring and provider integration, plus the in-app plugin
-marketplace, are deferred. This includes B05-04 and B03-09, PV-29, and the
-AI or marketplace portions of mixed criteria. The launch scope retains approved packages and manual profile workflows
-for the supported configuration. Signature checks, version pinning, sandboxing, controlled
-activation and rollback remain part of the operational release.
+Build Device Connect in its separate repository from the V6.1 package and
+verify an end-to-end production pilot for one approved site, its supported
+device profiles, one supported Windows setup, one HIS route and one deployment
+model. Qualify the actual launch devices, interface and expected traffic.
 
-The matrix below measures the original V6.1 roadmap under its original
-evidence statuses. Production readiness is evaluated for the launch scope.
+The launch gate includes the signed installer and safe updates, approved
+signed and version-pinned profiles, secure enrollment, durable capture and
+outage recovery, tenant and role isolation, audited technical review, exact
+HIS application receipts, practical alerts, backup and restore rehearsal,
+and a tested correction and uncertain-delivery reconciliation workflow. Use the
+private relay when the chosen HIS requires a private network. Keep manual
+technical review for the pilot, with ambiguous or unsupported results held.
+
+Deferred from this release: AI-assisted authoring and provider integration,
+the plugin marketplace, self-service Studio and SDK workbench, coordinated
+multi-host bundles, bulk fleet rollout, advanced incident management, extra
+device or HIS protocols and exports, ICP, alternate deployment models, and
+benchmarks beyond the pilot's measured capacity and retention requirements.
+Formats, artifact handling and network paths required by the launch site
+remain in scope. The full V6.1 acceptance matrix retains its original IDs
+and evidence statuses.
 
 | ID | Status | Criterion | Evidence |
 |---|---|---|---|
