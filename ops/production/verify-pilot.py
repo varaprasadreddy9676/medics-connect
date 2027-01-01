@@ -2,7 +2,7 @@
 """Check the private pilot deployment, with optional running images and PostgreSQL evidence."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -162,34 +162,45 @@ def route_query(file, route):
     return prefix + (direct if route == "direct" else relay) + suffix
 
 
-def check_restore_evidence(args):
-    names = ("tenantId", "facilityId", "routeId", "eventId")
-    with args.event_scope.open("rb") as stream:
+def read_selector(path):
+    with path.open("rb") as stream:
         data = stream.read(4097)
     if len(data) > 4096:
-        raise CheckFailed("The event selector exceeds its allowed size.")
-    selector = json.loads(data)
+        raise CheckFailed("The approved selector exceeds its allowed size.")
+    return json.loads(data)
+
+
+def scoped_identities(selector, names):
     identities = {}
     for name in names:
         value = selector[name]
         parsed = UUID(value)
         if not parsed.int or str(parsed) != value:
-            raise CheckFailed("Use canonical, nonzero UUIDs in the approved event selector.")
+            raise CheckFailed("Use canonical, nonzero UUIDs in the approved selector.")
         identities[name] = value
+    return identities
 
-    variables = {"tenant": identities["tenantId"], "facility": identities["facilityId"],
-                 "route": identities["routeId"], "event": identities["eventId"],
-                 "route_kind": args.route}
+
+def run_site_query(args, variables, query):
     command = ["psql", "-X", "--no-password", "--quiet", "--tuples-only", "--no-align", "-v", "ON_ERROR_STOP=1"]
     for name, value in variables.items():
         command += ["-v", f"{name}={value}"]
     command += [f"service={args.pg_service} sslmode=verify-full", "--file", "-"]
+    return run(command, "Could not read the selected PostgreSQL evidence.",
+               input_text=query, env={**os.environ, "PGCONNECT_TIMEOUT": "5"})
+
+
+def check_restore_evidence(args):
+    identities = scoped_identities(read_selector(args.event_scope), ("tenantId", "facilityId", "routeId", "eventId"))
+
+    variables = {"tenant": identities["tenantId"], "facility": identities["facilityId"],
+                 "route": identities["routeId"], "event": identities["eventId"],
+                 "route_kind": args.route}
     queries = [route_query("pilot-restore-evidence.sql", args.route)]
     if args.pending_work:
         queries.append(route_query("pilot-restore-pending.sql", args.route))
     queries.append("ROLLBACK;\n")
-    output = run(command, "Could not read the selected event and recovery evidence.",
-                 input_text="\n".join(queries), env={**os.environ, "PGCONNECT_TIMEOUT": "5"})
+    output = run_site_query(args, variables, "\n".join(queries))
     if not output.strip() or len(output) > 8192:
         raise CheckFailed("The selected scope does not contain one exact confirmed application receipt.")
     rows = output.splitlines()
@@ -236,6 +247,46 @@ def check_restore_evidence(args):
         print("PASS the selected restored capture and exact application receipt match the saved reference.")
 
 
+def load_window(start, end):
+    if not all(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value)
+               for value in (start, end)):
+        raise CheckFailed("Use UTC load window endpoints in YYYY-MM-DDTHH:MM:SSZ format.")
+    length = datetime.fromisoformat(end.replace("Z", "+00:00")) - datetime.fromisoformat(start.replace("Z", "+00:00"))
+    if not timedelta(0) < length <= timedelta(days=1):
+        raise CheckFailed("Select a positive pilot load window of at most one day.")
+    return int(length.total_seconds())
+
+
+def check_load_evidence(args):
+    selector = read_selector(args.load_scope)
+    identities = scoped_identities(selector, ("tenantId", "facilityId", "routeId", "assignmentId"))
+    generation, expected, target = (selector[name] for name in ("generation", "expectedCaptures", "maxP95ReceiptMs"))
+    if any(type(value) is not int or value <= 0 for value in (generation, expected, target)) or (
+            generation > 2**63 - 1 or expected > 2**31 - 1 or target > 86_400_000):
+        raise CheckFailed("Supply a positive assignment generation, capture count and p95 limit in milliseconds.")
+    start, end = selector["windowStartUtc"], selector["windowEndUtc"]
+    seconds = load_window(start, end)
+    variables = {"tenant": identities["tenantId"], "facility": identities["facilityId"], "route": identities["routeId"],
+                 "assignment": identities["assignmentId"], "generation": generation,
+                 "window_start": start, "window_end": end}
+    output = run_site_query(args, variables, route_query("pilot-load.sql", args.route))
+    measured = json.loads(output)
+    if measured["routeEnabled"] is not True or measured["windowEnded"] is not True:
+        raise CheckFailed("The selected route is unavailable or the selected load window has not ended.")
+    complete = measured["capturedCount"] == measured["confirmedCount"] == expected and all(
+        measured[name] == 0 for name in ("missingOrUnconfirmedCount", "multipleEventCount", "invalidTimingCount"))
+    passed = complete and type(measured["p95ReceiptMs"]) is int and measured["p95ReceiptMs"] <= target
+    write_private_json(args.load_evidence, {
+        "schemaVersion": "1.0", "route": args.route, "windowStartUtc": start, "windowEndUtc": end,
+        "expectedCaptures": expected, "maxP95ReceiptMs": target, "windowSeconds": seconds,
+        "capturedPerSecond": round(measured["capturedCount"] / seconds, 6),
+        "observedAtUtc": datetime.now(timezone.utc).isoformat(), "measurements": measured, "passed": passed,
+    })
+    if not passed:
+        raise CheckFailed("The selected load window missed its capture count, confirmation or p95 target. Review the saved report.")
+    print(f"PASS all {expected} V2 captures reached exactly one confirmed application receipt and the p95 target was met.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route", required=True, choices=("direct", "relay"))
@@ -245,6 +296,8 @@ def main():
     parser.add_argument("--compose-executable", help="Use an installed standalone Compose executable.")
     parser.add_argument("--running-project", help="Verify the images of this running Docker Compose project.")
     parser.add_argument("--running-evidence", type=Path, help="Write verified running image IDs to a new private file.")
+    parser.add_argument("--load-scope", type=Path, help="Protected JSON description of an approved completed load run.")
+    parser.add_argument("--load-evidence", type=Path, help="Write aggregate capture and receipt timings to a new private file.")
     parser.add_argument("--event-scope", type=Path, help="Protected JSON selector for one approved capture event.")
     parser.add_argument("--pending-work", action="store_true",
                         help="Include scoped queue and fence fingerprints in event recovery evidence.")
@@ -256,6 +309,8 @@ def main():
         parser.error("Select an exact lowercase Docker Compose project name.")
     if args.running_evidence and not args.running_project:
         parser.error("--running-evidence requires --running-project.")
+    if bool(args.load_scope) != bool(args.load_evidence) or (args.load_scope and not args.pg_service):
+        parser.error("Load evidence requires --pg-service, --load-scope and --load-evidence.")
     if args.pending_work and not args.event_scope:
         parser.error("--pending-work requires an approved event selector.")
     if bool(args.event_scope) != bool(args.export_evidence or args.compare_evidence) or (args.event_scope and not args.pg_service):
@@ -273,6 +328,8 @@ def main():
             check_migrations(args)
         if args.event_scope:
             check_restore_evidence(args)
+        if args.load_scope:
+            check_load_evidence(args)
     except CheckFailed as error:
         parser.exit(1, f"Pilot preflight refused. {error}\n")
     except (KeyError, TypeError, ValueError, OSError, AttributeError):

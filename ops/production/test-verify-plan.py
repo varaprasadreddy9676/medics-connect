@@ -135,11 +135,11 @@ def main():
         ("direct", "dc.capture_direct_delivery", "dc.relay_handoff"),
         ("relay", "dc.relay_handoff", "dc.capture_direct_delivery"),
     ):
-        for template in ("pilot-restore-evidence.sql", "pilot-restore-pending.sql"):
+        for template in ("pilot-restore-evidence.sql", "pilot-restore-pending.sql", "pilot-load.sql"):
             query = pilot.route_query(template, route)
             if expected_table not in query or excluded_table in query or "-- BEGIN " in query:
                 raise AssertionError(f"Pilot {route} recovery query includes the wrong delivery route.")
-    print("PASS both recovery queries select only the configured delivery route.")
+    print("PASS recovery and load queries select only the configured delivery route.")
 
     ingress = ("services", "ingress")
     control = ("services", "control")

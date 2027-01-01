@@ -591,6 +591,33 @@ or start containers. Add live enrollment, Windows acquisition, independent
 HIS receipt and recovery evidence during site acceptance.
 
 
+### Measure one site load rehearsal
+
+Use one approved V2 assignment generation, one HIS route and a controlled
+synthetic batch. Record the window in UTC from the cloud database clock
+and count the original captures independently. After the end of the window
+and the planned drain time, supply a protected JSON selector with
+`tenantId`, `facilityId`, `routeId` and `assignmentId` as canonical UUIDs,
+`generation` as an integer, `windowStartUtc` and `windowEndUtc` as
+`YYYY-MM-DDTHH:MM:SSZ`, the positive integer `expectedCaptures` and
+`maxP95ReceiptMs`. Set the p95 target from the pilot acceptance plan.
+
+```bash
+python3 -B ops/production/verify-pilot.py --route relay --site-env /etc/device-connect/site.env \
+  --pg-service dc-maintenance --load-scope /protected/pilot-load-window.json \
+  --load-evidence /protected/pilot-load-report.json
+```
+
+Use `--route direct` for the direct integration. The report counts V2 captures
+the cloud accepted in the half-open window and follows their original
+publication to the selected route's recorded HIS receipt. It reports
+missing confirmations, multiple events, capture rate, and p50, p95, p99 and
+maximum receipt latency in milliseconds. An incomplete batch or missed p95
+target returns a failure and retains the aggregate report. The latency starts
+at cloud acceptance, so keep separate Windows timing and independent HIS
+evidence for the complete workflow. The report contains no results, raw IDs,
+or receipt bodies.
+
 ### Compare an approved receipt after a database restore
 
 Before the approved recovery point, prepare a protected JSON selector for

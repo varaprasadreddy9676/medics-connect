@@ -26,7 +26,7 @@ route_id=71000000-0000-4000-8000-000000000003
 event=71000000-0000-4000-8000-000000000004
 
 render_queries() {
-    python3 -B - "$1" <<'PY'
+    python3 -B - "$@" <<'PY'
 import importlib.util
 import sys
 from pathlib import Path
@@ -34,9 +34,8 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location("pilot", Path("ops/production/verify-pilot.py"))
 pilot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pilot)
-for query in ("pilot-restore-evidence.sql", "pilot-restore-pending.sql"):
+for query in sys.argv[2:]:
     print(pilot.route_query(query, sys.argv[1]))
-print("ROLLBACK;")
 PY
 }
 
@@ -71,7 +70,9 @@ PY
 }
 
 for route in direct relay; do
-    render_queries "$route" > "$scratch/$route.sql"
+    render_queries "$route" pilot-restore-evidence.sql pilot-restore-pending.sql > "$scratch/$route.sql"
+    printf 'ROLLBACK;\n' >> "$scratch/$route.sql"
+    render_queries "$route" pilot-load.sql > "$scratch/load.sql"
     "${sql[@]}" -d postgres -c "CREATE DATABASE $source_db"
     # Roles are cluster-wide and remain available when the next profile is applied.
     if [[ $route == direct ]]; then
@@ -86,6 +87,12 @@ INSERT INTO dc.assignment (tenant_id,facility_id,assignment_id,generation,gatewa
 VALUES (:'tenant',:'facility','71000000-0000-4000-8000-000000000006',1,
     '71000000-0000-4000-8000-000000000005','71000000-0000-4000-8000-000000000007',repeat('b',64),true);
 SQL
+    "${sql[@]}" -d "$source_db" -v "tenant=$tenant" -v "facility=$facility" -v "route=$route_id" \
+        -v "assignment=71000000-0000-4000-8000-000000000006" -v "generation=1" \
+        -v "window_start=2000-01-01T00:00:00Z" -v "window_end=2000-01-01T01:00:00Z" \
+        -f "$scratch/load.sql" | python3 -B -c 'import json,sys; m=json.load(sys.stdin)
+if m["routeEnabled"] or not m["windowEnded"] or m["capturedCount"] or m["p95ReceiptMs"] is not None:
+    raise SystemExit("An empty cohort or missing route produced false load evidence.")'
     snapshot "$source_db" "$tenant" "$route" > "$scratch/original.json"
     assert_fence "$scratch/original.json" present
     snapshot "$source_db" "$other_tenant" "$route" > "$scratch/foreign.json"
