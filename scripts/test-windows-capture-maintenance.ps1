@@ -28,7 +28,10 @@ if ($executable -isnot [IO.FileInfo] -or $executable.Name -ine 'DeviceConnect.Ed
 }
 
 function Read-Maintenance {
-    $reply = & $executable.FullName --maintenance-readiness $ExpectedAssignmentSha256
+    param([switch]$Checkpoint)
+
+    $command = if ($Checkpoint) { '--maintenance-journal-checkpoint' } else { '--maintenance-readiness' }
+    $reply = & $executable.FullName $command $ExpectedAssignmentSha256
     $exitCode = $LASTEXITCODE
     $snapshot = $reply | ConvertFrom-Json -AsHashtable
     if ($snapshot -isnot [Collections.IDictionary] -or -not $snapshot.Contains('outcome') -or
@@ -44,7 +47,16 @@ function Wait-MaintenanceOutcome {
     $timeout = [Diagnostics.Stopwatch]::StartNew()
     do {
         $current = Read-Maintenance
-        if ($current.outcome -ceq $Outcome) { return $current }
+        if ($current.outcome -ceq $Outcome) {
+            if ($Outcome -ceq 'DRAIN_OBSERVED') {
+                $current = Read-Maintenance -Checkpoint
+                if ($current.outcome -ceq $Outcome -and $current.journalCheckpointSha256 -cmatch '^[a-f0-9]{64}$') {
+                    return $current
+                }
+            } else {
+                return $current
+            }
+        }
         if ($current.outcome -ceq 'CAPTURE_REVIEW_REQUIRED') {
             throw 'The journal has evidence requiring operator review.'
         }
@@ -74,6 +86,7 @@ $report = [ordered]@{
     startedAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
     drainedAtUtc = $null
     restartDrainObservedAtUtc = $null
+    restartJournalCheckpointMatched = $false
     resumedAtUtc = $null
     wrongAssignmentReleaseDenied = $false
     stage = 'hold'
@@ -88,11 +101,17 @@ try {
     $report.holdDisposition = 'preserved'
 
     $report.stage = 'drain'
-    $report.drainedAtUtc = (Wait-MaintenanceOutcome 'DRAIN_OBSERVED').sampledAtUtc
+    $before = Wait-MaintenanceOutcome 'DRAIN_OBSERVED'
+    $report.drainedAtUtc = $before.sampledAtUtc
     $report.stage = 'restart'
     Restart-Service -Name $ServiceName
     Wait-DeviceConnectServiceState Running
-    $report.restartDrainObservedAtUtc = (Wait-MaintenanceOutcome 'DRAIN_OBSERVED').sampledAtUtc
+    $after = Wait-MaintenanceOutcome 'DRAIN_OBSERVED'
+    $report.restartDrainObservedAtUtc = $after.sampledAtUtc
+    if ($after.journalCheckpointSha256 -cne $before.journalCheckpointSha256) {
+        throw 'The retained capture journal changed across the restart.'
+    }
+    $report.restartJournalCheckpointMatched = $true
 
     $report.stage = 'wrong-assignment'
     $bytes = [Text.Encoding]::ASCII.GetBytes("fixture-wrong-assignment-$ExpectedAssignmentSha256")

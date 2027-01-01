@@ -666,6 +666,34 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
         return snapshot;
     }
 
+    public StatusSnapshot GetCaptureCheckpoint(string assignment, CancellationToken token)
+    {
+        lock (journalAccess)
+        {
+            var before = GetSnapshot();
+            if (captureJournal is null ||
+                WindowsMaintenanceReadiness.Observe(before, assignment, DateTimeOffset.UtcNow).Outcome != "DRAIN_OBSERVED" ||
+                WindowsCaptureMaintenance.Read(assignment) != CaptureMaintenanceState.Held)
+                return before;
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(TimeSpan.FromSeconds(4));
+            try
+            {
+                var digest = captureJournal.CaptureCheckpointSha256(deadline.Token);
+                var after = GetSnapshot();
+                if (WindowsMaintenanceReadiness.Observe(after, assignment, DateTimeOffset.UtcNow).Outcome == "DRAIN_OBSERVED" &&
+                    WindowsCaptureMaintenance.Read(assignment) == CaptureMaintenanceState.Held)
+                    after.CaptureJournalCheckpointSha256 = digest;
+                return after;
+            }
+            catch (Exception error) when (error is SqliteException or IOException or InvalidDataException or OperationCanceledException)
+            {
+                return before;
+            }
+        }
+    }
+
     private string FirstIssue()
     {
         if (acquisitionIssue.Length > 0)

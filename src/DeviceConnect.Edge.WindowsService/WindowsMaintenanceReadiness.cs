@@ -9,7 +9,7 @@ namespace DeviceConnect.Edge.WindowsService;
 
 internal static class WindowsMaintenanceReadiness
 {
-    internal static async Task<int> PrintAsync(string assignment)
+    internal static async Task<int> PrintAsync(string assignment, bool checkpoint = false)
     {
         if (!WireJson.IsDigest(assignment))
         {
@@ -22,9 +22,15 @@ internal static class WindowsMaintenanceReadiness
         {
             using var channel = StatusPipeClient.Connect();
             var client = new StatusService.LocalStatusClient(channel);
-            var status = await client.GetSnapshotAsync(new SnapshotRequest(),
-                deadline: DateTime.UtcNow.AddSeconds(5)).ResponseAsync;
+            var request = new SnapshotRequest();
+            if (checkpoint)
+                request.CaptureCheckpointAssignmentSha256 = assignment;
+            var status = await client.GetSnapshotAsync(request, deadline: DateTime.UtcNow.AddSeconds(5)).ResponseAsync;
             evidence = Observe(status, assignment, DateTimeOffset.UtcNow);
+            if (checkpoint && evidence.Outcome == "DRAIN_OBSERVED")
+                evidence = WireJson.IsDigest(status.CaptureJournalCheckpointSha256)
+                    ? evidence with { JournalCheckpointSha256 = status.CaptureJournalCheckpointSha256 }
+                    : evidence with { Outcome = "CAPTURE_CHECKPOINT_UNAVAILABLE" };
         }
         catch (Exception error) when (error is RpcException or IOException or UnauthorizedAccessException)
         {
@@ -35,7 +41,7 @@ internal static class WindowsMaintenanceReadiness
         return evidence.Outcome switch
         {
             "DRAIN_OBSERVED" => 0,
-            "CAPTURE_STATUS_UNAVAILABLE" or "CAPTURE_STATUS_UNVERIFIED" => 1,
+            "CAPTURE_STATUS_UNAVAILABLE" or "CAPTURE_STATUS_UNVERIFIED" or "CAPTURE_CHECKPOINT_UNAVAILABLE" => 1,
             _ => 2,
         };
     }
@@ -67,5 +73,6 @@ internal static class WindowsMaintenanceReadiness
     }
 
     internal sealed record DrainEvidence(string Outcome, string? SampledAtUtc = null, long? PendingReceipts = null,
-        long? UnsettledCommands = null, long? UncertainCommands = null, long? HeldFrames = null);
+        long? UnsettledCommands = null, long? UncertainCommands = null, long? HeldFrames = null,
+        string? JournalCheckpointSha256 = null);
 }

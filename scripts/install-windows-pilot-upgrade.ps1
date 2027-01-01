@@ -16,7 +16,8 @@ param(
     [string]$ExpectedSignerThumbprint,
     [Parameter(Mandatory)]
     [ValidatePattern('^[a-f0-9]{64}$')]
-    [string]$ExpectedAssignmentSha256
+    [string]$ExpectedAssignmentSha256,
+    [switch]$VerifyJournalContinuity
 )
 
 if (-not $IsWindows) { throw 'Run the signed pilot upgrade on Windows.' }
@@ -39,11 +40,13 @@ $holdPath = Join-Path $RuntimeConfig 'capture-maintenance.hold'
 foreach ($item in @($DataRoot, $RuntimeConfig, $holdPath)) { Assert-OrdinaryItem $item }
 
 function Read-ApprovedDrain {
-    $status = & $edge --maintenance-readiness $ExpectedAssignmentSha256
+    $command = if ($VerifyJournalContinuity) { '--maintenance-journal-checkpoint' } else { '--maintenance-readiness' }
+    $status = & $edge $command $ExpectedAssignmentSha256
     if ($LASTEXITCODE -ne 0 -or $null -eq $status) { return $null }
     $sample = $status | ConvertFrom-Json -AsHashtable
-    if ($sample.outcome -ceq 'DRAIN_OBSERVED') { return $sample }
-    return $null
+    if ($sample.outcome -cne 'DRAIN_OBSERVED') { return $null }
+    if ($VerifyJournalContinuity -and $sample.journalCheckpointSha256 -cnotmatch '^[a-f0-9]{64}$') { return $null }
+    return $sample
 }
 
 # Let the installed service read the hold, while refusing its replacement or removal during Setup.
@@ -59,7 +62,9 @@ try {
     $setupLock = Open-VerifiedSetup -Candidate $candidate -SignerThumbprint $ExpectedSignerThumbprint
     $process = $null
     try {
-        if ($null -eq (Read-ApprovedDrain)) {
+        $before = Read-ApprovedDrain
+        if ($null -eq $before) {
+            if ($VerifyJournalContinuity) { throw 'The installed service must report a journal checkpoint under the approved drain before Setup.' }
             throw 'The approved assignment must report an authenticated drain under the maintenance hold before the upgrade.'
         }
         $process = Start-Process -FilePath $candidate.Path -ArgumentList @('/quiet', '/norestart') -PassThru
@@ -78,7 +83,13 @@ try {
         if ($null -ne $after) { break }
         Start-Sleep -Milliseconds 500
     } while ($timeout.Elapsed.TotalSeconds -lt 45)
-    if ($null -eq $after) { throw 'The installed release did not confirm the expected maintenance hold and drain.' }
+    if ($null -eq $after) { throw 'The installed release did not confirm the expected maintenance hold and drain or requested journal checkpoint.' }
+    if ($VerifyJournalContinuity) {
+        if ($after.journalCheckpointSha256 -cne $before.journalCheckpointSha256) {
+            throw 'The retained capture journal changed across the upgrade. Keep the maintenance hold in place.'
+        }
+        Write-Host 'Verified that the retained capture journal checkpoint matched across the upgrade.'
+    }
     Write-Host "Verified Device Connect $Version at $ExpectedSourceRevision with the maintenance hold still active."
 } finally {
     $guard.Dispose()

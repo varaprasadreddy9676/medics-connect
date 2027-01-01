@@ -476,6 +476,76 @@ public sealed class SyntheticCaptureJournal : IDisposable
         };
     }
 
+    public string CaptureCheckpointSha256(CancellationToken cancellationToken)
+    {
+        using var db = Open();
+        using var tx = db.BeginTransaction(deferred: true);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendText("device-connect-capture-journal-checkpoint-v1");
+        AppendRows("capture_state", "SELECT id,scope_hmac,sequence,storage_cost FROM capture_state ORDER BY id");
+        AppendRows("command_intent", """
+            SELECT command_id,session_id,content_digest,sealed_content,cloud_version,executing_event_id,
+                completion_event_id,uncertain_event_id,state,started_at FROM command_intent ORDER BY command_id
+            """);
+        AppendRows("acquisition", """
+            SELECT sequence,raw_id,command_id,source_index,byte_length,received_at,sealed_evidence,receipt,receipt_at
+            FROM acquisition ORDER BY sequence
+            """);
+        AppendRows("capture_hold", """
+            SELECT hold_id,session_id,reason,digest,sealed_evidence,observed_at FROM capture_hold ORDER BY hold_id
+            """);
+        AppendRows("capture_frame_reservation", "SELECT command_id,bytes FROM capture_frame_reservation ORDER BY command_id");
+        AppendRows("capture_expired_intent", "SELECT command_id FROM capture_expired_intent ORDER BY command_id");
+        return Convert.ToHexStringLower(hash.GetHashAndReset());
+
+        void AppendRows(string source, string sql)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            AppendText(source);
+            using var command = Command(db, tx, sql);
+            using var rows = command.ExecuteReader();
+            while (rows.Read())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                hash.AppendData([1]);
+                for (var column = 0; column < rows.FieldCount; column++)
+                {
+                    switch (rows.GetValue(column))
+                    {
+                        case DBNull:
+                            hash.AppendData([0]);
+                            break;
+                        case long value:
+                            hash.AppendData([1]);
+                            AppendText(value.ToString(CultureInfo.InvariantCulture));
+                            break;
+                        case string value:
+                            hash.AppendData([2]);
+                            AppendText(value);
+                            break;
+                        case byte[] value:
+                            hash.AppendData([3]);
+                            AppendBytes(value);
+                            break;
+                        default:
+                            throw new InvalidDataException("Unexpected capture journal column type.");
+                    }
+                }
+            }
+            hash.AppendData([0]);
+        }
+
+        void AppendText(string value) => AppendBytes(Encoding.UTF8.GetBytes(value));
+
+        void AppendBytes(byte[] value)
+        {
+            Span<byte> length = stackalloc byte[sizeof(int)];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(length, value.Length);
+            hash.AppendData(length);
+            hash.AppendData(value);
+        }
+    }
+
     private PendingCaptureEvidence? FindForCommand(SqliteConnection db, SqliteTransaction tx, Guid command)
     {
         using var query = Command(db, tx, EvidenceColumns + " WHERE command_id=$command", ("$command", command.ToString("D")));

@@ -34,6 +34,7 @@ public sealed class CaptureConformance : IDisposable
         Guid executingEvent = default;
         Guid[] acked;
         CaptureEvidenceReceiptV2 receipt;
+        string receiptCheckpoint;
         using (var journal = OpenJournal())
         {
             var acknowledgements = new List<Guid>();
@@ -78,9 +79,13 @@ public sealed class CaptureConformance : IDisposable
             Assert.Equal(1, simulator.Executions);
             acked = acknowledgements.ToArray();
 
+            var pendingCheckpoint = journal.CaptureCheckpointSha256(cancellation);
             receipt = MakeReceipt(pending);
             Assert.False(journal.RecordReceipt(receipt with { Sequence = "2" }));
             Assert.True(journal.RecordReceipt(receipt));
+            receiptCheckpoint = journal.CaptureCheckpointSha256(cancellation);
+            Assert.True(WireJson.IsDigest(receiptCheckpoint));
+            Assert.NotEqual(pendingCheckpoint, receiptCheckpoint);
         }
 
         Assert.Single(acked);
@@ -91,7 +96,9 @@ public sealed class CaptureConformance : IDisposable
         Assert.Equal(4, recovery.CloudExecutionVersion);
         Assert.Equal(executingEvent, recovery.ExecutingEventId);
         Assert.True(reopened.RecordReceipt(receipt));
+        Assert.Equal(receiptCheckpoint, reopened.CaptureCheckpointSha256(cancellation));
         Assert.True(reopened.RecordCompletion(command.CommandId));
+        Assert.NotEqual(receiptCheckpoint, reopened.CaptureCheckpointSha256(cancellation));
         Assert.Empty(reopened.ReadUnfinishedExecutions());
         Assert.Equal(new CaptureJournalAttention(0, 0, 1), reopened.GetStatus().CaptureAttention);
     }

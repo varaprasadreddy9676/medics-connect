@@ -25,6 +25,8 @@ if (args is ["--hold-capture-for-maintenance", var heldAssignment])
     return WindowsCaptureMaintenance.Set(heldAssignment, hold: true);
 if (args is ["--release-capture-maintenance", var resumedAssignment])
     return WindowsCaptureMaintenance.Set(resumedAssignment, hold: false);
+if (args is ["--maintenance-journal-checkpoint", var checkpointAssignment])
+    return await WindowsMaintenanceReadiness.PrintAsync(checkpointAssignment, checkpoint: true);
 if (args is ["--maintenance-readiness", var expectedAssignment])
     return await WindowsMaintenanceReadiness.PrintAsync(expectedAssignment);
 if (args is ["--redeem-enrollment"])

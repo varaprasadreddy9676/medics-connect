@@ -110,13 +110,19 @@ sharing during Setup and leaves it in place for the site's approval to resume.
   -ExpectedSignerThumbprint $SignerThumbprint -ExpectedAssignmentSha256 $ExpectedAssignmentSha256
 ```
 
+Add `-VerifyJournalContinuity` when both the installed and candidate service
+versions support `--maintenance-journal-checkpoint`. The script requires the
+same checkpoint before and after Setup while the approved hold is active.
+The comparison covers encrypted capture records, receipt bytes, and journal
+state independently of how SQLite stores those records on disk.
+
 ### Rehearse maintenance hold on a disposable gateway
 
 Use an enrolled V2 gateway with its local synthetic simulator connected.
 Stop new HIS requests and use an assignment without existing held frames or
 uncertain outcomes. The script checks the authenticated status, places the
 hold, waits for the journal to drain, restarts the Windows service and
-checks that the hold survived. It verifies that a different assignment
+checks that the hold and journal checkpoint survived. It verifies that a different assignment
 cannot release the hold, then resumes the approved synthetic session.
 
 ```powershell
