@@ -17,6 +17,7 @@ CLIENT_ID = "dc-web"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--catalog", action="store_true", help="Expose the optional private catalog to enabled actors.")
+    parser.add_argument("--capture-review", action="store_true", help="Enable the capture review workspace when its APIs are deployed.")
     args = parser.parse_args()
     dev = bootstrap.DEV
     output = dev / "web"
@@ -49,7 +50,7 @@ def main():
     shutil.copyfile(ca[1], output / "tls-ca.pem")
     bootstrap.write_json(output / "runtime-config.json", dict(authority=AUTHORITY, realm=realm["realm"],
                                                                    name="Device Connect", clientId=CLIENT_ID,
-                                                                   catalog=args.catalog))
+                                                                   catalog=args.catalog, captureReview=args.capture_review))
     staged = realm_file.with_name(".web-realm.json")
     bootstrap.write_json(staged, realm, 0o444)
     staged.replace(realm_file)

@@ -5,6 +5,14 @@ internal static partial class ControlRoutes
     private static void MapCapturePolicy(RouteGroupBuilder scoped)
     {
         var capture = scoped.MapGroup("/v2/capture-review-items");
+        capture.MapGet("", (HttpContext http, ReviewStore store, string? cursor, int? limit, CancellationToken ct) =>
+        {
+            if ((cursor is not null && !WireJson.IsId(cursor)) || limit is < 1 or > 50)
+                return Task.FromResult(Format(http, Reply.Error(400, "INVALID_CURSOR")));
+            return Run(http, store, "technical:review", "HUMAN",
+                (tx, p) => ReviewStore.CaptureReviewPageAsync(tx, p,
+                    cursor is null ? Guid.Empty : Guid.Parse(cursor), limit ?? 25, ct), ct);
+        });
         capture.MapGet("/{id}", (HttpContext http, ReviewStore store, string id, CancellationToken ct) =>
             WithId(http, id, raw => Run(http, store, "technical:review", "HUMAN",
                 (tx, p) => ReviewStore.CapturePolicyDetailAsync(tx, p, raw, ct), ct)));

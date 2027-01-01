@@ -22,7 +22,7 @@ accessibility checks, scope, data source and exact tested commit.
 
 Run `python3 -B ops/web/setup.py` after base bootstrap and before Keycloak
 imports its synthetic realm. If preparing the capture and web overlays
-together, prepare capture first. Start the base PostgreSQL, identity and
+together, prepare capture first and pass `--capture-review` to web setup. Start the base PostgreSQL, identity and
 control services using the reference instructions, then run the web overlay.
 
 ```sh
