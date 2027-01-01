@@ -128,12 +128,19 @@ The one-shot mode checks preserved attempts and submits exact signed outcomes
 for those attempts. It makes no target delivery POST and advances no feed
 cursor. Exit zero means the events observable in that local inbox are settled.
 It cannot establish that an older backup contains every event known to the
-cloud. Keep normal sending stopped until the site's cloud handoff and receiver
-records have been reconciled with the restored inbox. After the authorized
-site operator records and approves that reconciliation, archive the
-`restore.pending` file with the case evidence while the relay is stopped.
-Then restart normal delivery. A successful one-shot reconciliation
-leaves the hold in place.
+cloud. After reconciling the cloud and HIS records, the authorized site
+operator records the approval in the site case and explicitly releases the
+hold while the relay is stopped:
+
+```sh
+dotnet /app/DeviceConnect.Relay.dll --release-restored-journal /configuration SITE-CASE-2027-001
+```
+
+Release requires a settled local journal and matching cloud coverage. The
+command records the reviewed case ID, bound route, saved cursor and UTC
+approval time in a private `restore-approved.json` before removing the hold.
+It leaves the relay stopped. If a check fails, retain the hold and use the
+site's reconciliation procedure. The one-shot mode leaves the hold in place.
 
 ## Save the same live on-demand capture
 

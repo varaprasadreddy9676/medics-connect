@@ -124,13 +124,14 @@ runner=$("${compose[@]}" ps -a -q relay-fixture-runner)
 runner_image=$(docker inspect -f '{{.Image}}' "$runner")
 check_relay() {
     local network=$1 check=$2
+    shift 2
     local state_mount="type=bind,src=$scratch/relay-state,dst=/data"
     if [[ $check == --check-config || $check == --check-route ]]; then state_mount+=,readonly; fi
     timeout 20 docker run --rm --network "$network" --read-only --tmpfs /tmp --cap-drop ALL \
         --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
         --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly" \
         --mount "$state_mount" --entrypoint dotnet "$runner_image" \
-        /app/DeviceConnect.Relay.dll "$check" /configuration
+        /app/DeviceConnect.Relay.dll "$check" /configuration "$@"
 }
 check_relay none --check-config | grep -Fqx RELAY_REFERENCE_CONFIGURATION_VALID
 step=relay-cloud-route-readiness
@@ -296,6 +297,12 @@ assert report["afterCursor"] == report["feedHeadCursor"] == "1"
 assert report["handoffHeadBeyondCursor"] == report["applicationHeadBeyondCursor"] == "0"
 COVERAGE
     [[ -f "$scratch/relay-state/restore.pending" ]]
+    if check_relay "${project}_fixture_uplink" --release-restored-journal fixture-restore >"$scratch/early-release.log" 2>&1; then
+        printf '%s\n' 'A restore with unsettled delivery attempts must refuse release.' >&2
+        exit 1
+    fi
+    grep -Fqx RELAY_REFERENCE_RESTORED_JOURNAL_UNSETTLED "$scratch/early-release.log"
+    [[ -f "$scratch/relay-state/restore.pending" && ! -e "$scratch/relay-state/restore-approved.json" ]]
     [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
 
     step=recover-existing-application-evidence
@@ -304,6 +311,22 @@ COVERAGE
     [[ -f "$scratch/relay-state/restore.pending" ]]
     wait_for_sqlite recovered
     [[ "$cloud_receipt" == "$(cat "$scratch/assertion")" ]]
+    [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
+    step=release-reviewed-restore
+    check_relay "${project}_fixture_uplink" --release-restored-journal fixture-restore |
+        grep -Fqx RELAY_REFERENCE_RESTORED_JOURNAL_RELEASED
+    [[ ! -e "$scratch/relay-state/restore.pending" ]]
+    python3 -B - "$scratch/relay-state/restore-approved.json" <<'APPROVAL'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+record = json.loads(path.read_text())
+assert record["schemaVersion"] == "2.0" and record["cursor"] == "1"
+assert record["caseId"] == "fixture-restore" and record["approvedAtUtc"]
+assert path.stat().st_mode & 0o077 == 0
+APPROVAL
     [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
     printf '%s\n' 'PASS stopped transport-accepted inbox restore, original target attempt, one receiving application row, and unchanged cloud handoff and receipt after exact evidence reconciliation.'
 fi

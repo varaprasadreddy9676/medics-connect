@@ -57,6 +57,10 @@ internal static class ProtectedRelayFiles
     private const UnixFileMode PrivateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const UnixFileMode PrivateDirectory = PrivateFile | UnixFileMode.UserExecute;
     private const string RestoreHold = "restore.pending";
+    private const string RestoreApproval = "restore-approved.json";
+
+    private sealed record RestoreApprovalRecord(string SchemaVersion, RelayRouteBinding Binding,
+        string Cursor, string CaseId, string ApprovedAtUtc);
 
     internal static ReferenceRelayOptions Load(string folder, DateTimeOffset now, bool requireActiveGrant = true)
     {
@@ -88,7 +92,7 @@ internal static class ProtectedRelayFiles
 
     internal static void CheckStateFiles(string folder)
     {
-        foreach (var name in new[] { "relay.sqlite", "relay.sqlite-wal", "relay.sqlite-shm", "relay.lock", RestoreHold })
+        foreach (var name in new[] { "relay.sqlite", "relay.sqlite-wal", "relay.sqlite-shm", "relay.lock", RestoreHold, RestoreApproval })
         {
             var path = Path.Combine(folder, name);
             var info = new FileInfo(path);
@@ -146,6 +150,64 @@ internal static class ProtectedRelayFiles
     }
 
     internal static bool HasRestoreHold(string stateDirectory) => PathExists(Path.Combine(stateDirectory, RestoreHold));
+
+    // The caller holds the journal lock across local inspection, cloud coverage and release.
+    internal static void ReleaseRestoreHold(ReferenceRelayOptions options, RelayPendingInspection inspection,
+        RelayRecoveryCoverageV2 coverage, string caseId, DateTimeOffset now)
+    {
+        if (caseId is not { Length: >= 1 and <= 64 } || !char.IsAsciiLetterOrDigit(caseId[0]) ||
+            caseId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-')))
+            throw new InvalidDataException("Supply the approved recovery case identifier.");
+
+        var stateDirectory = options.StateDirectory;
+        if (!HasRestoreHold(stateDirectory) || inspection is not { SchemaVersion: "2.0", Items.Length: 0, HasMore: false } ||
+            inspection.Binding != options.Binding || coverage.SchemaVersion != "2.0" ||
+            coverage.RouteId != options.Binding.RouteId || coverage.DestinationId != options.Binding.DestinationId ||
+            coverage.AfterCursor != inspection.JournalCursor || coverage.FeedHeadCursor != inspection.JournalCursor ||
+            coverage.HandoffHeadBeyondCursor != "0" || coverage.ApplicationHeadBeyondCursor != "0")
+            throw new InvalidDataException("The restored journal still requires site reconciliation.");
+
+        RequirePrivateDirectory(stateDirectory);
+        CheckStateFiles(stateDirectory);
+        var hold = Path.Combine(stateDirectory, RestoreHold);
+        if (!File.Exists(hold))
+            throw new InvalidDataException("The recovery hold is not a protected file.");
+
+        var approvalPath = Path.Combine(stateDirectory, RestoreApproval);
+        var approval = new RestoreApprovalRecord("2.0", options.Binding, inspection.JournalCursor, caseId, WireJson.Utc(now));
+        if (PathExists(approvalPath))
+        {
+            var retained = JsonSerializer.Deserialize<RestoreApprovalRecord>(Read(stateDirectory, RestoreApproval, 4096),
+                WireJson.Options);
+            if (retained is null || !WireJson.IsUtc(retained.ApprovedAtUtc) ||
+                retained != (approval with { ApprovedAtUtc = retained.ApprovedAtUtc }))
+                throw new InvalidDataException("The retained restore approval does not match this recovery case.");
+        }
+        else
+        {
+            var temporary = Path.Combine(stateDirectory, $".restore-approval-{Guid.NewGuid():N}.tmp");
+            var created = false;
+            try
+            {
+                using (var record = OpenPrivateFile(temporary, FileMode.CreateNew))
+                {
+                    created = true;
+                    JsonSerializer.Serialize(record, approval, WireJson.Options);
+                    record.Flush(flushToDisk: true);
+                }
+                File.Move(temporary, approvalPath, overwrite: false);
+            }
+            finally
+            {
+                if (created)
+                    File.Delete(temporary);
+            }
+        }
+
+        FlushRestoreDirectory(stateDirectory);
+        File.Delete(hold);
+        FlushRestoreDirectory(stateDirectory);
+    }
 
     internal static FileStream OpenJournalLock(string stateDirectory, FileMode mode) =>
         OpenPrivateFile(Path.Combine(stateDirectory, "relay.lock"), mode);

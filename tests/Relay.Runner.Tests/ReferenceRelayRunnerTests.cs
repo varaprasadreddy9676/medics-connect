@@ -410,6 +410,98 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
         Assert.Equal(originalDatabase, File.ReadAllBytes(occupiedPath));
     }
 
+    [Fact]
+    public void RestoreHoldRequiresEmptyPendingInspectionAndMatchingCloudCoverage()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+        var configuration = PrivateDirectory("approval-config");
+        var sourceDirectory = PrivateDirectory("approval-source");
+        var snapshotDirectory = PrivateDirectory("approval-snapshot");
+        var sourcePath = Path.Combine(sourceDirectory, "relay.sqlite");
+        var snapshotPath = Path.Combine(snapshotDirectory, "source.sqlite");
+        var stateDirectory = PrivateDirectory("approval-state");
+        var options = Options() with { StateDirectory = stateDirectory };
+        var (eventItem, representation) = Example();
+        var page = JsonSerializer.SerializeToUtf8Bytes(
+            new CanonicalCaptureFeedV2("2.0", [eventItem], "1", false), WireJson.Options);
+        var verifier = new EvidenceFixture();
+        using (var source = new RelayInbox(sourcePath, binding, key, TimeProvider.System, verifier, minimumFreeBytes: 0))
+        {
+            Assert.Equal(RelayFeedDisposition.Committed,
+                source.CommitFeed(binding, "0", page, [new RelayFetchedRevision(eventItem.EventId, representation)]).Disposition);
+        }
+        RelayInbox.BackupSnapshot(sourcePath, snapshotPath, binding, key);
+        ProtectedRelayFiles.StageRestoredJournal(configuration, options, key, snapshotPath);
+        var journalPath = Path.Combine(stateDirectory, "relay.sqlite");
+
+        var pending = RelayInbox.InspectPending(journalPath, binding, key);
+        var covered = new RelayRecoveryCoverageV2("2.0", binding.RouteId, binding.DestinationId,
+            "0", "1", "1", "1");
+        Assert.NotEmpty(pending.Items);
+        Assert.Throws<InvalidDataException>(() => ProtectedRelayFiles.ReleaseRestoreHold(options, pending,
+            covered, "case-pending", DateTimeOffset.UtcNow));
+        Assert.True(ProtectedRelayFiles.HasRestoreHold(stateDirectory));
+
+        using (var restored = new RelayInbox(journalPath, binding, key, TimeProvider.System, verifier, minimumFreeBytes: 0))
+        {
+            var handoff = Assert.Single(restored.ReadPendingHandoffs());
+            Assert.True(restored.ConfirmCloudHandoff(binding,
+                new("2.0", "RELAY_ACCEPTED", handoff.HandoffId, handoff.EventId, eventItem.CreatedAtUtc)));
+            var claim = Assert.IsType<RelaySendClaim>(restored.ClaimNext());
+            Assert.NotNull(restored.PrepareSend(claim));
+            Assert.True(restored.RecordTransportAccepted(claim));
+            var evidence = new RelayApplicationEvidenceV2("2.0", binding, claim.EventId, claim.ResultId, claim.Revision,
+                claim.AttemptId, claim.IdempotencyKey, Guid.NewGuid(), "APPLICATION_CONFIRMED", "fixture:confirmed",
+                WireJson.Utc(DateTimeOffset.UtcNow), eventItem.RepresentationSha256);
+            var exactEvidence = JsonSerializer.SerializeToUtf8Bytes(evidence, WireJson.Options);
+            Assert.True(restored.RecordApplicationEvidence(exactEvidence));
+            var notice = Assert.Single(restored.ReadPendingApplicationNotices());
+            Assert.True(restored.ConfirmCloudApplicationNotice(new("2.0", binding, claim.EventId,
+                evidence.ApplicationReceiptId, Guid.NewGuid(), notice.AuthenticatedEvidenceSha256,
+                WireJson.Utc(DateTimeOffset.UtcNow))));
+        }
+
+        var settled = RelayInbox.InspectPending(journalPath, binding, key);
+        Assert.Empty(settled.Items);
+        Assert.Equal("1", settled.JournalCursor);
+        Assert.Throws<InvalidDataException>(() => ProtectedRelayFiles.ReleaseRestoreHold(options, settled,
+            covered with { AfterCursor = "1", FeedHeadCursor = "2", HandoffHeadBeyondCursor = "0",
+                ApplicationHeadBeyondCursor = "0" }, "case-cloud-gap", DateTimeOffset.UtcNow));
+        Assert.True(ProtectedRelayFiles.HasRestoreHold(stateDirectory));
+
+        var settledCoverage = new RelayRecoveryCoverageV2("2.0", binding.RouteId, binding.DestinationId,
+            "1", "1", "0", "0");
+        ProtectedRelayFiles.ReleaseRestoreHold(options, settled, settledCoverage, "case-restore-001", DateTimeOffset.UtcNow);
+        Assert.False(ProtectedRelayFiles.HasRestoreHold(stateDirectory));
+        var approvalPath = Path.Combine(stateDirectory, "restore-approved.json");
+        Assert.True(File.Exists(approvalPath));
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(approvalPath));
+        using (var approval = JsonDocument.Parse(File.ReadAllBytes(approvalPath)))
+            Assert.Equal("case-restore-001", approval.RootElement.GetProperty("caseId").GetString());
+
+        var exactApproval = File.ReadAllBytes(approvalPath);
+        var holdPath = Path.Combine(stateDirectory, "restore.pending");
+        File.WriteAllText(holdPath, "recovery approval retry\n");
+        File.SetUnixFileMode(holdPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Assert.Throws<InvalidDataException>(() => ProtectedRelayFiles.ReleaseRestoreHold(options, settled,
+            settledCoverage, "case-different", DateTimeOffset.UtcNow));
+        Assert.True(ProtectedRelayFiles.HasRestoreHold(stateDirectory));
+        ProtectedRelayFiles.ReleaseRestoreHold(options, settled, settledCoverage, "case-restore-001",
+            DateTimeOffset.UtcNow.AddMinutes(1));
+        Assert.False(ProtectedRelayFiles.HasRestoreHold(stateDirectory));
+        Assert.Equal(exactApproval, File.ReadAllBytes(approvalPath));
+    }
+
+    private sealed class EvidenceFixture : IRelayApplicationEvidenceVerifier
+    {
+        public RelayApplicationEvidenceV2? Verify(RelayRouteBinding expected, ReadOnlyMemory<byte> exactEvidence)
+        {
+            var evidence = JsonSerializer.Deserialize<RelayApplicationEvidenceV2>(exactEvidence.Span, WireJson.Options);
+            return evidence?.Binding == expected ? evidence : null;
+        }
+    }
+
     private string PrivateDirectory(string name)
     {
         var path = Path.Combine(directory, name);
