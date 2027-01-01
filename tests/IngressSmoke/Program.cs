@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using DeviceConnect.Contracts;
 using Npgsql;
@@ -21,6 +22,7 @@ using var foreignCa = CreateAuthority("Device Connect untrusted test CA");
 using var server = Issue(ca, "localhost", true);
 using var deviceA = Issue(ca, "synthetic gateway A", false);
 using var deviceB = Issue(ca, "synthetic gateway B", false);
+using var replacementDevice = Issue(ca, "synthetic successor gateway", false);
 using var untrusted = Issue(foreignCa, "untrusted gateway", false);
 using var unmapped = Issue(ca, "unmapped gateway", false);
 
@@ -51,6 +53,7 @@ try
         var baseAddress = await ReadAddress(api);
         using var a = Client(baseAddress, deviceA);
         using var b = Client(baseAddress, deviceB);
+        using var replacement = Client(baseAddress, replacementDevice);
         using var unknown = Client(baseAddress, unmapped);
         using var invalid = Client(baseAddress, untrusted);
         using var anonymous = Client(baseAddress, null);
@@ -63,10 +66,41 @@ try
             "only the authenticated lane appears");
 
         await Expect(Post(a, fixture with { Sequence = "2" }), HttpStatusCode.Conflict, "SEQUENCE_GAP");
-        await Expect(Post(a, fixture with { PayloadSha256 = new string('0', 64) }),
-            HttpStatusCode.UnprocessableEntity, "HASH_OR_LENGTH_MISMATCH");
-        await Expect(Post(a, fixture with { ProfileLockSha256 = new string('2', 64) }),
-            HttpStatusCode.UnprocessableEntity, "PROFILE_LOCK_MISMATCH");
+
+        // All refusals use the authenticated lane's current head and new identities.
+        (Func<RawEnvelope, Task<HttpResponseMessage>> Send, HttpStatusCode Status, string Code)[] refusals =
+        [
+            (record => Post(a, record with { PayloadSha256 = new string('0', 64) }),
+                HttpStatusCode.UnprocessableEntity, "HASH_OR_LENGTH_MISMATCH"),
+            (record => Post(a, record with { ByteLength = record.ByteLength + 1 }),
+                HttpStatusCode.UnprocessableEntity, "HASH_OR_LENGTH_MISMATCH"),
+            (record => Post(a, record with { SchemaVersion = "2.0" }),
+                HttpStatusCode.BadRequest, "UNSUPPORTED_SCHEMA"),
+            (record => PostBody(a, JsonSerializer.Serialize(record, WireJson.Options)[..^1]),
+                HttpStatusCode.BadRequest, "INVALID_ENVELOPE"),
+            (record =>
+            {
+                // Valid JSON and envelope. Exact Content-Length exceeds the wire limit by one byte.
+                var json = JsonSerializer.Serialize(record, WireJson.Options);
+                return PostBody(a, json + new string(' ', WireJson.MaxEnvelopeBytes + 1 - Encoding.UTF8.GetByteCount(json)));
+            }, HttpStatusCode.RequestEntityTooLarge, "PAYLOAD_TOO_LARGE"),
+            (record => Post(a, record with { ProfileLockSha256 = new string('2', 64) }),
+                HttpStatusCode.UnprocessableEntity, "PROFILE_LOCK_MISMATCH")
+        ];
+        foreach (var refusal in refusals)
+        {
+            var rejected = fixture with { RawId = Guid.NewGuid().ToString("D") };
+            await Expect(refusal.Send(rejected), refusal.Status, refusal.Code);
+            await Expect(a.GetAsync(ReceiptPath(rejected.RawId)), HttpStatusCode.NotFound, "NOT_FOUND");
+            var current = await a.GetFromJsonAsync<ActiveAssignment[]>("/api/v1/edge/assignments", WireJson.Options);
+            Check(current is [{ ExpectedSequence: "1" }] && current[0].AssignmentId == fixture.AssignmentId,
+                $"{refusal.Code} leaves the authenticated lane head unchanged");
+        }
+        Check((bool)(await Scalar("""
+            SELECT NOT EXISTS (SELECT FROM dc.raw_record WHERE tenant_id = @tenant)
+                AND NOT EXISTS (SELECT FROM dc.receipt WHERE tenant_id = @tenant)
+                AND NOT EXISTS (SELECT FROM dc.parse_job WHERE tenant_id = @tenant)
+            """, ("tenant", laneA.Tenant)))!, "HTTP refusals leave no raw rows, receipts or parse jobs");
 
         await Execute("""
             CREATE FUNCTION dc.test_fail_job() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -95,6 +129,15 @@ try
         Check(fromLookup == receipts[0], "reconciliation returns the original receipt");
         await Expect(Post(a, fixture with { ReceivedAtUtc = "2027-01-01T03:25:06.000Z" }),
             HttpStatusCode.Conflict, "RAW_ID_CONFLICT");
+        byte[] changed = [.. fixture.DecodePayload(), (byte)' '];
+        await Expect(Post(a, fixture with
+        {
+            ByteLength = changed.Length,
+            PayloadSha256 = WireJson.Sha256(changed),
+            PayloadBase64 = Convert.ToBase64String(changed)
+        }), HttpStatusCode.Conflict, "RAW_ID_CONFLICT");
+        Check(await a.GetFromJsonAsync<RawReceipt>(ReceiptPath(fixture.RawId), WireJson.Options) == receipts[0],
+            "same-ID conflicts leave the original receipt unchanged");
         await Expect(Post(a, fixture with { RawId = Guid.NewGuid().ToString() }),
             HttpStatusCode.Conflict, "SEQUENCE_CONFLICT");
         await Expect(b.GetAsync(ReceiptPath(fixture.RawId)), HttpStatusCode.NotFound);
@@ -111,9 +154,45 @@ try
             """, ("tenant", laneA.Tenant), ("payload", fixture.DecodePayload())))! == 1, "atomic raw, receipt and parse job");
         await VerifyRuntimeScope(runtimeDsn, laneA, laneB);
 
-        await Execute("UPDATE dc.assignment SET active = false WHERE tenant_id = @tenant", ("tenant", laneA.Tenant));
+        var lostReply = fixture with { RawId = Guid.NewGuid().ToString("D"), Sequence = "2" };
+        // Discard the successful response at the client boundary. Reconcile without reading its receipt body.
+        using (var discarded = await Post(a, lostReply))
+            Check(discarded.StatusCode == HttpStatusCode.Created, "response fault was injected after a real commit");
+        var afterLoss = await a.GetFromJsonAsync<RawReceipt>(ReceiptPath(lostReply.RawId), WireJson.Options);
+        using (var recover = await Post(a, lostReply))
+        {
+            var replay = await recover.Content.ReadFromJsonAsync<RawReceipt>(WireJson.Options);
+            Check(recover.StatusCode == HttpStatusCode.OK && afterLoss is not null && afterLoss.Matches(lostReply) && replay == afterLoss,
+                "the exact receipt survives client-side response loss, lookup and retry");
+        }
+
+        await IngressLaneProgression.VerifyAsync(admin, adminDsn, runtimeDsn, laneA.Tenant, laneA.Facility,
+            WireJson.Sha256(deviceA.RawData), fixture);
+
+        var successor = Guid.NewGuid();
+        (string, object)[] binding = [("tenant", laneA.Tenant), ("facility", laneA.Facility), ("gateway", successor),
+            ("assignment", laneA.Assignment), ("device", laneA.Device), ("profile", fixture.ProfileLockSha256)];
+        await Execute("INSERT INTO dc.gateway_identity (tenant_id,facility_id,gateway_id,fingerprint) VALUES (@tenant,@facility,@gateway,@fingerprint)",
+            [..binding, ("fingerprint", WireJson.Sha256(replacementDevice.RawData))]);
+        const string activate = """
+            INSERT INTO dc.assignment (tenant_id,facility_id,assignment_id,generation,gateway_id,device_id,profile_lock,active)
+            VALUES (@tenant,@facility,@assignment,2,@gateway,@device,@profile,true)
+            """;
+        try
+        {
+            await Execute(activate, binding);
+            throw new InvalidOperationException("Database admitted two active owners.");
+        }
+        catch (PostgresException error) when (error.SqlState == PostgresErrorCodes.UniqueViolation && error.ConstraintName == "assignment_active_device") { }
+        await Execute("UPDATE dc.assignment SET active=false WHERE tenant_id=@tenant AND assignment_id=@assignment AND generation=1;\n" + activate,
+            binding);
+        Check(await a.GetFromJsonAsync<RawReceipt>(ReceiptPath(fixture.RawId), WireJson.Options) == receipts[0],
+            "former gateway can still reconcile its exact historical receipt");
+        var currentBinding = await replacement.GetFromJsonAsync<ActiveAssignment[]>("/api/v1/edge/assignments", WireJson.Options);
+        Check(currentBinding is [{ ExpectedSequence: "1", Generation: "2" }], "successor owns only the active generation");
+        await Expect(replacement.GetAsync(ReceiptPath(fixture.RawId)), HttpStatusCode.NotFound);
         await Expect(Post(a, fixture), HttpStatusCode.OK);
-        await Expect(Post(a, fixture with { RawId = Guid.NewGuid().ToString(), Sequence = "2" }),
+        await Expect(Post(a, fixture with { RawId = Guid.NewGuid().ToString(), Sequence = "3" }),
             HttpStatusCode.Conflict, "STALE_GENERATION");
         await Execute("UPDATE dc.gateway_identity SET revoked_at = clock_timestamp() WHERE tenant_id = @tenant",
             ("tenant", laneA.Tenant));
@@ -208,6 +287,12 @@ HttpClient Client(Uri address, X509Certificate2? certificate)
 
 static Task<HttpResponseMessage> Post(HttpClient http, RawEnvelope envelope) =>
     http.PostAsJsonAsync("/api/v1/edge/raw-records", envelope, WireJson.Options);
+
+static async Task<HttpResponseMessage> PostBody(HttpClient http, string json)
+{
+    using var body = new StringContent(json, Encoding.UTF8, "application/json");
+    return await http.PostAsync("/api/v1/edge/raw-records", body);
+}
 
 static string ReceiptPath(string id) => $"/api/v1/edge/raw-records/{id}/receipt";
 

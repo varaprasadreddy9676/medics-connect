@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -60,12 +61,7 @@ var socket = Path.Combine(directory.FullName, "p.sock");
 var nonceFile = Path.Combine(directory.FullName, "nonce");
 var nonce = RandomNumberGenerator.GetBytes(32);
 await File.WriteAllBytesAsync(nonceFile, nonce);
-var parserStart = StartFor(args[0]);
-parserStart.Environment["DC_PARSER_SOCKET"] = socket;
-parserStart.Environment["DC_PARSER_VERSION"] = "1.0.0";
-parserStart.Environment["DC_PARSER_MANIFEST_SHA256"] = manifestDigest;
-parserStart.Environment["DC_PARSER_NONCE_FILE"] = nonceFile;
-using var parserProcess = Process.Start(parserStart)!;
+using var parserProcess = StartParser(args[0], socket, manifestDigest, nonceFile);
 try
 {
     await Wait(() => Task.FromResult(Path.Exists(socket)), parserProcess);
@@ -167,7 +163,61 @@ try
     await RunWorkerProcess(processJob);
     Check(await worker.ClaimAsync(scopeA, ct) is null, "processed jobs cannot be claimed");
     Check(await JobOutcome(foreignRecord) is null, "foreign facility job never advanced");
+    await VerifyDeploymentProcessLoss();
     Console.WriteLine("Device Connect PostgreSQL parse worker smoke passed.");
+
+    async Task VerifyDeploymentProcessLoss()
+    {
+        var siblingManifest = new string('a', 64);
+        var siblingPackage = new string('b', 64);
+        await Execute("""
+            INSERT INTO dc.profile_lock (tenant_id, facility_id, profile_lock, plugin_id, package_version,
+                manifest_sha256, parser_package_sha256, mapping_version, context_issuer)
+            VALUES (@tenant, @facility, @lock, 'dc.parser.sim-line', '1.0.0', @manifest, @package, '1.0.0', 'urn:dc:demo:order')
+            """, ("tenant", scopeA.TenantId), ("facility", scopeA.FacilityId), ("lock", unavailable.ProfileLock),
+            ("manifest", siblingManifest), ("package", siblingPackage));
+        var siblingSocket = Path.Combine(directory.FullName, "healthy.sock");
+        var siblingNonceFile = Path.Combine(directory.FullName, "healthy-nonce");
+        var siblingNonce = RandomNumberGenerator.GetBytes(32);
+        await File.WriteAllBytesAsync(siblingNonceFile, siblingNonce);
+        using var siblingProcess = StartParser(args[0], siblingSocket, siblingManifest, siblingNonceFile);
+        try
+        {
+            await Wait(() => Task.FromResult(Path.Exists(siblingSocket)), siblingProcess);
+            using var routes = new ParseProcessor([
+                new ParserDeployment(packageDigest, socket, parserIdentity),
+                new ParserDeployment(siblingPackage, siblingSocket,
+                    new ParserIdentity("dc.parser.sim-line", "1.0.0", siblingManifest, siblingNonce))
+            ]);
+            var ready = await Ingest(unavailable, 2, "SIBLING-READY");
+            await Complete(await Claim(ready), routes, "AWAITING_REVIEW");
+
+            Check(!parserProcess.HasExited, "primary parser process was live before abrupt termination");
+            await Stop(parserProcess);
+            Check(parserProcess.ExitCode != 0, "primary parser process exited abnormally");
+
+            var failedRecord = await Ingest(main, 10, "PARSER-PROCESS-LOSS");
+            var interrupted = await Claim(failedRecord);
+            var interruptedOutcome = await routes.ParseAsync(interrupted, ct);
+            var healthyRecord = await Ingest(unavailable, 3, "SIBLING-STILL-HEALTHY");
+            Check(await worker.CompleteAsync(interrupted, interruptedOutcome, ct) &&
+                await JobOutcome(failedRecord) == "PARSER_TEMPORARILY_UNAVAILABLE", "failed deployment schedules retry");
+            await Complete(await Claim(healthyRecord), routes, "AWAITING_REVIEW");
+
+            Check(await Scalar("""
+                SELECT EXISTS (SELECT FROM dc.parse_attempt WHERE attempt_id = @attempt AND status = 'RETRY')
+                    AND EXISTS (SELECT FROM dc.receipt WHERE raw_id = @failed)
+                    AND NOT EXISTS (SELECT FROM dc.parse_candidate WHERE raw_id = @failed)
+                """, ("attempt", interrupted.AttemptId), ("failed", failedRecord)) is true,
+                "abrupt parser loss retains the receipt and records a retry without a candidate");
+            Check(!siblingProcess.HasExited, "the sibling parser process stayed live");
+            Console.WriteLine("PASS real parser process loss schedules retry while unrelated ingress and parsing continue.");
+        }
+        finally
+        {
+            await Stop(siblingProcess);
+        }
+    }
 
     async Task<ParseLease> Claim(Guid raw)
     {
@@ -210,11 +260,64 @@ try
 
     async Task RunWorkerProcess(Guid raw)
     {
+        // Withhold the parser response so the real worker can be killed with a committed lease.
+        var blockedSocket = Path.Combine(directory.FullName, "blocked.sock");
+        using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        listener.Bind(new UnixDomainSocketEndPoint(blockedSocket));
+        listener.Listen(1);
+        Guid abandoned;
+        using (var interrupted = await StartWorker(blockedSocket))
+        {
+            try
+            {
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var connection = await listener.AcceptAsync(deadline.Token);
+                abandoned = (Guid)(await Scalar("""
+                    SELECT lease_token FROM dc.parse_job WHERE raw_id=@raw AND state='LEASED' AND attempt_count=1
+                    """, ("raw", raw)) ?? throw new InvalidOperationException("No committed worker lease."));
+                await Stop(interrupted);
+                Check(interrupted.ExitCode != 0, "worker process was interrupted");
+                Check(await Scalar("""
+                    SELECT EXISTS (SELECT FROM dc.receipt WHERE raw_id=@raw)
+                        AND NOT EXISTS (SELECT FROM dc.parse_candidate WHERE raw_id=@raw)
+                        AND EXISTS (SELECT FROM dc.parse_job WHERE raw_id=@raw AND state='LEASED' AND lease_token=@token)
+                    """, ("raw", raw), ("token", abandoned)) is true, "abandoned lease and receipt remain without a candidate");
+            }
+            finally
+            {
+                await Stop(interrupted);
+            }
+        }
+        await Execute("""
+            UPDATE dc.parse_job SET lease_expires_at = clock_timestamp() - interval '1 second'
+            WHERE raw_id=@raw AND state='LEASED' AND lease_token=@token
+            """, ("raw", raw), ("token", abandoned));
+        using var recovered = await StartWorker(socket);
+        try
+        {
+            await Wait(async () => await JobOutcome(raw) == "AWAITING_REVIEW", recovered);
+            Check(await Scalar("""
+                SELECT (SELECT count(*) FROM dc.parse_attempt WHERE raw_id=@raw)=2
+                    AND EXISTS (SELECT FROM dc.parse_attempt WHERE raw_id=@raw AND attempt_id=@token
+                        AND attempt_number=1 AND status='EXPIRED' AND reason='PARSE_LEASE_EXPIRED')
+                    AND EXISTS (SELECT FROM dc.parse_attempt WHERE raw_id=@raw AND attempt_number=2 AND status='PARSED')
+                    AND (SELECT count(*) FROM dc.parse_candidate WHERE raw_id=@raw)=1
+                    AND (SELECT count(*) FROM dc.receipt WHERE raw_id=@raw)=1
+                """, ("raw", raw), ("token", abandoned)) is true, "restart recovered the input once after lease expiry");
+        }
+        finally
+        {
+            await Stop(recovered);
+        }
+    }
+
+    async Task<Process> StartWorker(string parserSocket)
+    {
         var deployment = Path.Combine(directory.FullName, "deployments.json");
         await File.WriteAllBytesAsync(deployment, JsonSerializer.SerializeToUtf8Bytes(new[]
         {
             new { pluginId = "dc.parser.sim-line", packageVersion = "1.0.0", manifestSha256 = manifestDigest,
-                packageSha256 = packageDigest, socketPath = socket, nonceFile }
+                packageSha256 = packageDigest, socketPath = parserSocket, nonceFile }
         }));
         var start = StartFor(args[1]);
         start.Environment["DC_WORKER_TENANT_ID"] = scopeA.TenantId.ToString("D");
@@ -222,15 +325,7 @@ try
         start.Environment["DC_WORKER_ACTOR_ID"] = Guid.NewGuid().ToString("D");
         start.Environment["DC_WORKER_POSTGRES"] = workerDsn;
         start.Environment["DC_WORKER_PARSERS_FILE"] = deployment;
-        using var process = Process.Start(start)!;
-        try
-        {
-            await Wait(async () => await JobOutcome(raw) == "AWAITING_REVIEW", process);
-        }
-        finally
-        {
-            await Stop(process);
-        }
+        return Process.Start(start) ?? throw new InvalidOperationException("Worker process did not start.");
     }
 
     async Task<Guid> Ingest(Lane lane, int sequence, string mid, string right = "15.0", string context = "TEST-ORDER-1001")
@@ -302,6 +397,16 @@ static ProcessStartInfo StartFor(string assembly)
     };
     process.ArgumentList.Add(assembly);
     return process;
+}
+
+static Process StartParser(string assembly, string socket, string manifest, string nonceFile)
+{
+    var start = StartFor(assembly);
+    start.Environment["DC_PARSER_SOCKET"] = socket;
+    start.Environment["DC_PARSER_VERSION"] = "1.0.0";
+    start.Environment["DC_PARSER_MANIFEST_SHA256"] = manifest;
+    start.Environment["DC_PARSER_NONCE_FILE"] = nonceFile;
+    return Process.Start(start)!;
 }
 
 static async Task Wait(Func<Task<bool>> ready, Process process)
