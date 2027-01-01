@@ -2,6 +2,17 @@
 
 Every requirement below links to its original criterion. Update only with executed evidence that covers the full criterion.
 
+## First production release scope
+
+AI-assisted authoring and provider integration, plus the in-app plugin
+marketplace, are deferred. This includes B05-04 and B03-09, PV-29, and the
+AI or marketplace portions of mixed criteria. The launch scope retains approved packages and manual profile workflows
+for the supported configuration. Signature checks, version pinning, sandboxing, controlled
+activation and rollback remain part of the operational release.
+
+The matrix below measures the original V6.1 roadmap under its original
+evidence statuses. Production readiness is evaluated for the launch scope.
+
 | ID | Status | Criterion | Evidence |
 |---|---|---|---|
 | B01-01 | PASS | [Fresh local environment runs Compose, schema migrations, real OIDC/mTLS, CLI and complete synthetic path without medics, ICP, AI, paid cloud, Kafka/object-store/marketplace.](specifications/BUILD_01_SPEC.md) | [Linux Compose with real PKI and Keycloak, CLI, simulator and receiver](BUILD_01_EVIDENCE.md) |
