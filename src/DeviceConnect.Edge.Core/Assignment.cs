@@ -13,8 +13,13 @@ public sealed record Assignment(
     string ProfileLockSha256, DateTimeOffset NotBeforeUtc, DateTimeOffset ExpiresAtUtc,
     Uri CloudOrigin, string GatewayCertificateSha256, int? TcpPort = null, SerialSettings? Serial = null,
     ReadyFileSettings? ReadyFile = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FacilityId = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FacilityId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CloudTlsServerSha256 = null)
 {
+    [JsonIgnore]
+    public bool HasPinnedSiteCloud => !CloudOrigin.IsLoopback && CloudOrigin.HostNameType == UriHostNameType.Dns &&
+        FacilityId is { } facility && facility != Guid.Empty && WireJson.IsDigest(CloudTlsServerSha256);
+
     public LaneIdentity Lane => new(TenantId, GatewayId, AssignmentId, Generation, DeviceId, ProfileLockSha256);
 
     public static Assignment Read(string directory)
@@ -70,6 +75,8 @@ public sealed record Assignment(
             CloudOrigin is null || !CloudOrigin.IsAbsoluteUri || CloudOrigin.Scheme != Uri.UriSchemeHttps ||
             CloudOrigin.AbsolutePath != "/" || CloudOrigin.UserInfo.Length != 0 || CloudOrigin.Query.Length != 0 ||
             CloudOrigin.Fragment.Length != 0 || transports != 1 ||
+            (CloudTlsServerSha256 is not null && !HasPinnedSiteCloud) ||
+            (FacilityId is not null && !CloudOrigin.IsLoopback && !HasPinnedSiteCloud) ||
             (TcpPort is { } port && port is < 1 or > 65_535) ||
             (Serial is { } serial && !serial.IsValid()) ||
             (ReadyFile is { } file && !file.IsValid()))

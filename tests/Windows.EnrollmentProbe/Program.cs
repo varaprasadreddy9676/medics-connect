@@ -1,4 +1,5 @@
 using System.Buffers.Text;
+using System.Net.Security;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -7,6 +8,7 @@ using System.Text.Json;
 using DeviceConnect.Contracts;
 using DeviceConnect.Edge.Core;
 using DeviceConnect.Edge.WindowsService.Enrollment;
+using DeviceConnect.Edge.WindowsService;
 
 [assembly: SupportedOSPlatform("windows")]
 
@@ -102,10 +104,33 @@ try
         RSASignaturePadding.Pkcs1);
     assignRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
     using var assignmentSigner = assignRequest.CreateSelfSigned(now.AddMinutes(-2), now.AddHours(1));
-    var assignmentBytes = JsonSerializer.SerializeToUtf8Bytes(signedAssignment, WireJson.Options);
-    var signed = new SignedCms(new ContentInfo(assignmentBytes), detached: true);
-    signed.ComputeSignature(new CmsSigner(assignmentSigner), silent: true);
-    var approved = Assignment.Read(assignmentSigner.RawData, assignmentBytes, signed.Encode(), profileLock);
+    Assignment ReadAssignment(Assignment value)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, WireJson.Options);
+        var signature = new SignedCms(new ContentInfo(bytes), detached: true);
+        signature.ComputeSignature(new CmsSigner(assignmentSigner), silent: true);
+        return Assignment.Read(assignmentSigner.RawData, bytes, signature.Encode(), profileLock);
+    }
+
+    var approved = ReadAssignment(signedAssignment);
+    var privateOrigin = new Uri("https://ingress.pilot.example.invalid/");
+    var privateBinding = ReadAssignment(signedAssignment with { CloudOrigin = privateOrigin,
+        CloudTlsServerSha256 = WireJson.Sha256(assignmentSigner.RawData) });
+    Require(privateBinding.HasPinnedSiteCloud, "the signed private pilot cloud has a facility and exact TLS leaf");
+    try
+    {
+        _ = ReadAssignment(signedAssignment with { CloudOrigin = privateOrigin });
+        throw new InvalidOperationException("An unpinned facility-bound cloud origin was accepted.");
+    }
+    catch (InvalidDataException)
+    {
+    }
+    var pin = Convert.FromHexString(privateBinding.CloudTlsServerSha256!);
+    Require(WindowsGatewayTls.MatchesPinnedLeaf(assignmentSigner, SslPolicyErrors.None, pin) &&
+        !WindowsGatewayTls.MatchesPinnedLeaf(assignmentSigner, SslPolicyErrors.RemoteCertificateNameMismatch, pin) &&
+        !WindowsGatewayTls.MatchesPinnedLeaf(assignmentSigner, SslPolicyErrors.RemoteCertificateChainErrors, pin) &&
+        !WindowsGatewayTls.MatchesPinnedLeaf(issuer, SslPolicyErrors.None, pin),
+        "private cloud TLS requires hostname, chain and the exact approved leaf");
     var complete = attempt with { Certificate = reply };
     Require(WindowsEnrollmentService.SelectCredential(trust, approved, complete, now) == reply,
         "signed assignment selects the issued credential");

@@ -34,8 +34,8 @@ internal sealed class SyntheticProvisioningPackage
 
         var assignment = DeviceConnect.Edge.Core.Assignment.Read(authority, Entry("assignment.json", 16_384),
             Entry("assignment.p7s", 16_384), Entry("profile-lock.json", 65_536));
-        if (!assignment.CloudOrigin.IsLoopback || assignment.TcpPort is null)
-            throw new InvalidDataException("Graphical first-run accepts a local synthetic TCP profile.");
+        if ((!assignment.CloudOrigin.IsLoopback && !assignment.HasPinnedSiteCloud) || assignment.TcpPort is null)
+            throw new InvalidDataException("Graphical first-run requires a synthetic TCP profile with an approved cloud binding.");
 
         return new(bytes, assignment);
 

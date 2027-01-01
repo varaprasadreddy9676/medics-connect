@@ -316,14 +316,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                 if (cert is null || !CanUsePrivateKey(cert))
                     throw new OwnershipRefusedException("OWNERSHIP_CLIENT_KEY_UNAVAILABLE");
 
-                using var handler = new HttpClientHandler
-                {
-                    AllowAutoRedirect = false,
-                    UseProxy = false,
-                    ClientCertificateOptions = ClientCertificateOption.Manual,
-                    CheckCertificateRevocationList = true
-                };
-                handler.ClientCertificates.Add(cert);
+                using var handler = WindowsGatewayTls.CreateHandler(assignment, cert, useProxy: false);
                 using var http = new HttpClient(handler, disposeHandler: false);
                 var (ownership, stream, inbox) = await binding.OpenAsync(assignment, http, shutdown);
                 using (ownership)
@@ -412,6 +405,14 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                 if (capture)
                     captureStatus = WindowsCaptureObservation.Held(refusal.Code);
             }
+            catch (HttpRequestException error) when (error.HttpRequestError == HttpRequestError.SecureConnectionError &&
+                !shutdown.IsCancellationRequested)
+            {
+                ownershipState = "HELD";
+                acquisitionIssue = "OWNERSHIP_CLOUD_TLS_REFUSED";
+                if (capture)
+                    captureStatus = WindowsCaptureObservation.Held(acquisitionIssue);
+            }
             catch (Exception error) when (!shutdown.IsCancellationRequested && (error is HttpRequestException or OperationCanceledException))
             {
                 ownershipState = "HELD";
@@ -447,13 +448,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, Windo
                 continue;
             }
 
-            using var handler = new HttpClientHandler
-            {
-                AllowAutoRedirect = false,
-                ClientCertificateOptions = ClientCertificateOption.Manual,
-                CheckCertificateRevocationList = true
-            };
-            handler.ClientCertificates.Add(certificate);
+            using var handler = WindowsGatewayTls.CreateHandler(assignment, certificate, useProxy: true);
             using var http = new HttpClient(handler, disposeHandler: false);
             cloudState = "AWAITING_DURABLE_RECEIPT";
             var uploader = new EdgeUploader(http, assignment.CloudOrigin, active);

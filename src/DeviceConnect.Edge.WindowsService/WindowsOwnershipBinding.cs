@@ -54,7 +54,8 @@ internal sealed class WindowsOwnershipBinding : IDisposable
 
     internal static WindowsOwnershipBinding Load(Assignment assignment)
     {
-        if (!assignment.CloudOrigin.IsLoopback || (assignment.TcpPort is null && assignment.ReadyFile is null))
+        if ((!assignment.CloudOrigin.IsLoopback && !assignment.HasPinnedSiteCloud) ||
+            (assignment.TcpPort is null && assignment.ReadyFile is null))
             throw new OwnershipRefusedException("OWNERSHIP_LOCAL_REFERENCE_TRANSPORT_REQUIRED");
 
         var config = JsonSerializer.Deserialize<Mode>(ReadConfig("ownership-v2.json", 4096), WireJson.Options);

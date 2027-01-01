@@ -137,3 +137,25 @@ assignment, check the new effective fingerprint and a fresh cloud receipt.
 The Windows enrollment probe also checks that persisted prior and renewed
 credentials remain distinct across reload and that the prior credential
 cannot be selected at overlap expiry.
+
+
+### Rehearse against the private site ingress
+
+For an isolated Windows bench running the existing synthetic instrument
+simulator, a signed assignment can connect to the private site ingress
+instead of the workstation's loopback ingress. Use the approved DNS HTTPS
+origin in `cloudOrigin`, the approved facility UUID in `facilityId`, and the
+SHA-256 digest of the exact ingress TLS leaf DER in
+`cloudTlsServerSha256`. Install the approved ingress trust chain in the
+Windows machine trust store through the site process. The worker requires
+normal trusted chain and hostname verification in addition to the leaf pin.
+A certificate rotation requires a newly approved signed assignment.
+
+Keep the synthetic TCP simulator on the workstation loopback and use the
+matching facility-scoped ownership, context, parser and HIS receiving
+fixtures. Exercise enrollment, signed activation, freshness, capture and
+exact application receipt through the private ingress. Run the same bench
+script with a mismatched pin in a separately signed disposable assignment and
+`-ExpectIngressTlsRefusal`. Confirm the ownership lane reports a TLS refusal
+and the isolated cloud has no receipt for that attempt. Site instrument qualification
+uses the approved instrument's protocol and physical-identity evidence.

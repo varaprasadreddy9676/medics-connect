@@ -6,7 +6,8 @@ param(
     [string]$ApprovedGrantFile,
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string]$ExpectedActivatedCertificateSha256,
-    [DateTimeOffset]$CloudReceiptAfterUtc
+    [DateTimeOffset]$CloudReceiptAfterUtc,
+    [switch]$ExpectIngressTlsRefusal
 )
 
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
@@ -53,6 +54,9 @@ if ($ApprovedGrantFile) {
     }
 }
 
+if ($ExpectIngressTlsRefusal -and $PSBoundParameters.ContainsKey('CloudReceiptAfterUtc')) {
+    throw 'Use separate runs for expected cloud acceptance and expected TLS refusal.'
+}
 if ($PSBoundParameters.ContainsKey('CloudReceiptAfterUtc') -and -not $ExpectedActivatedCertificateSha256) {
     throw 'Provide the expected activated certificate when checking a fresh cloud receipt.'
 }
@@ -79,6 +83,21 @@ if ($ExpectedActivatedCertificateSha256) {
         }
     }
     Write-Host 'Expected enrollment fingerprint and bound Windows assignment observed.'
+}
+
+if ($ExpectIngressTlsRefusal) {
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(25)
+    $refused = $false
+    do {
+        $snapshot = & dotnet $probe snapshot
+        if ($LASTEXITCODE -ne 0) { throw 'The private ingress assignment status request failed.' }
+        $observed = $snapshot | ConvertFrom-Json -AsHashtable
+        $refused = $observed.ownershipState -eq 'HELD' -and
+            'OWNERSHIP_CLOUD_TLS_REFUSED' -in @($observed.issueCode, $observed.captureIssueCode)
+        if (-not $refused) { Start-Sleep -Milliseconds 500 }
+    } until ($refused -or [DateTimeOffset]::UtcNow -ge $deadline)
+    if (-not $refused) { throw 'The isolated ownership lane did not report the expected ingress TLS refusal.' }
+    Write-Host 'The isolated ownership lane reported private ingress TLS refusal.'
 }
 
 Write-Host 'Windows enrollment channel authorization and input boundaries verified.'

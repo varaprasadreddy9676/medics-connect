@@ -61,7 +61,9 @@ internal static class WindowsRolloutPackage
         var next = Assignment.Read(assignmentSigner.RawData, assignment, Entry("assignment.p7s", 16_384),
             Entry("profile-lock.json", 65_536));
         if (!next.SyntheticOnly || !current.SyntheticOnly || next.TcpPort is null || current.TcpPort is null ||
-            !next.CloudOrigin.IsLoopback || next.CloudOrigin != current.CloudOrigin || next.TcpPort != current.TcpPort ||
+            (!next.CloudOrigin.IsLoopback && !next.HasPinnedSiteCloud) ||
+            next.CloudOrigin != current.CloudOrigin || next.CloudTlsServerSha256 != current.CloudTlsServerSha256 ||
+            next.TcpPort != current.TcpPort ||
             next.TenantId != current.TenantId || next.FacilityId != current.FacilityId || next.GatewayId != current.GatewayId || next.DeviceId != current.DeviceId ||
             next.GatewayCertificateSha256 != current.GatewayCertificateSha256 || next.AssignmentId != current.AssignmentId ||
             next.Generation != action.Generation || next.ProfileLockSha256 != lockValue.ProfileLockSha256)
