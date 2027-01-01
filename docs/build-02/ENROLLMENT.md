@@ -84,6 +84,43 @@ the same bundle is safe. The renewal procedure can update the approved prior
 certificate fingerprint through the same command. A different site or
 changed authority requires the site's supervised reprovisioning procedure.
 
+### Issue and revoke grants from the operator CLI
+
+Use the approved enrollment OIDC device-code client and enrollment API
+audience. Set `DC_ENROLLMENT_OPERATOR_ISSUER`,
+`DC_ENROLLMENT_OPERATOR_CLIENT_ID`, `DC_ENROLLMENT_OPERATOR_IDP_IP`,
+`DC_ENROLLMENT_OPERATOR_IDP_ROOT`, `DC_ENROLLMENT_OPERATOR_API`,
+`DC_ENROLLMENT_OPERATOR_API_IP` and `DC_ENROLLMENT_OPERATOR_API_ROOT` to the
+site's approved HTTPS endpoints, addresses and trust roots. Use the separate
+site roles granted `enrollment:issue` and `enrollment:revoke`.
+
+After building or obtaining the operator CLI, use these operations from the
+approved management workstation. The gateway and certificate arguments must be
+the selected values for the test or authorized maintenance case.
+
+```sh
+dotnet DeviceConnect.Operator.Cli.dll enrollment-issue "$tenant" "$facility" "$gateway" "$new_grant_file"
+dotnet DeviceConnect.Operator.Cli.dll enrollment-renew "$tenant" "$facility" "$gateway" "$prior_sha256" "$renewal_grant_file"
+dotnet DeviceConnect.Operator.Cli.dll enrollment-revoke "$tenant" "$facility" "$gateway" "$certificate_sha256"
+```
+
+Grant issuance reserves a new restricted JSON file before it requests the
+grant. The command prints the device-code sign-in instructions and a success
+message. The one-use grant remains in the output file. Deliver only a file
+from a successful command through the approved operator-to-gateway channel,
+before the grant expires. A refused or interrupted command can leave a reserved
+output file. If the issue response may have been lost, let the original
+grant expire before requesting another. The gateway's exact redemption retry
+continues to require the original grant.
+
+For site rehearsal, issue to a disposable gateway and redeem using
+`test-windows-enrollment-channel.ps1 -ApprovedGrantFile`. Verify the
+issue-only operator receives a refusal when requesting a different
+facility or attempting revocation. Use the separate security operator to
+revoke the disposable gateway's exact certificate, then check ingress
+refuses its next upload. Carry out the renewal and overlap rehearsal with a
+separate disposable credential or before revocation.
+
 ### Authorized Windows grant delivery
 
 After installing the signed agent and provisioning the approved trust files,

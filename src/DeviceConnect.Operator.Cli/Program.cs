@@ -16,11 +16,15 @@ if (args is ["--help"] or ["-h"] || args.Length == 0)
           reprocess <result-id> <expected-version> <profile-lock-sha256> <reason>
           delivery <event-id>
           retry <event-id> <destination-id> <request-id> <reason>
+          enrollment-issue <tenant-id> <facility-id> <gateway-id> <new-grant-file>
+          enrollment-renew <tenant-id> <facility-id> <gateway-id> <prior-cert-sha256> <new-grant-file>
+          enrollment-revoke <tenant-id> <facility-id> <gateway-id> <cert-sha256>
 
         Configure DC_OPERATOR_ISSUER, DC_OPERATOR_CLIENT_ID, DC_OPERATOR_IDP_IP,
         DC_OPERATOR_IDP_ROOT, DC_OPERATOR_API, DC_OPERATOR_API_IP and DC_OPERATOR_API_ROOT.
         An optional DC_OPERATOR_FACILITY selects one of the user's granted facilities.
         An optional DC_OPERATOR_REQUEST_KEY fixes the idempotency key for retrying the same mutation.
+        Enrollment commands use the analogous DC_ENROLLMENT_OPERATOR_* settings and a separate audience.
         """);
     return args.Length == 0 ? 2 : 0;
 }
@@ -34,6 +38,9 @@ Console.CancelKeyPress += (_, eventArgs) =>
 
 try
 {
+    if (args[0] is "enrollment-issue" or "enrollment-renew" or "enrollment-revoke")
+        return await EnrollmentCommands.RunAsync(args, deadline.Token);
+
     (string Path, object? Body) action = args switch
     {
         ["reviews"] => ("/api/v1/review-items", null),
@@ -98,7 +105,7 @@ catch (OperationCanceledException)
     return 1;
 }
 catch (Exception exception) when (exception is ArgumentException or FormatException or InvalidOperationException or
-    HttpRequestException or IOException or JsonException or System.Security.Cryptography.CryptographicException)
+    HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or JsonException or System.Security.Cryptography.CryptographicException)
 {
     Console.Error.WriteLine("The operator request failed. Check the command, approved endpoints and authorization.");
     return 2;

@@ -547,4 +547,6 @@ and anonymous grant, revoke and malformed scoped redemption boundaries.
 Site acceptance also requires an authorized Windows redemption, exact
 lost-response retry, activation of the signed assignment, renewal, and
 revocation on an isolated test gateway. Keep those records with the
-[Windows enrollment evidence](../build-02/ENROLLMENT.md).
+[Windows enrollment evidence](../build-02/ENROLLMENT.md). Use the dedicated
+[operator CLI commands](../build-02/ENROLLMENT.md#issue-and-revoke-grants-from-the-operator-cli)
+for the approved issue, renewal and revocation roles.

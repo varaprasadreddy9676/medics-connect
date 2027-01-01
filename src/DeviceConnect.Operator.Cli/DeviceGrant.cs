@@ -4,7 +4,7 @@ using DeviceConnect.Delivery.Core;
 
 internal sealed class DeviceGrant(HttpClient client, Uri issuer, string clientId)
 {
-    internal async Task<AuthenticationHeaderValue> AuthorizeAsync(CancellationToken ct)
+    internal async Task<AuthenticationHeaderValue> AuthorizeAsync(CancellationToken ct, string? scope = null, TextWriter? instructions = null)
     {
         using var discovery = await GetAsync(new Uri(issuer.AbsoluteUri.TrimEnd('/') + "/.well-known/openid-configuration"), ct);
         if (ReadString(discovery.RootElement, "issuer") != issuer.AbsoluteUri.TrimEnd('/'))
@@ -12,7 +12,10 @@ internal sealed class DeviceGrant(HttpClient client, Uri issuer, string clientId
 
         var authorizeUri = Endpoint(discovery.RootElement, "device_authorization_endpoint");
         var tokenUri = Endpoint(discovery.RootElement, "token_endpoint");
-        using var authorize = await PostAsync(authorizeUri, new() { ["client_id"] = clientId }, ct);
+        var authorizationFields = new Dictionary<string, string> { ["client_id"] = clientId };
+        if (scope is not null)
+            authorizationFields["scope"] = scope;
+        using var authorize = await PostAsync(authorizeUri, authorizationFields, ct);
         if (!authorize.Success)
             throw new InvalidOperationException("Device authorization could not be started.");
 
@@ -23,7 +26,7 @@ internal sealed class DeviceGrant(HttpClient client, Uri issuer, string clientId
         var interval = authorize.Body.RootElement.TryGetProperty("interval", out _)
             ? ReadNumber(authorize.Body.RootElement, "interval", 1, 60)
             : 5;
-        Console.WriteLine($"Open {browser} and enter {userCode} to sign in to Device Connect.");
+        (instructions ?? Console.Out).WriteLine($"Open {browser} and enter {userCode} to sign in to Device Connect.");
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(expires));
