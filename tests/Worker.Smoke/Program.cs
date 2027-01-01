@@ -176,8 +176,63 @@ try
     await ApproveRecoveredWork(processJob);
     Check(await worker.ClaimAsync(scopeA, ct) is null, "processed jobs cannot be claimed");
     Check(await JobOutcome(foreignRecord) is null, "foreign facility job never advanced");
+    await VerifyParserTransportFaults();
     await VerifyDeploymentProcessLoss();
     Console.WriteLine("Device Connect PostgreSQL parse worker smoke passed.");
+
+    async Task VerifyParserTransportFaults()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        foreach (var probe in new[] { (HealthySequence: 2, LaneFingerprint: 'e', WaitForDeadline: true, Code: "PARSER_TIMEOUT"),
+            (HealthySequence: 3, LaneFingerprint: 'f', WaitForDeadline: false, Code: "PARSER_TEMPORARILY_UNAVAILABLE") })
+        {
+            var failedLane = NewLane(scopeA, probe.LaneFingerprint, '1');
+            await SeedLane(failedLane);
+            var faultSocket = Path.Combine(directory.FullName, $"fault-{probe.HealthySequence}.sock");
+            var fault = new ParserTransportFault(parserIdentity, probe.WaitForDeadline);
+            await using var host = await fault.StartAsync(faultSocket, deadline.Token);
+            try
+            {
+                using var route = new ParseProcessor([new ParserDeployment(packageDigest, faultSocket, parserIdentity)]);
+                var raw = await Ingest(failedLane, 1, $"TRANSPORT-FAULT-{probe.HealthySequence}");
+                var original = await ingress.ReceiptAsync(failedLane.Fingerprint, raw, ct);
+                Check(original is not null, "faulting parser starts from the original ingress receipt");
+                var lease = await Claim(raw);
+                var pending = route.ParseAsync(lease, deadline.Token);
+                await fault.RequestArrived.Task.WaitAsync(deadline.Token);
+
+                var healthy = await Ingest(independent, probe.HealthySequence, $"HEALTHY-WHILE-FAULT-{probe.HealthySequence}");
+                await Complete(await Claim(healthy), processor, "AWAITING_REVIEW");
+                var outcome = await pending;
+                if (probe.WaitForDeadline)
+                    await fault.RequestCancelled.Task.WaitAsync(deadline.Token);
+                else
+                    Check(await fault.OversizedReplyBytes.Task.WaitAsync(deadline.Token) > ParserWire.MaxReplyBytes,
+                        "the fault host produced a reply over the real client transport cap");
+                Check(await worker.CompleteAsync(lease, outcome, ct) && !await worker.CompleteAsync(lease, outcome, ct),
+                    "worker persisted the fault once and fenced duplicate completion");
+                Check(await ingress.ReceiptAsync(failedLane.Fingerprint, raw, ct) == original && await Scalar("""
+                    SELECT EXISTS (SELECT FROM dc.parse_job WHERE raw_id=@raw AND state='PENDING'
+                            AND outcome_code=@code AND failed_attempts=1 AND attempt_count=1 AND candidate_attempt_id IS NULL)
+                        AND EXISTS (SELECT FROM dc.parse_attempt WHERE raw_id=@raw AND attempt_id=@attempt
+                            AND attempt_number=1 AND status='RETRY' AND reason=@code)
+                        AND (SELECT count(*) FROM dc.parse_attempt WHERE raw_id=@raw)=1
+                        AND (SELECT count(*) FROM dc.receipt WHERE raw_id=@raw)=1
+                        AND NOT EXISTS (SELECT FROM dc.parse_candidate WHERE raw_id=@raw)
+                        AND EXISTS (SELECT FROM dc.parse_candidate WHERE raw_id=@healthy)
+                    """, ("raw", raw), ("attempt", lease.AttemptId), ("code", probe.Code), ("healthy", healthy)) is true,
+                    $"{probe.Code} has one durable retry, no candidate and the exact original receipt while the sibling succeeded");
+                // Leave this exact retry evidence in place without letting the fixture lease it in later cases.
+                await Execute("UPDATE dc.parse_job SET due_at=clock_timestamp()+interval '5 minutes' WHERE raw_id=@raw", ("raw", raw));
+            }
+            finally
+            {
+                using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await host.StopAsync(shutdown.Token);
+            }
+        }
+        Console.WriteLine("PASS actual gRPC parser deadline and oversized reply persist their retry disposition without blocking unrelated work.");
+    }
 
     async Task VerifyDeploymentProcessLoss()
     {
