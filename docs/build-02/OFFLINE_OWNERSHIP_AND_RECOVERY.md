@@ -98,6 +98,24 @@ After maintenance, use `--release-capture-maintenance $ExpectedAssignmentSha256`
 on the installed service executable when the site has authorized acquisition
 to resume.
 
+### Rehearse maintenance hold on a disposable gateway
+
+Use an enrolled V2 gateway with its local synthetic simulator connected.
+Stop new HIS requests and use an assignment without existing held frames or
+uncertain outcomes. The script checks the authenticated status, places the
+hold, waits for the journal to drain, restarts the Windows service and
+checks that the hold survived. It verifies that a different assignment
+cannot release the hold, then resumes the approved synthetic session.
+
+```powershell
+./scripts/test-windows-capture-maintenance.ps1 -DisposableWindowsHost `
+  -ExpectedAssignmentSha256 $ExpectedAssignmentSha256 -EvidenceFile ./maintenance-evidence.json
+```
+
+The report records the observed stages. The script preserves or re-requests
+the hold after a failed rehearsal where it already established ownership of
+that hold. Review the result before putting the gateway back in service.
+
 ## Windows USB serial attachment check
 
 Use the selected Windows x64 bench with the approved instrument and adapter,
