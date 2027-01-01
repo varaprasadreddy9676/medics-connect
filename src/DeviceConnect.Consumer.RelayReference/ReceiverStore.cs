@@ -25,7 +25,7 @@ internal sealed class ReceiverStore
         var file = Path.Combine(options.StateDirectory, "receiver.sqlite");
         foreach (var path in new[] { file, file + "-wal", file + "-shm" })
             PrivateFiles.CheckFile(path, required: false);
-        if (OperatingSystem.IsLinux())
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
             using var created = new FileStream(file, new FileStreamOptions
             {

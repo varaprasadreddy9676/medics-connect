@@ -19,8 +19,10 @@ CREATE TABLE dc.capture_direct_reconciliation (
     PRIMARY KEY (tenant_id,facility_id,case_id),
     FOREIGN KEY (tenant_id,facility_id,operator_id) REFERENCES dc.control_principal (tenant_id,facility_id,actor_id),
     FOREIGN KEY (tenant_id,facility_id,destination_id,event_id) REFERENCES dc.capture_direct_delivery,
-    FOREIGN KEY (tenant_id,facility_id,route_id,destination_id) REFERENCES dc.capture_direct_route,
-    FOREIGN KEY (tenant_id,facility_id,destination_id,event_id,result_id,revision) REFERENCES dc.capture_result_event,
+    FOREIGN KEY (tenant_id,facility_id,route_id,destination_id)
+        REFERENCES dc.capture_direct_route (tenant_id,facility_id,route_id,destination_id),
+    FOREIGN KEY (tenant_id,facility_id,destination_id,event_id,result_id,revision)
+        REFERENCES dc.capture_result_event (tenant_id,facility_id,destination_id,event_id,result_id,revision),
     FOREIGN KEY (tenant_id,facility_id,destination_id,result_id,revision,representation_sha256)
         REFERENCES dc.capture_result_revision (tenant_id,facility_id,destination_id,result_id,revision,representation_sha256),
     FOREIGN KEY (tenant_id,facility_id,destination_id,application_receipt_id)

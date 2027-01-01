@@ -25,6 +25,7 @@ await Execute("""
     CREATE ROLE dc_ingress NOLOGIN NOBYPASSRLS;
     CREATE ROLE dc_control NOLOGIN NOBYPASSRLS;
     CREATE ROLE dc_worker NOLOGIN NOBYPASSRLS;
+    CREATE ROLE dc_dispatcher NOLOGIN NOBYPASSRLS;
     CREATE ROLE dc_artifact_worker NOLOGIN NOBYPASSRLS;
     CREATE ROLE capture_fixture_ingress LOGIN NOBYPASSRLS;
     CREATE ROLE capture_fixture_worker LOGIN NOBYPASSRLS;
@@ -53,8 +54,8 @@ if (directReconciliation)
 {
     if (correctionAssertions || operatorCommands)
         throw new InvalidOperationException("Run direct reconciliation as a separate disposable smoke.");
-    await Execute("CREATE ROLE dc_dispatcher NOLOGIN NOBYPASSRLS");
-    foreach (var migration in new[] { "004_dispatch.sql", "015_relay_handoff.sql", "024_capture_direct_route.sql",
+    foreach (var migration in new[] { "004_dispatch.sql", "015_relay_handoff.sql", "017_relay_application_receipt.sql",
+        "024_capture_direct_route.sql",
         "025_capture_direct_delivery.sql", "026_capture_direct_receipt.sql", "030_direct_receipt_outcome.sql",
         "031_direct_his_reconciliation.sql" })
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
