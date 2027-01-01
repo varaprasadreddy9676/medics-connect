@@ -52,3 +52,24 @@ Use a distinct quarantine table and atomic historical recovery receipt. Deduplic
 | B02-13 | Persist recovery operation sequence, attempts, window, expiry and circuit decision across restart. Recover eligible disconnects and fail closed when the lease, trust, storage, hardware identity, or authorized capability is unavailable. Confirm unaffected lanes continue. |
 
 Build 01 remains usable with its existing simulator-only assignment and exact wire schema. Add V2 grant validation and quarantine tables behind the explicit V2 enrollment and recovery flows. Migration and tests must preserve all existing V1 receipts, parse attempts, delivery outcomes, and lane sequence behavior.
+
+## Portable core checkpoint
+
+The independent `DeviceConnect.Edge.Ownership` assembly implements the signed grant and challenge-bound freshness types, a process-held host mutex, protected SQLite checkpointing against an independent authenticated anchor, and explicit offline operation gates. A prepared anchor checkpoint is reconciled only against the exact old or new SQLite digest after interruption. A restored older ledger is rejected when the protected anchor remains current. The local file anchor is a reference implementation. A qualified host must protect its anchor and key outside the same snapshot or rollback domain as the ledger and verify its durability on the supported platform.
+
+The historical custody module validates the independent case approval and importer, the exact signed original source assignment, and the signed portable manifest. Its archive uses the library's RSA-OAEP-256 and A256GCM JWE profile, followed by re-encryption under a distinct quarantine key. A new record stays in an isolated encrypted quarantine without touching active lane state. Already accepted evidence returns a historical receipt referencing the exact original ingest receipt. A replay or conflict is checked before new historical effects.
+
+The bounded recovery budget persists typed actions, attempt IDs, deadlines, retry scheduling, probe evidence, and terminal holds. Ownership uncertainty, credential expiry, and an uncertain consumer commit cannot be made automatic by signing a policy. The host still needs to prove the recipient identity, transport availability, actual health, and the exact idempotency of any supported receipt retry.
+
+The new project and fixtures are independent of the deployed V1 services. Target Windows physical integration, actual gateway replacement across Windows principals, cloud-transaction integration of original receipt reconciliation, and product GUI workflows require their own implementation and evidence.
+
+The V2 gateway renews online authority through
+POST /api/v2/edge/ownership/freshness. The mTLS certificate determines
+the gateway and site. The request contains schema version 2.0, a fresh
+challenge UUID and the SHA-256 digest of the exact locally signed grant.
+The issuer checks a separately approved grant registry, current
+certificate and active generation, and the exact profile lock. It
+returns signed UTF-8 JSON as Base64 content and detachedCms. The new
+proof includes the challenge, gateway, grant digest, trust epoch,
+database-observed UTC time and bounded expiration. Gateway code verifies
+the distinct freshness signer and the nonce before using this proof.
