@@ -62,7 +62,7 @@ internal static class WindowsRolloutPackage
             Entry("profile-lock.json", 65_536));
         if (!next.SyntheticOnly || !current.SyntheticOnly || next.TcpPort is null || current.TcpPort is null ||
             !next.CloudOrigin.IsLoopback || next.CloudOrigin != current.CloudOrigin || next.TcpPort != current.TcpPort ||
-            next.TenantId != current.TenantId || next.GatewayId != current.GatewayId || next.DeviceId != current.DeviceId ||
+            next.TenantId != current.TenantId || next.FacilityId != current.FacilityId || next.GatewayId != current.GatewayId || next.DeviceId != current.DeviceId ||
             next.GatewayCertificateSha256 != current.GatewayCertificateSha256 || next.AssignmentId != current.AssignmentId ||
             next.Generation != action.Generation || next.ProfileLockSha256 != lockValue.ProfileLockSha256)
             throw new InvalidDataException("The staged profile cannot change synthetic transport or gateway identity.");

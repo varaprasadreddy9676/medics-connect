@@ -3,7 +3,10 @@
 param(
     [Parameter(Mandatory)]
     [string]$ProbeDll,
-    [string]$ApprovedGrantFile
+    [string]$ApprovedGrantFile,
+    [ValidatePattern('^[a-f0-9]{64}$')]
+    [string]$ExpectedActivatedCertificateSha256,
+    [DateTimeOffset]$CloudReceiptAfterUtc
 )
 
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
@@ -48,6 +51,34 @@ if ($ApprovedGrantFile) {
         $first -cne $second) {
         throw 'The service did not preserve the exact ready certificate on grant replay.'
     }
+}
+
+if ($PSBoundParameters.ContainsKey('CloudReceiptAfterUtc') -and -not $ExpectedActivatedCertificateSha256) {
+    throw 'Provide the expected activated certificate when checking a fresh cloud receipt.'
+}
+if ($ExpectedActivatedCertificateSha256) {
+    $certificate = & $executable.FullName --enrollment-status
+    if ($LASTEXITCODE -ne 0) { throw 'The activated enrollment status request failed.' }
+    $credential = $certificate | ConvertFrom-Json
+    if ($credential.stage -ne 'CertificateReady' -or $credential.certificateSha256 -cne $ExpectedActivatedCertificateSha256) {
+        throw 'The service did not report the expected approved gateway certificate.'
+    }
+
+    $snapshot = & dotnet $probe snapshot
+    if ($LASTEXITCODE -ne 0) { throw 'The active assignment status request failed.' }
+    $active = $snapshot | ConvertFrom-Json -AsHashtable
+    if ($active.configurationState -ne 'BOUND' -or
+        $active.effectiveEnrolledCertificateSha256 -cne $ExpectedActivatedCertificateSha256) {
+        throw 'The Windows worker has not activated a signed assignment with the expected enrolled certificate.'
+    }
+    if ($PSBoundParameters.ContainsKey('CloudReceiptAfterUtc')) {
+        $receiptTime = [DateTimeOffset]::MinValue
+        if (-not [DateTimeOffset]::TryParse($active.lastCloudReceiptAtUtc, [ref]$receiptTime) -or
+            $receiptTime -le $CloudReceiptAfterUtc) {
+            throw 'The active journal has no cloud receipt after the start of the controlled acquisition.'
+        }
+    }
+    Write-Host 'Expected enrollment fingerprint and bound Windows assignment observed.'
 }
 
 Write-Host 'Windows enrollment channel authorization and input boundaries verified.'

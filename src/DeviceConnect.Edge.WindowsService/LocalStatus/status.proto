@@ -30,4 +30,5 @@ message StatusSnapshot {
   string capture_observed_at_utc = 18;
   int32 capture_command_version = 19;
   string capture_issue_code = 20;
+  string effective_enrolled_certificate_sha256 = 21;
 }

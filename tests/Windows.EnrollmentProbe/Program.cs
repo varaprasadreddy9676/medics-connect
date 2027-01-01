@@ -2,7 +2,10 @@ using System.Buffers.Text;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Cryptography.Pkcs;
+using System.Text.Json;
 using DeviceConnect.Contracts;
+using DeviceConnect.Edge.Core;
 using DeviceConnect.Edge.WindowsService.Enrollment;
 
 [assembly: SupportedOSPlatform("windows")]
@@ -90,6 +93,27 @@ try
             !WindowsEnrollmentService.ValidateIssued(trust, attempt, Receipt(wrongSubject), key, now) &&
             !WindowsEnrollmentService.ValidateIssued(trust, attempt, Receipt(wrongKey), key, now),
             "issuer, identity and persisted key are independently bound");
+
+    var profileLock = "{}"u8.ToArray();
+    var signedAssignment = new Assignment(true, Guid.Parse(policy.TenantId), Guid.Parse(policy.GatewayId),
+        Guid.NewGuid(), 1, Guid.NewGuid(), WireJson.Sha256(profileLock), now.AddMinutes(-1), now.AddHours(1),
+        new Uri("https://localhost:8443/"), reply.CertificateSha256, TcpPort: 10001, FacilityId: Guid.Parse(policy.FacilityId));
+    var assignRequest = new CertificateRequest("CN=Synthetic assignment fixture", otherKey, HashAlgorithmName.SHA256,
+        RSASignaturePadding.Pkcs1);
+    assignRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+    using var assignmentSigner = assignRequest.CreateSelfSigned(now.AddMinutes(-2), now.AddHours(1));
+    var assignmentBytes = JsonSerializer.SerializeToUtf8Bytes(signedAssignment, WireJson.Options);
+    var signed = new SignedCms(new ContentInfo(assignmentBytes), detached: true);
+    signed.ComputeSignature(new CmsSigner(assignmentSigner), silent: true);
+    var approved = Assignment.Read(assignmentSigner.RawData, assignmentBytes, signed.Encode(), profileLock);
+    var complete = attempt with { Certificate = reply };
+    Require(WindowsEnrollmentService.MatchesAssignment(trust, approved, complete), "signed assignment selects the issued credential");
+    Require(!WindowsEnrollmentService.MatchesAssignment(trust, approved with { FacilityId = null }, complete) &&
+        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { FacilityId = Guid.NewGuid() }, complete) &&
+        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { GatewayId = Guid.NewGuid() }, complete) &&
+        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { TenantId = Guid.NewGuid() }, complete) &&
+        !WindowsEnrollmentService.MatchesAssignment(trust, approved with { GatewayCertificateSha256 = new string('0', 64) }, complete),
+        "the issued credential is unavailable for a different or incomplete signed binding");
 
     using var attached = leaf.CopyWithPrivateKey(key);
     Require(attached.HasPrivateKey, "certificate attaches to system-owned key reference");

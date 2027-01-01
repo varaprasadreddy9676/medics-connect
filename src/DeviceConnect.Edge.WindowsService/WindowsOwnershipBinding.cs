@@ -58,7 +58,8 @@ internal sealed class WindowsOwnershipBinding : IDisposable
             throw new OwnershipRefusedException("OWNERSHIP_LOCAL_REFERENCE_TRANSPORT_REQUIRED");
 
         var config = JsonSerializer.Deserialize<Mode>(ReadConfig("ownership-v2.json", 4096), WireJson.Options);
-        if (config is not { SchemaVersion: "2.0" } || config.FacilityId == Guid.Empty)
+        if (config is not { SchemaVersion: "2.0" } || config.FacilityId == Guid.Empty ||
+            (assignment.FacilityId is { } facility && facility != config.FacilityId))
             throw new OwnershipRefusedException("OWNERSHIP_CONFIG_INVALID");
 
         var assignmentAuthority = LoadAuthority("ownership-assignment-authority.cer", OwnershipAuthorityRole.Assignment);

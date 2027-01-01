@@ -7,16 +7,18 @@ using DeviceConnect.Edge.Core;
 using DeviceConnect.Edge.Core.Transport;
 using DeviceConnect.Edge.LocalStatus;
 using DeviceConnect.Edge.Ownership;
+using DeviceConnect.Edge.WindowsService.Enrollment;
 using DeviceConnect.Workstation;
 using Microsoft.Data.Sqlite;
 
 namespace DeviceConnect.Edge.WindowsService;
 
-internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : BackgroundService
+internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger, WindowsEnrollmentService enrollment) : BackgroundService
 {
     private readonly object journalAccess = new();
     private EdgeJournal? journal;
     private volatile string effectiveAssignmentFingerprint = "";
+    private volatile string effectiveEnrolledCertificateSha256 = "";
     private volatile string configurationState = "CHECKING";
     private volatile string acquisitionState = "INACTIVE";
     private volatile string cloudState = "UNAVAILABLE";
@@ -32,6 +34,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
         if (PrepareBinding() is not { } prepared)
             return;
         var (assignment, active) = prepared;
+        effectiveEnrolledCertificateSha256 = assignment.FacilityId is not null ? assignment.GatewayCertificateSha256 : "";
         configurationState = "BOUND";
         lock (journalAccess)
             journal = active;
@@ -127,18 +130,22 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
                 bootstrap = SyntheticProvisioningPackage.Read(LocalMaintenanceContract.PendingAssignment);
                 assignment = bootstrap.Assignment;
 
-                using var certificate = FindGatewayCertificate(assignment.GatewayCertificateSha256);
+            }
+            else
+            {
+                configurationState = "NEEDS_SIGNED_ASSIGNMENT";
+                return null;
+            }
+
+            if (bootstrap is not null || assignment.FacilityId is not null)
+            {
+                using var certificate = OpenGatewayCertificate(assignment);
                 if (certificate is null || !CanUsePrivateKey(certificate))
                 {
                     cloudState = "CLIENT_CERT_UNAVAILABLE";
                     configurationState = "ASSIGNMENT_REFUSED";
                     return null;
                 }
-            }
-            else
-            {
-                configurationState = "NEEDS_SIGNED_ASSIGNMENT";
-                return null;
             }
         }
         catch (Exception error) when (error is CryptographicException or IOException or JsonException
@@ -305,7 +312,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             try
             {
                 using var binding = WindowsOwnershipBinding.Load(assignment);
-                using var cert = FindGatewayCertificate(assignment.GatewayCertificateSha256);
+                using var cert = OpenGatewayCertificate(assignment);
                 if (cert is null || !CanUsePrivateKey(cert))
                     throw new OwnershipRefusedException("OWNERSHIP_CLIENT_KEY_UNAVAILABLE");
 
@@ -432,7 +439,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
     {
         while (!cancellationToken.IsCancellationRequested)
         {
-            using var certificate = FindGatewayCertificate(assignment.GatewayCertificateSha256);
+            using var certificate = OpenGatewayCertificate(assignment);
             if (certificate is null)
             {
                 cloudState = "CLIENT_CERT_UNAVAILABLE";
@@ -478,6 +485,19 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
                 }, cancellationToken);
                 cloudState = "UPLOAD_HELD";
             }
+        }
+    }
+
+    private X509Certificate2? OpenGatewayCertificate(Assignment assignment)
+    {
+        if (assignment.FacilityId is null)
+            return FindGatewayCertificate(assignment.GatewayCertificateSha256);
+
+        try { return enrollment.OpenForApprovedAssignment(assignment); }
+        catch (Exception error) when (error is IOException or InvalidDataException or CryptographicException or
+            UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return null;
         }
     }
 
@@ -549,6 +569,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             ServiceVersion = typeof(WindowsEdgeWorker).Assembly.GetName().Version?.ToString() ?? "UNKNOWN",
             ConfigurationState = configurationState,
             EffectiveAssignmentFingerprint = effectiveAssignmentFingerprint,
+            EffectiveEnrolledCertificateSha256 = effectiveEnrolledCertificateSha256,
             AcquisitionState = acquisitionState,
             OwnershipState = ownershipState,
             CaptureSessionId = observation is { Session: var session } && session != Guid.Empty ? session.ToString("D") : "",

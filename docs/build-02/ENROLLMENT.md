@@ -87,5 +87,27 @@ from the installed test host to verify elevated status, native ACL denial and
 malformed input refusal. On an approved disposable gateway with matching trust,
 add `-ApprovedGrantFile $ApprovedOneUseGrantFile` to verify redemption and
 exact replay of the same certificate. The engineering probe separately
-checks the protected state and proof. Graphical grant entry and activation of an
-issued credential by the production Windows worker remain to be connected.
+checks the protected state, proof, and signed-assignment binding.
+
+### Activate the enrolled credential
+
+Include the approved facility UUID as `facilityId` in the signed
+`assignment.json`, and set `gatewayCertificateSha256` to the exact fingerprint
+reported by the service. The signed tenant, facility and gateway must match
+the installed enrollment policy. Use the existing approved assignment
+installation procedure and restart the service. When ownership is enabled,
+the independently signed ownership grant must bind the same facility and
+fingerprint.
+
+The Windows worker checks the signed assignment against its durable enrollment
+record before opening the journal and acquisition lane. It opens the issued
+leaf through the service-owned machine key for cloud requests. Existing
+assignments without `facilityId` use the existing Windows certificate store
+binding. Validate activation through the normal service status and a fresh
+synthetic acquisition with the expected gateway receipt.
+`test-windows-enrollment-channel.ps1` can check the approved fingerprint and
+bound assignment with `-ExpectedActivatedCertificateSha256`. Supply
+`-CloudReceiptAfterUtc` with the recorded start of the isolated synthetic
+acquisition to require fresh journal receipt evidence. Preserve the matching
+cloud capture record in the site test. Graphical grant entry and live Windows
+activation still require field validation.

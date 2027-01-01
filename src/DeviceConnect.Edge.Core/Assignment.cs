@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.Pkcs;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using DeviceConnect.Contracts;
 
@@ -10,7 +11,9 @@ namespace DeviceConnect.Edge.Core;
 public sealed record Assignment(
     bool SyntheticOnly, Guid TenantId, Guid GatewayId, Guid AssignmentId, long Generation, Guid DeviceId,
     string ProfileLockSha256, DateTimeOffset NotBeforeUtc, DateTimeOffset ExpiresAtUtc,
-    Uri CloudOrigin, string GatewayCertificateSha256, int? TcpPort = null, SerialSettings? Serial = null, ReadyFileSettings? ReadyFile = null)
+    Uri CloudOrigin, string GatewayCertificateSha256, int? TcpPort = null, SerialSettings? Serial = null,
+    ReadyFileSettings? ReadyFile = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? FacilityId = null)
 {
     public LaneIdentity Lane => new(TenantId, GatewayId, AssignmentId, Generation, DeviceId, ProfileLockSha256);
 
@@ -61,7 +64,7 @@ public sealed record Assignment(
     {
         var transports = (TcpPort.HasValue ? 1 : 0) + (Serial is null ? 0 : 1) + (ReadyFile is null ? 0 : 1);
         if (!SyntheticOnly || TenantId == Guid.Empty || GatewayId == Guid.Empty || AssignmentId == Guid.Empty ||
-            DeviceId == Guid.Empty || Generation < 1 || !WireJson.IsDigest(ProfileLockSha256) || !WireJson.IsDigest(GatewayCertificateSha256) ||
+            DeviceId == Guid.Empty || FacilityId == Guid.Empty || Generation < 1 || !WireJson.IsDigest(ProfileLockSha256) || !WireJson.IsDigest(GatewayCertificateSha256) ||
             NotBeforeUtc.Offset != TimeSpan.Zero || ExpiresAtUtc.Offset != TimeSpan.Zero ||
             NotBeforeUtc > now || ExpiresAtUtc <= now || ExpiresAtUtc - NotBeforeUtc > TimeSpan.FromDays(7) ||
             CloudOrigin is null || !CloudOrigin.IsAbsoluteUri || CloudOrigin.Scheme != Uri.UriSchemeHttps ||

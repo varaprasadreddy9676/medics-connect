@@ -156,17 +156,14 @@ internal sealed class WindowsEnrollmentService
     }
 
     // An already verified signed assignment is still the authority for activating this credential.
-    internal X509Certificate2? OpenForApprovedAssignment(Assignment assignment, Guid approvedFacility)
+    internal X509Certificate2? OpenForApprovedAssignment(Assignment assignment)
     {
         using var trust = WindowsEnrollmentTrust.ReadInstalled();
-        if (trust is null || trust.Policy.TenantId != assignment.TenantId.ToString("D") ||
-            trust.Policy.FacilityId != approvedFacility.ToString("D") ||
-            trust.Policy.GatewayId != assignment.GatewayId.ToString("D"))
+        if (trust is null)
             return null;
         using var locked = state.Lock();
         var attempt = state.Read();
-        if (attempt is not { Certificate: { } issued } || attempt.PolicySha256 != trust.Fingerprint ||
-            issued.CertificateSha256 != assignment.GatewayCertificateSha256)
+        if (attempt is not { Certificate: { } issued } || !MatchesAssignment(trust, assignment, attempt))
             return null;
         using var key = WindowsEnrollmentKey.Open(trust.Policy, attempt.GrantId, create: false);
         if (!ValidateIssued(trust, attempt, issued, key, DateTimeOffset.UtcNow))
@@ -174,6 +171,13 @@ internal sealed class WindowsEnrollmentService
         using var publicCertificate = X509CertificateLoader.LoadCertificate(Convert.FromBase64String(issued.CertificateDerBase64));
         return publicCertificate.CopyWithPrivateKey(key);
     }
+
+    internal static bool MatchesAssignment(WindowsEnrollmentTrust trust, Assignment assignment, EnrollmentAttempt attempt) =>
+        assignment.FacilityId is { } facility && facility != Guid.Empty &&
+        trust.Policy.TenantId == assignment.TenantId.ToString("D") && trust.Policy.FacilityId == facility.ToString("D") &&
+        trust.Policy.GatewayId == assignment.GatewayId.ToString("D") &&
+        attempt is { HoldReason: null, Certificate: { } issued } && attempt.PolicySha256 == trust.Fingerprint &&
+        issued.CertificateSha256 == assignment.GatewayCertificateSha256;
 
     private static EnrollmentProgress Ready(EnrollmentCertificateV2 issued) =>
         new(EnrollmentStage.CertificateReady, "SIGNED_ASSIGNMENT_ACTIVATION_REQUIRED", issued.CertificateSha256, issued.ValidUntilUtc);
