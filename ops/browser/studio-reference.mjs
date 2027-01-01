@@ -240,10 +240,12 @@ await withActor('outside', async (page, request) => {
   await page.getByText('No profile versions saved.', { exact: true }).waitFor();
   const authorization = await request.headerValue('authorization');
   assert.ok(authorization?.startsWith('Bearer '));
-  const crossScope = await page.request.get(consoleOrigin + versions + '/' + version.versionId,
-    { headers: { authorization }, maxRedirects: 0 });
-  assert.equal(crossScope.status(), 404);
-  assert.equal((await crossScope.json()).code, 'STUDIO_VERSION_UNAVAILABLE');
+  // Use the real Chromium context and its pinned synthetic CA for this direct API check.
+  const crossScope = await page.evaluate(async ({ resource, authorization }) => {
+    const response = await fetch(resource, { headers: { authorization }, redirect: 'error' });
+    return { status: response.status, code: (await response.json()).code };
+  }, { resource: versions + '/' + version.versionId, authorization });
+  assert.deepEqual(crossScope, { status: 404, code: 'STUDIO_VERSION_UNAVAILABLE' });
 });
 
 console.log('PASS Keycloak PKCE Studio preview, scoped draft, independent review and publication, signed lock, and synthetic deployment handoff.');
