@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, build-05-studio-web, scale-smoke, rollout-history, history-restore, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, build-05-studio-web, scale-smoke, rollout-history, history-restore, remaining]
 permissions:
   contents: read
 jobs:
@@ -272,6 +272,9 @@ jobs:
           if test -f .dev/compose.env; then
             ./ops/compose.sh down --volumes --remove-orphans
           fi
+  windows-desktop-first-run:
+    if: inputs.selection == 'windows-desktop-first-run'
+    uses: ./.github/workflows/windows-desktop-first-run.yml
   windows-enrollment:
     name: Windows nonexportable key enrollment primitives
     if: inputs.selection == 'windows-enrollment'

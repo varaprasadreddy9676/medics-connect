@@ -7,7 +7,8 @@ param(
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
-if (-not $DisposableWindowsHost -or -not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0 -or
+& (Join-Path $PSScriptRoot 'assert-windows-interactive-desktop.ps1')
+if (-not $DisposableWindowsHost -or
     (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) -or (Test-Path -LiteralPath $DataRoot) -or
     (Test-Path -LiteralPath $BinaryRoot)) {
     throw 'An interactive, clean, disposable Windows x64 test host is required.'
@@ -72,8 +73,13 @@ try {
         & (Join-Path $PSScriptRoot 'package-synthetic-assignment.ps1') -SignedAssignmentDirectory $payload -Destination $target | Out-Null
     }
 
-    & (Join-Path $PSScriptRoot 'test-windows-desktop.ps1') -DesktopPath $DesktopPath -DisposableWindowsHost `
+    # Use the Windows inbox UI Automation assemblies in their matching .NET Framework host.
+    $desktopProbe = Join-Path $PSScriptRoot 'test-windows-desktop.ps1'
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $desktop = (Resolve-Path -LiteralPath $DesktopPath).Path
+    & $windowsPowerShell -NoProfile -NonInteractive -STA -File $desktopProbe -DesktopPath $desktop -DisposableWindowsHost `
         -SyntheticProvisioningPackage $good -UnusableClientPackage $bad
+    if ($LASTEXITCODE -ne 0) { throw "The native graphical first-run probe failed with exit code $LASTEXITCODE." }
 }
 finally {
     try {

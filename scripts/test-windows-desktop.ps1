@@ -12,9 +12,7 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows -or -not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
-    throw 'Use an interactive Windows x64 session with access to the Device Connect local status reader role.'
-}
+& (Join-Path $PSScriptRoot 'assert-windows-interactive-desktop.ps1')
 if (($Lifecycle -or $SyntheticProvisioningPackage) -and -not $DisposableWindowsHost) {
     throw 'Lifecycle verification is restricted to the explicitly selected disposable Windows workstation.'
 }
@@ -188,6 +186,7 @@ try {
         }
 
         $process.Dispose()
+        $process = $null
         $process = Start-Process -FilePath $exe -PassThru
         Find-DesktopElement -Id MaintenanceStatus -Text 'local status responded.' | Out-Null
         Write-Host 'The native desktop verified actual Windows start, stop, and restart, including receipt recovery after closing.'
@@ -241,6 +240,7 @@ try {
         $process.CloseMainWindow() | Out-Null
         if (-not $process.WaitForExit(10000)) { throw 'The native desktop did not close before the stopped-state test.' }
         $process.Dispose()
+        $process = $null
         $process = Start-Process -FilePath $exe -PassThru
         Find-DesktopElement -Id ScmStatus -Text 'Windows service stopped' | Out-Null
         Invoke-DesktopButton -Id OpenProvisioning
@@ -262,6 +262,16 @@ try {
     Write-Host 'The native desktop displayed authenticated status, exposed keyboard refresh, and closed without stopping Edge.'
 }
 finally {
-    if (-not $process.HasExited) { $process.CloseMainWindow() | Out-Null }
-    $process.Dispose()
+    if ($null -ne $process) {
+        try {
+            if (-not $process.HasExited) {
+                $process.CloseMainWindow() | Out-Null
+                if (-not $process.WaitForExit(5000)) {
+                    Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue
+                    $process.WaitForExit(5000) | Out-Null
+                }
+            }
+        }
+        finally { $process.Dispose() }
+    }
 }

@@ -101,9 +101,9 @@ async function selectVersion(page) {
 }
 
 await withActor('author', async page => {
-  await page.getByLabel('Approved profile lock SHA-256', { exact: true }).fill(fixture.referenceProfileLockSha256);
-  await page.getByLabel('Draft profile ID', { exact: true }).fill(fixture.profileId);
-  await page.getByLabel('Synthetic fixture JSON', { exact: true }).fill(JSON.stringify(fixture.fixtures));
+  await page.getByRole('textbox', { name: /^Approved profile lock SHA-256(?:\s*\*)?$/ }).fill(fixture.referenceProfileLockSha256);
+  await page.getByRole('textbox', { name: /^Draft profile ID(?:\s*\*)?$/ }).fill(fixture.profileId);
+  await page.getByRole('textbox', { name: /^Synthetic fixture JSON(?:\s*\*)?$/ }).fill(JSON.stringify(fixture.fixtures));
   const preview = responseFor(page, studio + '/reference-preview', 'POST');
   await page.getByRole('button', { name: 'Run fixture preview', exact: true }).click();
   const evaluated = await successful(preview, 200);
