@@ -44,6 +44,8 @@ Check(((IValueHttpResult)routeBinding).Value is RelayRouteBindingStatusV2 applie
         site.Destination, Grant(site).EpochText), "readiness returns only the exact current binding");
 Expect(await store.ReadBindingAsync(foreign.Certificate, Grant(site), site.Route, ct), 404);
 Expect(await store.ReadBindingAsync(site.Certificate, new(site.Relay, 8), site.Route, ct), 404);
+Expect(await store.ReadRecoveryCoverageAsync(foreign.Certificate, Grant(site), site.Route, 0L, ct), 404);
+await VerifyCoverage(0, "0", "0");
 
 await Execute("""
     INSERT INTO dc.control_principal (issuer,subject,tenant_id,facility_id,actor_id,actor_kind,allowed_scopes)
@@ -118,6 +120,7 @@ Expect(await Submit(site, receipt, target), 404);
 Expect(await store.HandoffAsync(site.Certificate, Grant(site), site.Route, site.Event,
     new("2.0", site.Handoff, site.Result, 1, site.Digest, "1"), ct), 201);
 Check(await Count(site) == 0, "durable handoff is not an application outcome");
+await VerifyCoverage(0, "1", "0");
 await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "CURRENT_GRANT", "NO_APPLICATION_OUTCOME_RECORDED", ct);
 await operatorChecks.AssertOperationalCountsAsync("HANDOFF_DURABLE_AWAITING_APPLICATION", ct);
 await Task.Delay(10, ct);
@@ -161,6 +164,8 @@ Check(stored == Accept(concurrent[1]) && stored.ApplicationReceiptId == receipt.
     stored.State == "APPLICATION_RECEIPT_RECORDED" && stored.AuthenticatedEvidenceSha256 == WireJson.Sha256(exact),
     "cloud acceptance retains immutable target proof identity");
 Check(await Count(site) == 1, "application receipt is unique per scoped event");
+await VerifyCoverage(0, "1", "1");
+await VerifyCoverage(1, "0", "0");
 Expect(await Submit(site, receipt with { Outcome = "APPLICATION_REJECTED" }, target), 409);
 Expect(await Submit(site, receipt with { ApplicationReceiptId = Guid.NewGuid() }, target), 409);
 
@@ -190,8 +195,23 @@ await Execute("""
     WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route
     """, ("tenant", site.Tenant), ("facility", site.Facility), ("route", site.Route));
 await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "RECONCILIATION_REQUIRED", "APPLICATION_CONFIRMED", ct);
+await Execute("""
+    INSERT INTO dc.relay_route_grant (tenant_id,facility_id,route_id,relay_id,grant_epoch,starts_at,expires_at)
+    VALUES (@tenant,@facility,@route,@relay,8,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '1 hour')
+    """, ("tenant", site.Tenant), ("facility", site.Facility), ("route", site.Route), ("relay", site.Relay));
+await VerifyCoverage(0, "1", "1", new(site.Relay, 8));
 Console.WriteLine("PASS scoped relay operator status, no inferred application outcome, and old-grant reconciliation.");
 Console.WriteLine("PASS independent relay target signature, scoped durable handoff, immutable receipt concurrency and revoked signer denial.");
+
+async Task VerifyCoverage(long after, string handoff, string application, RelayGrantExpectation? expected = null)
+{
+    var response = await store.ReadRecoveryCoverageAsync(site.Certificate, expected ?? Grant(site), site.Route, after, ct);
+    Expect(response, 200);
+    Check(((IValueHttpResult)response).Value is RelayRecoveryCoverageV2 coverage &&
+        coverage == new RelayRecoveryCoverageV2("2.0", site.Route, site.Destination,
+            after.ToString(System.Globalization.CultureInfo.InvariantCulture), "1", handoff, application),
+        "route coverage distinguishes the feed, handoff and signed application checkpoints");
+}
 
 Task<IResult> Forward(Site scope, RelayTargetReceiptSubmissionV2 submission) =>
     store.ApplicationReceiptAsync(scope.Certificate, scope.RelayPublicKey, Grant(scope), scope.Route, scope.Event, submission, ct);

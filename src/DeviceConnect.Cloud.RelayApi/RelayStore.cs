@@ -16,6 +16,43 @@ internal sealed partial class RelayStore(NpgsqlDataSource database)
         Task.FromResult<IResult>(Results.Json(new RelayRouteBindingStatusV2("2.0", scope.Tenant, scope.Facility,
             scope.RelayId, scope.RouteId, scope.Destination, Decimal(scope.Epoch)), WireJson.Options)), ct);
 
+    internal Task<IResult> ReadRecoveryCoverageAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId,
+        long after, CancellationToken ct) => ScopedAsync(fingerprint, expected, routeId, async (tx, scope) =>
+    {
+        await using var query = Command(tx, """
+            SELECT
+                COALESCE((
+                    SELECT max(event.cursor)
+                    FROM dc.capture_result_event event
+                    WHERE event.tenant_id=@tenant AND event.facility_id=@facility
+                        AND event.destination_id=@destination
+                ),0),
+                COALESCE((
+                    SELECT max(event.cursor)
+                    FROM dc.capture_result_event event
+                    JOIN dc.relay_handoff handoff ON
+                        (handoff.tenant_id,handoff.facility_id,handoff.destination_id,handoff.event_id) =
+                        (event.tenant_id,event.facility_id,event.destination_id,event.event_id)
+                    WHERE event.tenant_id=@tenant AND event.facility_id=@facility
+                        AND event.destination_id=@destination AND handoff.route_id=@route AND event.cursor>@after
+                ),0),
+                COALESCE((
+                    SELECT max(event.cursor)
+                    FROM dc.capture_result_event event
+                    JOIN dc.relay_application_receipt application ON
+                        (application.tenant_id,application.facility_id,application.destination_id,application.event_id) =
+                        (event.tenant_id,event.facility_id,event.destination_id,event.event_id)
+                    WHERE event.tenant_id=@tenant AND event.facility_id=@facility
+                        AND event.destination_id=@destination AND application.route_id=@route AND event.cursor>@after
+                ),0)
+            """, scope.Bind(("route", scope.RouteId), ("after", after)));
+        await using var row = await query.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct))
+            return Problem(404, "RELAY_ROUTE_UNAVAILABLE");
+        return Results.Json(new RelayRecoveryCoverageV2("2.0", scope.RouteId, scope.Destination, Decimal(after),
+            Decimal(row.GetInt64(0)), Decimal(row.GetInt64(1)), Decimal(row.GetInt64(2))), WireJson.Options);
+    }, ct);
+
     internal async Task<IResult> FeedAsync(string fingerprint, RelayGrantExpectation expected, Guid routeId, long after, int limit, CancellationToken ct) =>
         await ScopedAsync(fingerprint, expected, routeId, async (tx, scope) =>
         {

@@ -328,6 +328,31 @@ public sealed class ReferenceRelayRunnerTests : IDisposable
             await cloud.CheckBindingAsync(CancellationToken.None);
     }
 
+    [Theory]
+    [InlineData("4", "0", "0", true)]
+    [InlineData("7", "6", "5", true)]
+    [InlineData("3", "0", "0", true)]
+    [InlineData("7", "0", "5", false)]
+    [InlineData("7", "4", "0", false)]
+    public async Task RestoredCoverageRequiresScopedAndConsistentCloudCursors(string feed, string handoff,
+        string application, bool valid)
+    {
+        var expected = new RelayRecoveryCoverageV2("2.0", binding.RouteId, binding.DestinationId,
+            "4", feed, handoff, application);
+        using var client = new HttpClient(new TestHandler((request, _) =>
+        {
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal($"/api/v2/relay/routes/{binding.RouteId:D}/recovery-coverage", request.RequestUri!.AbsolutePath);
+            Assert.Equal("?after=4", request.RequestUri.Query);
+            return Task.FromResult(Json(expected));
+        }, binding));
+        var cloud = new ReferenceCloudRelay(client, Options());
+        if (valid)
+            Assert.Equal(expected, await cloud.ReadRecoveryCoverageAsync("4", CancellationToken.None));
+        else
+            await Assert.ThrowsAsync<InvalidDataException>(() => cloud.ReadRecoveryCoverageAsync("4", CancellationToken.None));
+    }
+
     [Fact]
     public void RestoredJournalIsStagedWithDurableHoldAndInvalidOrExistingStateIsNeverInstalled()
     {

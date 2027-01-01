@@ -115,6 +115,16 @@ routes.MapGet("/binding", (HttpContext http, RelayStore store, string routeId, C
     WireJson.IsId(routeId)
         ? store.ReadBindingAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), ct)
         : Task.FromResult(RelayStore.Problem(404, "RELAY_ROUTE_UNAVAILABLE")));
+routes.MapGet("/recovery-coverage", (HttpContext http, RelayStore store, string routeId, string? after,
+    CancellationToken ct) =>
+{
+    if (!WireJson.IsId(routeId))
+        return Task.FromResult(RelayStore.Problem(404, "RELAY_ROUTE_UNAVAILABLE"));
+    if (http.Request.Query["after"].Count != 1 || after is null || (after != "0" && !WireJson.IsLaneInteger(after)))
+        return Task.FromResult(RelayStore.Problem(400, "RELAY_INVALID_CURSOR"));
+    return store.ReadRecoveryCoverageAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!,
+        Guid.Parse(routeId), RelayStore.ParseCursor(after), ct);
+});
 routes.MapGet("/events/{eventId}/representation", (HttpContext http, RelayStore store, string routeId, string eventId,
     CancellationToken ct) => WireJson.IsId(routeId) && WireJson.IsId(eventId)
         ? store.RepresentationAsync(Fingerprint(http), http.Features.Get<RelayGrantExpectation>()!, Guid.Parse(routeId), Guid.Parse(eventId), ct)

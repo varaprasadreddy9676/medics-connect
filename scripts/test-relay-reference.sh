@@ -125,7 +125,7 @@ runner_image=$(docker inspect -f '{{.Image}}' "$runner")
 check_relay() {
     local network=$1 check=$2
     local state_mount="type=bind,src=$scratch/relay-state,dst=/data"
-    if [[ $check != --inspect-pending ]]; then state_mount+=,readonly; fi
+    if [[ $check == --check-config || $check == --check-route ]]; then state_mount+=,readonly; fi
     timeout 20 docker run --rm --network "$network" --read-only --tmpfs /tmp --cap-drop ALL \
         --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
         --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly" \
@@ -284,6 +284,18 @@ if "$restore"; then
     fi
     grep -Fqx RELAY_REFERENCE_RESTORED_JOURNAL_REVIEW_REQUIRED "$scratch/restore-guard.log"
     python3 ops/relay-reference/check.py restored "$scratch"
+    step=check-restored-cloud-coverage
+    check_relay "${project}_fixture_uplink" --check-recovery-coverage >"$scratch/recovery-coverage.json"
+    python3 -B - "$scratch/recovery-coverage.json" <<'COVERAGE'
+import json
+import sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text())
+assert report["afterCursor"] == report["feedHeadCursor"] == "1"
+assert report["handoffHeadBeyondCursor"] == report["applicationHeadBeyondCursor"] == "0"
+COVERAGE
+    [[ -f "$scratch/relay-state/restore.pending" ]]
     [[ "$(cloud_evidence)" == "$original_cloud_evidence" ]]
 
     step=recover-existing-application-evidence

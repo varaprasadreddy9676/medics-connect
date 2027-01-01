@@ -102,8 +102,23 @@ dotnet /app/DeviceConnect.Relay.dll --stage-restored-journal /configuration /bac
 
 Staging verifies the original scope and key before publishing the
 snapshot and persists a `restore.pending` hold. Normal delivery exits
-while that hold exists. With the normal relay stopped, reconcile through
-the existing one-shot mode:
+while that hold exists. With the normal relay stopped and a current cloud
+relay grant, compare the saved cursor against the cloud before
+reconciliation:
+
+```sh
+dotnet /app/DeviceConnect.Relay.dll --check-recovery-coverage /configuration
+```
+
+The check reads the cloud's feed head and the latest durable handoff and
+signed application outcome beyond the saved cursor. A zero for either
+delivery cursor means the cloud recorded none beyond that checkpoint.
+Different feed and saved cursors give a nonzero exit with the comparison
+in JSON. A matching cursor still requires a review of exact attempts and
+HIS receipts. This comparison uses only the cloud uplink and keeps the
+restore hold in place.
+
+Reconcile the preserved attempts through the one-shot mode:
 
 ```sh
 dotnet /app/DeviceConnect.Relay.dll --reference /configuration --reconcile-only

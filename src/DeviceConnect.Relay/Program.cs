@@ -13,13 +13,15 @@ using Microsoft.Data.Sqlite;
 var reconcileOnly = args is ["--reference", _, "--reconcile-only"];
 var checkConfig = args is ["--check-config", _];
 var checkRoute = args is ["--check-route", _];
+var checkRecovery = args is ["--check-recovery-coverage", _];
 var inspectPending = args is ["--inspect-pending", _] or ["--inspect-pending", _, _];
 var backupJournal = args is ["--backup-journal", _, _];
 var stageRestoredJournal = args is ["--stage-restored-journal", _, _];
-if ((!reconcileOnly && !checkConfig && !checkRoute && !inspectPending && !backupJournal && !stageRestoredJournal && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
+if ((!reconcileOnly && !checkConfig && !checkRoute && !checkRecovery && !inspectPending && !backupJournal && !stageRestoredJournal && args is not ["--reference", _]) || !OperatingSystem.IsLinux())
 {
     Console.Error.WriteLine("Usage on Linux: DeviceConnect.Relay --reference <protected-config-directory> [--reconcile-only]");
     Console.Error.WriteLine("                 DeviceConnect.Relay --check-config|--check-route <protected-config-directory>");
+    Console.Error.WriteLine("                 DeviceConnect.Relay --check-recovery-coverage <protected-config-directory>");
     Console.Error.WriteLine("                 DeviceConnect.Relay --inspect-pending <protected-config-directory> [after-cursor]");
     Console.Error.WriteLine("                 DeviceConnect.Relay --backup-journal <protected-config-directory> <new-absolute-sqlite-path>");
     Console.Error.WriteLine("                 DeviceConnect.Relay --stage-restored-journal <protected-config-directory> <backup-absolute-sqlite-path>");
@@ -85,7 +87,7 @@ try
     if (RelayTargetProof.PublicKeySha256(cloudIdentity) == RelayTargetProof.PublicKeySha256(targetIdentity))
         throw new CryptographicException("The reference relay requires independent cloud and target client keys.");
 
-    if (checkConfig || checkRoute)
+    if (checkConfig || checkRoute || checkRecovery)
     {
         if (options.TargetReceiptSignerSha256 is null)
             throw new InvalidDataException("The receiving application requires a pinned receipt signer.");
@@ -93,8 +95,23 @@ try
         foreach (var identity in new[] { cloudIssuer, targetIssuer, cloudIdentity, targetIdentity })
             if (identity.NotBefore.ToUniversalTime() > now || identity.NotAfter.ToUniversalTime() <= now)
                 throw new CryptographicException("A configured relay certificate is outside its validity window.");
+        using var recoveryLock = checkRecovery ? ProtectedRelayFiles.OpenJournalLock(options.StateDirectory, FileMode.Open) : null;
+        string? restoredCursor = null;
         var candidateKey = ProtectedRelayFiles.ReadInboxKey(folder);
-        CryptographicOperations.ZeroMemory(candidateKey);
+        try
+        {
+            if (checkRecovery)
+            {
+                if (!ProtectedRelayFiles.HasRestoreHold(options.StateDirectory))
+                    throw new InvalidDataException("A staged restored journal and active hold are required.");
+                restoredCursor = RelayInbox.InspectPending(Path.Combine(options.StateDirectory, "relay.sqlite"),
+                    options.Binding, candidateKey).JournalCursor;
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(candidateKey);
+        }
         if (checkConfig)
         {
             Console.WriteLine("RELAY_REFERENCE_CONFIGURATION_VALID");
@@ -106,6 +123,12 @@ try
             using var readinessHttp = RelayHttps.Create(options.CloudOrigin, cloudIssuer, cloudIdentity);
             var readiness = new ReferenceCloudRelay(readinessHttp, options);
             await readiness.CheckBindingAsync(stop.Token);
+            if (restoredCursor is not null)
+            {
+                var coverage = await readiness.ReadRecoveryCoverageAsync(restoredCursor, stop.Token);
+                Console.WriteLine(JsonSerializer.Serialize(coverage, WireJson.Options));
+                return coverage.FeedHeadCursor == restoredCursor ? 0 : 1;
+            }
             await readiness.ReadPageAsync("0", stop.Token);
             Console.WriteLine("RELAY_REFERENCE_CLOUD_ROUTE_READY");
             return 0;

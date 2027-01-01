@@ -128,6 +128,105 @@
         }
       }
     },
+    "/api/v2/relay/routes/{routeId}/recovery-coverage": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/RouteId"
+        },
+        {
+          "$ref": "#/components/parameters/RelayId"
+        },
+        {
+          "$ref": "#/components/parameters/GrantEpoch"
+        }
+      ],
+      "get": {
+        "operationId": "readPrivateRelayRecoveryCoverage",
+        "description": "Compare the restored relay checkpoint to one cloud snapshot for the authenticated route. Feed head and durable handoff and signed application heads let operators distinguish a newer publication from a newer recorded delivery.",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "required": true,
+            "description": "The canonical cursor from the restored relay journal.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,18})$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only cloud coverage for the named journal cursor.",
+            "headers": {
+              "X-DeviceConnect-Relay-Id": {
+                "description": "Authenticated relay UUID from the matched transaction-scoped route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/Identifier"
+                }
+              },
+              "X-DeviceConnect-Grant-Epoch": {
+                "description": "Authenticated canonical positive grant epoch from the matched current route grant.",
+                "required": true,
+                "schema": {
+                  "$ref": "#/components/schemas/PositiveDecimal"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayRecoveryCoverage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An exact relay ID, grant epoch and canonical nonnegative after cursor are required."
+          },
+          "404": {
+            "description": "The route and exact current grant are unavailable (RELAY_ROUTE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rate limit exceeded (RATE_LIMITED).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Retry delay in seconds.",
+                "schema": {
+                  "type": "integer",
+                  "const": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The relay API could not access storage (STORAGE_UNAVAILABLE).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RelayProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v2/relay/routes/{routeId}/feed": {
       "parameters": [
         {
@@ -853,6 +952,48 @@
           },
           "grantEpoch": {
             "$ref": "#/components/schemas/PositiveDecimal"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RelayRecoveryCoverage": {
+        "type": "object",
+        "required": [
+          "schemaVersion",
+          "routeId",
+          "destinationId",
+          "afterCursor",
+          "feedHeadCursor",
+          "handoffHeadBeyondCursor",
+          "applicationHeadBeyondCursor"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "routeId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "destinationId": {
+            "$ref": "#/components/schemas/Identifier"
+          },
+          "afterCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "feedHeadCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$"
+          },
+          "handoffHeadBeyondCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$",
+            "description": "Zero if the route has no durable handoff beyond afterCursor."
+          },
+          "applicationHeadBeyondCursor": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$",
+            "description": "Zero if the route has no signed application outcome beyond afterCursor."
           }
         },
         "additionalProperties": false

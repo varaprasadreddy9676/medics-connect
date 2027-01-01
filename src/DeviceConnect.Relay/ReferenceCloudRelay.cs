@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
 using DeviceConnect.Contracts;
@@ -22,6 +23,34 @@ internal sealed class ReferenceCloudRelay(HttpClient cloud, ReferenceRelayOption
             binding.RelayId, binding.RouteId, binding.DestinationId, Grant.EpochText);
         if (RelayHttps.Read<RelayRouteBindingStatusV2>(bytes) != expected)
             throw new InvalidDataException("The cloud relay binding did not match the configured scope.");
+    }
+
+    internal async Task<RelayRecoveryCoverageV2> ReadRecoveryCoverageAsync(string cursor, CancellationToken ct)
+    {
+        if (!TryCursor(cursor, out var after))
+            throw new InvalidDataException("The saved relay cursor is invalid.");
+        using var request = BoundRequest(HttpMethod.Get, UriFor($"recovery-coverage?after={cursor}"));
+        using var budget = Deadline(ct);
+        using var response = await cloud.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token);
+        Require(response, HttpStatusCode.OK);
+        var coverage = RelayHttps.Read<RelayRecoveryCoverageV2>(
+            await RelayHttps.ReadJsonAsync(response, 4096, budget.Token));
+        if (coverage is not { SchemaVersion: "2.0" } ||
+            coverage.RouteId != options.Binding.RouteId || coverage.DestinationId != options.Binding.DestinationId ||
+            coverage.AfterCursor != cursor || !TryCursor(coverage.FeedHeadCursor, out var head) ||
+            !TryCursor(coverage.HandoffHeadBeyondCursor, out var handoff) ||
+            !TryCursor(coverage.ApplicationHeadBeyondCursor, out var application) ||
+            (handoff != 0 && (handoff <= after || handoff > head)) ||
+            (application != 0 && (application <= after || application > handoff)))
+            throw new InvalidDataException("The cloud recovery coverage did not match the saved relay scope.");
+        return coverage;
+    }
+
+    private static bool TryCursor(string cursor, out long value)
+    {
+        value = 0;
+        return cursor == "0" || (WireJson.IsLaneInteger(cursor) &&
+            long.TryParse(cursor, NumberStyles.None, CultureInfo.InvariantCulture, out value));
     }
 
     internal async Task<CloudRelayPage> ReadPageAsync(string cursor, CancellationToken ct)
