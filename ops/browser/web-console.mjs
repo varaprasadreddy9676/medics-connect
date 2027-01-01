@@ -32,6 +32,33 @@ async function withOperator(label, viewport, task) {
     await context.route('**/*', route => allowedOrigins.has(new URL(route.request().url()).origin)
       ? route.continue() : route.abort());
     const page = context.pages()[0];
+    const observed = [];
+    const knownPath = path => path === '/' || path === '/runtime-config.json' ||
+      path.startsWith(realm + 'protocol/openid-connect/') || path.startsWith(realm + 'login-actions/') ||
+      path.startsWith('/api/v1/') || path.startsWith('/api/v2/');
+    page.on('response', response => {
+      const url = new URL(response.url());
+      if (allowedOrigins.has(url.origin) && knownPath(url.pathname)) {
+        observed.push(`${response.status()} ${url.origin}${url.pathname}`);
+      }
+    });
+    page.on('requestfailed', request => {
+      const url = new URL(request.url());
+      if (allowedOrigins.has(url.origin) && knownPath(url.pathname)) {
+        observed.push(`failed ${url.origin}${url.pathname}`);
+      }
+    });
+    await page.addInitScript(() => {
+      window.addEventListener('securitypolicyviolation', ({ effectiveDirective }) => {
+        if (/^[a-z-]{1,48}$/.test(effectiveDirective)) {
+          console.info('fixture-csp-' + effectiveDirective);
+        }
+      });
+    });
+    page.on('console', message => {
+      if (/^fixture-csp-[a-z-]{1,48}$/.test(message.text())) observed.push(message.text());
+    });
+    page.on('pageerror', error => observed.push(`Page exception ${error.name}`));
     const password = (await readFile(path.join(root, `.dev/auth/operator-${label}-password`), 'utf8')).trim();
     const authorizeRequest = page.waitForRequest(request => {
       const url = new URL(request.url());
@@ -47,8 +74,18 @@ async function withOperator(label, viewport, task) {
     await page.locator('#username').fill(`operator-${label}`);
     await page.locator('#password').fill(password);
     await page.locator('#kc-login').click();
-    await page.getByRole('heading', { name: 'Operations', exact: true }).waitFor();
-    await page.getByLabel('Acquisition summary').waitFor();
+    try {
+      await page.getByRole('heading', { name: 'Operations', exact: true }).waitFor();
+      await page.getByLabel('Acquisition summary').waitFor();
+    } catch (error) {
+      const current = new URL(page.url());
+      const isAccessDenied = await page.getByRole('heading', { name: 'Access unavailable', exact: true }).isVisible();
+      const isIdentityError = await page.getByText('The console could not connect to its configured identity service.').isVisible();
+      console.error(JSON.stringify({ browserOrigin: current.origin, browserPath: current.pathname,
+        callbackCodePresent: current.searchParams.has('code'), callbackErrorPresent: current.searchParams.has('error'),
+        isAccessDenied, isIdentityError, observed: observed.slice(-22) }));
+      throw error;
+    }
     assert.equal(new URL(page.url()).origin, consoleOrigin);
 
     const storageContainsToken = await page.evaluate(() => [localStorage, sessionStorage].some(store =>
