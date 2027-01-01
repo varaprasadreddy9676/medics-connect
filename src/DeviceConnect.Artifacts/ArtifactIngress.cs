@@ -69,10 +69,21 @@ public sealed class ArtifactIngress(ArtifactIngressStore store, IArtifactObjectS
                     return new ArtifactOutcome<object>(204, "PART_ALREADY_STAGED");
                 }
 
+                using var bound = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                bound.CancelAfter(TimeSpan.FromSeconds(30));
                 var staged = await objects.StagePartAsync(
                     ArtifactObjectKeys.Part(part.Upload, declaration.PartNumber, declaration.PartSha256),
-                    exact, declaration.PartSha256, cancellationToken);
+                    exact, declaration.PartSha256, bound.Token);
                 return await store.StorePartAsync(gateway, part, staged, cancellationToken);
+            }
+            catch (ArtifactObjectIntegrityException)
+            {
+                return ArtifactIngressStore.Error<object>(422, "ARTIFACT_INTEGRITY_MISMATCH");
+            }
+            catch (Exception error) when (error is AmazonClientException or AmazonServiceException or IOException or HttpRequestException ||
+                (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                return ArtifactIngressStore.Error<object>(503, "ARTIFACT_STORAGE_UNAVAILABLE");
             }
             finally
             {
@@ -131,7 +142,7 @@ public sealed class ArtifactIngress(ArtifactIngressStore store, IArtifactObjectS
                 await ReleaseAsync(gateway, claim);
                 return ArtifactIngressStore.Error<ArtifactReceiptV2>(422, "ARTIFACT_INTEGRITY_MISMATCH");
             }
-            catch (Exception error) when (error is AmazonServiceException or IOException or NpgsqlException or HttpRequestException ||
+            catch (Exception error) when (error is AmazonClientException or AmazonServiceException or IOException or NpgsqlException or HttpRequestException ||
                 (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
             {
                 await ReleaseAsync(gateway, claim);

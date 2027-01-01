@@ -11,8 +11,14 @@ fi
 for dependency in aws curl docker openssl python3 timeout; do
     command -v "$dependency" >/dev/null || { printf 'Required command missing %s\n' "$dependency" >&2; exit 2; }
 done
-docker_endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
+if [[ -n "${DOCKER_CONTEXT:-}" || -z "${DOCKER_HOST:-}" ]]; then
+    docker_endpoint=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+else
+    docker_endpoint=$DOCKER_HOST
+fi
 [[ "$docker_endpoint" == unix://* ]] || { printf '%s\n' 'The probe requires a local Docker Unix socket.' >&2; exit 2; }
+unset DOCKER_CONTEXT
+export DOCKER_HOST="$docker_endpoint"
 docker info >/dev/null
 curl --help all | grep -- '--aws-sigv4' >/dev/null || { printf '%s\n' 'curl with AWS SigV4 support is required.' >&2; exit 2; }
 
@@ -142,8 +148,10 @@ done
 step=rustfs-local-kms
 # With KMS live and no named key on the request, SSE-S3 resolves the KMS key named "default".
 # Create it through the native authenticated admin API and check for its protected local record.
-local_curl --config "$scratch/curl.conf" -H 'Content-Type: application/json' --data '{"tags":{"name":"default"}}' \
-    "$origin/rustfs/admin/v3/kms/keys" > "$scratch/key-result.json"
+if [[ ! -s "$scratch/kms/default.key" ]]; then
+    local_curl --config "$scratch/curl.conf" -H 'Content-Type: application/json' --data '{"tags":{"name":"default"}}' \
+        "$origin/rustfs/admin/v3/kms/keys" > "$scratch/key-result.json"
+fi
 [[ -s "$scratch/kms/default.key" ]]
 
 step=rustfs-encryption-versioning

@@ -30,7 +30,7 @@ public sealed class ArtifactWorker(
         {
             verdict = ArtifactScanDecision.MissingObject;
         }
-        catch (Exception error) when (error is AmazonServiceException or IOException or SocketException or HttpRequestException ||
+        catch (Exception error) when (error is AmazonClientException or AmazonServiceException or IOException or SocketException or HttpRequestException ||
             (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             verdict = ArtifactScanDecision.TemporarilyUnavailable;
@@ -76,9 +76,11 @@ public sealed class ArtifactWorker(
         }
 
         string code;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMinutes(2));
         try
         {
-            await ArtifactIntegrity.VerifyAsync(objects, artifact.Version, artifact.Sha256, artifact.MediaType, cancellationToken);
+            await ArtifactIntegrity.VerifyAsync(objects, artifact.Version, artifact.Sha256, artifact.MediaType, deadline.Token);
             code = "ARTIFACT_RECONCILED";
         }
         catch (ArtifactObjectMissingException)
@@ -89,7 +91,8 @@ public sealed class ArtifactWorker(
         {
             code = "ARTIFACT_INTEGRITY_MISMATCH";
         }
-        catch (Exception error) when (error is AmazonServiceException or IOException or HttpRequestException)
+        catch (Exception error) when (error is AmazonClientException or AmazonServiceException or IOException or HttpRequestException ||
+            (error is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             return new ArtifactVerification(rawId, false, "ARTIFACT_RECONCILIATION_UNAVAILABLE");
         }

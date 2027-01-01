@@ -1,3 +1,4 @@
+using Amazon.Runtime;
 using Microsoft.AspNetCore.Http;
 using Npgsql;
 using static DeviceConnect.Artifacts.ArtifactDb;
@@ -45,25 +46,30 @@ public sealed class ArtifactAttachmentService(NpgsqlDataSource db, IArtifactObje
         public async Task ExecuteAsync(HttpContext context)
         {
             context.Response.Headers.CacheControl = "no-store";
-            ArtifactObjectRead content;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            deadline.CancelAfter(TimeSpan.FromMinutes(2));
             try
             {
-                content = await objects.OpenAsync(version, context.RequestAborted);
-            }
-            catch (Exception error) when (error is IOException or HttpRequestException or Amazon.Runtime.AmazonServiceException)
-            {
-                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                return;
-            }
-
-            using (content)
-            {
+                using var content = await objects.OpenAsync(version, deadline.Token);
                 context.Response.ContentType = "application/octet-stream";
                 context.Response.ContentLength = version.ByteLength;
                 context.Response.Headers.ContentDisposition = $"attachment; filename=\"{id:D}.bin\"";
                 context.Response.Headers["X-Content-Type-Options"] = "nosniff";
                 context.Response.Headers["Content-Security-Policy"] = "sandbox; default-src 'none'";
-                await content.Contents.CopyToAsync(context.Response.Body, context.RequestAborted);
+                await content.Contents.CopyToAsync(context.Response.Body, deadline.Token);
+            }
+            catch (Exception error) when (error is AmazonClientException or AmazonServiceException or IOException or HttpRequestException ||
+                (error is OperationCanceledException && !context.RequestAborted.IsCancellationRequested))
+            {
+                if (context.Response.HasStarted)
+                {
+                    context.Abort();
+                    return;
+                }
+
+                context.Response.Clear();
+                context.Response.Headers.CacheControl = "no-store";
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
             }
         }
     }

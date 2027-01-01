@@ -3,7 +3,9 @@ using System.Text;
 using DeviceConnect.Contracts;
 using Amazon;
 using Amazon.Runtime;
+using Amazon.Runtime.Internal;
 using Amazon.S3;
+using Amazon.S3.Internal;
 using Amazon.S3.Model;
 using DeviceConnect.Delivery.Core;
 
@@ -19,7 +21,7 @@ public sealed class S3ArtifactObjectStore(IAmazonS3 s3, string bucket) : IArtifa
             throw new ArgumentException("The approved object storage credential is required.");
         }
 
-        return new AmazonS3Client(new BasicAWSCredentials(accessKey, secretKey), new AmazonS3Config
+        return new ReferenceS3Client(new BasicAWSCredentials(accessKey, secretKey), new AmazonS3Config
         {
             ServiceURL = endpoint.AbsoluteUri,
             AuthenticationRegion = RegionEndpoint.USEast1.SystemName,
@@ -270,6 +272,43 @@ public sealed class S3ArtifactObjectStore(IAmazonS3 s3, string bucket) : IArtifa
 
     private static bool IsMissing(AmazonS3Exception exception) =>
         exception.StatusCode == HttpStatusCode.NotFound || exception.ErrorCode is "NoSuchKey" or "NoSuchVersion" or "NoSuchUpload";
+
+    private sealed class ReferenceS3Client(AWSCredentials credentials, AmazonS3Config config) : AmazonS3Client(credentials, config)
+    {
+        protected override void CustomizeRuntimePipeline(RuntimePipeline pipeline)
+        {
+            base.CustomizeRuntimePipeline(pipeline);
+            pipeline.ReplaceHandler<AmazonS3ResponseHandler>(new EncryptedVersionResponseHandler());
+        }
+    }
+
+    private sealed class EncryptedVersionResponseHandler : AmazonS3ResponseHandler
+    {
+        protected override void PostInvoke(IExecutionContext executionContext)
+        {
+            if (executionContext.RequestContext.Request.OriginalRequest is not GetObjectRequest { VersionId: { Length: > 0 } requested } ||
+                requested == "null" || executionContext.ResponseContext.Response is not GetObjectResponse response ||
+                response.VersionId != requested || response.ServerSideEncryptionMethod != ServerSideEncryptionMethod.AES256)
+            {
+                base.PostInvoke(executionContext);
+                return;
+            }
+
+            // RustFS can return an opaque ETag for SSE-S3. The AWS handler otherwise assumes
+            // a non-multipart ETag is a plaintext MD5. Preserve the ETag for callers and leave
+            // the SDK's explicit checksum pipeline active. ArtifactIntegrity checks original SHA-256.
+            var opaqueETag = response.ETag;
+            response.ETag = null;
+            try
+            {
+                base.PostInvoke(executionContext);
+            }
+            finally
+            {
+                response.ETag = opaqueETag;
+            }
+        }
+    }
 
     private sealed class PrivateHttpFactory(Uri endpoint, IPAddress address, string ca) : HttpClientFactory
     {
