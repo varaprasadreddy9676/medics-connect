@@ -4,8 +4,10 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.16" />
+    <ProjectReference Include="../DeviceConnect.Domain/DeviceConnect.Domain.csproj" />
     <ProjectReference Include="../DeviceConnect.Artifacts/DeviceConnect.Artifacts.csproj" />
     <InternalsVisibleTo Include="DeviceConnect.ControlSmoke" />
+    <InternalsVisibleTo Include="DeviceConnect.CaptureWorkerSmoke" />
     <ProjectReference Include="../DeviceConnect.Infrastructure.Postgres/DeviceConnect.Infrastructure.Postgres.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />

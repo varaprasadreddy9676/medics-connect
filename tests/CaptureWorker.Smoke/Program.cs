@@ -24,10 +24,13 @@ await Execute("""
     CREATE ROLE dc_artifact_worker NOLOGIN NOBYPASSRLS;
     CREATE ROLE capture_fixture_ingress LOGIN NOBYPASSRLS;
     CREATE ROLE capture_fixture_worker LOGIN NOBYPASSRLS;
-    GRANT dc_ingress TO capture_fixture_ingress
+    CREATE ROLE capture_fixture_control LOGIN NOBYPASSRLS;
+    GRANT dc_ingress TO capture_fixture_ingress;
+    GRANT dc_control TO capture_fixture_control
     """);
 foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql", "003_review.sql", "005_issuance.sql",
-    "006_artifacts.sql", "007_ownership.sql", "009_capture_commands.sql", "010_v2_parsing.sql" })
+    "006_artifacts.sql", "007_ownership.sql", "009_capture_commands.sql", "010_v2_parsing.sql",
+    "012_capture_policy.sql" })
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 await Execute("GRANT dc_capture_worker TO capture_fixture_worker");
 
@@ -63,7 +66,8 @@ await Execute("""
     VALUES (@tenant,@facility,@assignment,1,@gateway,@device,@cert,@profile,@grant,1,
         clock_timestamp() - interval '1 minute', clock_timestamp() + interval '30 minutes');
     INSERT INTO dc.capture_capability_grant(tenant_id,facility_id,profile_lock,device_id,capability)
-    VALUES (@tenant,@facility,@profile,@device,'REFERENCE_RECEIVE')
+    VALUES (@tenant,@facility,@profile,@device,'REFERENCE_RECEIVE'),
+        (@tenant,@facility,@profile,@device,'REFERENCE_ACQUIRE')
     """, ("tenant", expected.TenantId), ("facility", expected.FacilityId), ("assignment", assignment), ("device", device),
     ("gateway", gateway), ("cert", fingerprint), ("profile", profile), ("manifest", manifest), ("package", archive),
     ("issuer", issuer), ("grant", grant));
@@ -81,6 +85,9 @@ await Execute("""
 
 await using var ingressSource = NpgsqlDataSource.Create(User("capture_fixture_ingress"));
 await using var workerSource = NpgsqlDataSource.Create(User("capture_fixture_worker"));
+await using var controlSource = NpgsqlDataSource.Create(User("capture_fixture_control"));
+var policy = new CapturePolicySmoke(new ReviewStore(controlSource), expected, actor, device, profile, issuer, Execute, ct);
+await policy.InitializeAsync();
 var ingress = new IngressStore(ingressSource);
 var worker = new CaptureParseStore(workerSource, actor);
 var ready = await ingress.RegisterCaptureSessionAsync(fingerprint,
@@ -138,7 +145,20 @@ try
         WHERE raw_id=@raw AND attempt_number=1
         """, ("raw", first)) is string pinned && pinned == manifest + ":" + archive, "expired exact package preserved");
 
-    await Complete(await Claim(await Accept(2, "EXACT-PRELIMINARY", "PRELIMINARY", "16.000")), "SOURCE_STATUS_PRELIMINARY");
+    var preliminary = await Accept(2, "EXACT-PRELIMINARY", "PRELIMINARY", "16.000");
+    await Complete(await Claim(preliminary), "SOURCE_STATUS_PRELIMINARY");
+    var withoutPolicy = await policy.EvaluateAsync(first, "without-policy");
+    CapturePolicySmoke.ExpectOutcome(withoutPolicy, 201, "HELD", "NO_APPROVED_POLICY");
+    await policy.ApprovePolicyAsync("VERIFIED_CONTEXT");
+    var eligible = await policy.EvaluateAsync(first, "context-eligible");
+    CapturePolicySmoke.ExpectOutcome(eligible, 201, "ELIGIBLE", "VERIFIED_CONTEXT_POLICY");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(first, "context-eligible"),
+        200, "ELIGIBLE", "VERIFIED_CONTEXT_POLICY");
+    Check(eligible.Payload!.Value.GetProperty("candidate").GetProperty("leftLexeme").GetString() == "16.00",
+        "technical snapshot retains exact lexeme");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(preliminary, "prelim"),
+        201, "HELD", "SOURCE_STATUS_PRELIMINARY");
+    await policy.AssertCrossScopeDeniedAsync(first);
     await Complete(await Claim(await Accept(3, "EXACT-CORRECTED", "CORRECTED", "16")), "SOURCE_REVISION_REVIEW_REQUIRED");
     await Complete(await Claim(await Accept(4, "EXACT-QC", "QC", "16.0")), "SOURCE_NONPATIENT_QC");
 
@@ -151,6 +171,65 @@ try
     Check(await Outcome(changed) == "SOURCE_MID_CONFLICT", "changed bytes pre-held on ingress");
     await Complete(await Claim(older), "SOURCE_MID_CONFLICT");
 
+    var lateConflictOriginal = await Accept(8, "LATE-COLLISION", "FINAL", "15.0");
+    await Complete(await Claim(lateConflictOriginal), "AWAITING_POLICY");
+    await Accept(9, "LATE-COLLISION", "FINAL", "15.1");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(lateConflictOriginal, "late-collision"),
+        201, "HELD", "SOURCE_MID_CONFLICT");
+
+    var onDemandCommand = Guid.NewGuid();
+    await Execute("""
+        BEGIN;
+        INSERT INTO dc.capture_command (tenant_id,facility_id,command_id,session_id,assignment_id,generation,gateway_id,
+            device_id,profile_lock,context_id,context_version,payload,signature,requested_at,deadline_at,state,version)
+        VALUES (@tenant,@facility,@command,@session,@assignment,1,@gateway,@device,@profile,@context,1,
+            decode('aa','hex'),decode(repeat('aa',256),'hex'),
+            clock_timestamp()-interval '1 second',clock_timestamp()+interval '2 minutes','EXECUTING',4);
+        INSERT INTO dc.capture_command_event (tenant_id,facility_id,command_id,event_id,version,state,reason_code,
+            actor_id,request_digest)
+        VALUES (@tenant,@facility,@command,@event,4,'EXECUTING','EXECUTION_RECORDED',@gateway,@proof);
+        COMMIT
+        """, ("tenant", expected.TenantId), ("facility", expected.FacilityId), ("command", onDemandCommand),
+        ("event", Guid.NewGuid()), ("session", session), ("assignment", assignment), ("gateway", gateway),
+        ("device", device), ("profile", profile), ("context", context), ("proof", correlation));
+    var onDemandRaw = await Accept(10, "ON-DEMAND-FINAL", "FINAL", "16.20", commandId: onDemandCommand);
+    Check(await worker.ClaimAsync(expected, ct) is null, "on-demand source awaits completed command");
+    Check((await policy.EvaluateAsync(onDemandRaw, "before-command-complete")).Code == "CAPTURE_PARSE_PENDING",
+        "on-demand pending evidence cannot advance review");
+    var completed = await ingress.RecordCaptureStatusAsync(fingerprint, onDemandCommand, new CaptureStatusV2(
+        "2.0", session.ToString("D"), Guid.NewGuid().ToString("D"), 4, "COMPLETED", "FRAME_DURABLE"), ct);
+    Check(completed.Status == 200, "completed command linked to exact durable frame");
+    await Complete(await Claim(onDemandRaw), "AWAITING_POLICY");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(onDemandRaw, "after-command-complete"),
+        201, "ELIGIBLE", "VERIFIED_CONTEXT_POLICY");
+
+    await policy.RevokePoliciesAsync();
+    await policy.ApprovePolicyAsync("MANUAL");
+    var manual = await Accept(11, "MANUAL", "FINAL", "16.10");
+    await Complete(await Claim(manual), "AWAITING_POLICY");
+    var manualReview = await policy.EvaluateAsync(manual, "get-manual-review");
+    CapturePolicySmoke.ExpectOutcome(manualReview, 201, "REVIEW_REQUIRED", "TECHNICAL_REVIEW_REQUIRED");
+    var evaluation = manualReview.Payload!.Value.GetProperty("outcome").GetProperty("evaluationId").GetString()!;
+    var decisions = await Task.WhenAll(policy.DecideAsync(manual, evaluation, true, "manual-a"),
+        policy.DecideAsync(manual, evaluation, true, "manual-b"));
+    Check(decisions.Count(reply => reply.Status == 201) == 1 &&
+        decisions.Count(reply => reply.Status == 409 && reply.Code == "CAPTURE_REVIEW_STALE") == 1,
+        "one decision committed for concurrent human review");
+    CapturePolicySmoke.ExpectOutcome(decisions.Single(reply => reply.Status == 201),
+        201, "ELIGIBLE", "TECHNICALLY_APPROVED");
+
+    var superseded = await Accept(12, "STALE-REVIEW", "FINAL", "15.0");
+    await Complete(await Claim(superseded), "AWAITING_POLICY");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(superseded, "get-stale-review"),
+        201, "REVIEW_REQUIRED", "TECHNICAL_REVIEW_REQUIRED");
+    await policy.ApprovePolicyAsync("EXCEPTION_REVIEW");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(superseded, "ambiguous-policy"),
+        201, "HELD", "CAPTURE_POLICY_AMBIGUOUS");
+    await policy.RevokePoliciesAsync();
+    await policy.ApprovePolicyAsync("MANUAL");
+    var supersededReview = await policy.EvaluateAsync(superseded, "new-manual-policy");
+    var staleEvaluation = supersededReview.Payload!.Value.GetProperty("outcome").GetProperty("evaluationId").GetString()!;
+
     await Execute("""
         BEGIN;
         INSERT INTO dc.context_issuance_version(tenant_id,facility_id,context_id,version,source_version,state,source_evidence_sha256,reported_by)
@@ -159,13 +238,21 @@ try
         COMMIT
         """, ("tenant", expected.TenantId), ("facility", expected.FacilityId), ("context", context),
         ("proof", correlation), ("actor", actor));
-    var obsolete = await Accept(8, "OBSOLETE-ISSUANCE", "FINAL", "17.00");
+    Check((await policy.DecideAsync(superseded, staleEvaluation, true, "stale-review")).Code ==
+        "ORIGINAL_CONTEXT_SUPERSEDED", "technical approval rechecks current issuance");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(superseded, "evaluate-superseded"),
+        201, "HELD", "ORIGINAL_CONTEXT_SUPERSEDED");
+    CapturePolicySmoke.ExpectOutcome(await policy.EvaluateAsync(first, "committed-immutable"),
+        200, "ELIGIBLE", "VERIFIED_CONTEXT_POLICY");
+    var obsolete = await Accept(13, "OBSOLETE-ISSUANCE", "FINAL", "17.00");
     Check(await Outcome(obsolete) == "ORIGINAL_CONTEXT_SUPERSEDED", "original issuance hold is preserved");
     Check(await worker.ClaimAsync(expected, ct) is null, "superseded evidence never leased");
 
-    var unavailable = await Accept(9, "EXACT-BUT-NO-PACKAGE", "FINAL", "17.00", contextVersion: 2);
+    var unavailable = await Accept(14, "EXACT-BUT-NO-PACKAGE", "FINAL", "17.00", contextVersion: 2);
     await Execute("UPDATE dc.capture_parse_profile SET revoked_at=clock_timestamp() WHERE profile_lock=@profile", ("profile", profile));
     await Complete(await Claim(unavailable), "CAPTURE_EXACT_PACKAGE_UNAVAILABLE");
+    Check(await Scalar("SELECT count(*) FROM dc.capture_technical_outcome WHERE disposition='ELIGIBLE'") is 3L,
+        "exactly three immutable eligibility outcomes");
     Check(await Scalar("SELECT count(*) FROM dc.result_revision") is 0L, "parser has no results authority");
     Check(await Scalar("SELECT count(*) FROM dc.outbox") is 0L, "parser has no delivery authority");
 
@@ -178,7 +265,7 @@ try
     {
     }
 
-    Console.WriteLine("PASS PostgreSQL DC2 ingress, independent gRPC capture parser, fenced leases, exact versions and preserved holds.");
+    Console.WriteLine("PASS PostgreSQL DC2 ingress, independent gRPC parser, fenced leases, exact technical decisions and preserved holds.");
 
     async Task<CaptureParsingLease> Claim(Guid raw)
     {
@@ -202,17 +289,18 @@ finally
     temporary.Delete(recursive: true);
 }
 
-async Task<Guid> Accept(int sequence, string mid, string status, string left, int contextVersion = 1)
+async Task<Guid> Accept(int sequence, string mid, string status, string left, int contextVersion = 1, Guid? commandId = null)
 {
     var raw = Guid.NewGuid();
-    var frame = new ReferenceCaptureFrameV2("UNSOLICITED", mid, null, session, context, issuance, contextVersion,
+    var frame = new ReferenceCaptureFrameV2(commandId.HasValue ? "ON_DEMAND" : "UNSOLICITED",
+        mid, commandId, session, context, issuance, contextVersion,
         correlation, status, "15.0", left);
     var bytes = frame.Encode();
     var envelope = new CaptureEvidenceEnvelopeV2("2.0", session.ToString("D"), context.ToString("D"), issuance.ToString("D"),
         contextVersion, correlation, raw.ToString("D"), assignment.ToString("D"), "1",
         sequence.ToString(CultureInfo.InvariantCulture), device.ToString("D"), gateway.ToString("D"), profile,
         WireJson.Utc(DateTimeOffset.UtcNow), bytes.Length, WireJson.Sha256(bytes), Convert.ToBase64String(bytes));
-    var accepted = await ingress.AcceptCaptureEvidenceAsync(fingerprint, null, envelope, ct);
+    var accepted = await ingress.AcceptCaptureEvidenceAsync(fingerprint, commandId, envelope, ct);
     Check(accepted.Status == 201 && accepted.Receipt is { Status: "DURABLE_RECEIVED" }, "captured raw/receipt committed");
     return raw;
 }

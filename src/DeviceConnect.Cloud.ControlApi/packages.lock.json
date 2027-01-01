@@ -130,6 +130,9 @@
           "DeviceConnect.Contracts": "[1.0.0, )"
         }
       },
+      "deviceconnect.domain": {
+        "type": "Project"
+      },
       "deviceconnect.infrastructure.postgres": {
         "type": "Project",
         "dependencies": {

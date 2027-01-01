@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../src/DeviceConnect.Cloud.ControlApi/DeviceConnect.Cloud.ControlApi.csproj" />
     <ProjectReference Include="../../src/DeviceConnect.Infrastructure.Postgres/DeviceConnect.Infrastructure.Postgres.csproj" />
     <ProjectReference Include="../../src/DeviceConnect.Cloud.CaptureWorker/DeviceConnect.Cloud.CaptureWorker.csproj" />
     <ProjectReference Include="../../src/DeviceConnect.Plugin.CaptureParser/DeviceConnect.Plugin.CaptureParser.csproj" ReferenceOutputAssembly="false" />

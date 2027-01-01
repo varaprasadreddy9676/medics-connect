@@ -4,7 +4,7 @@ using DeviceConnect.Contracts;
 using DeviceConnect.Artifacts;
 using Npgsql;
 
-internal static class ControlRoutes
+internal static partial class ControlRoutes
 {
     internal static void MapControl(this WebApplication app, bool enableIssuanceV2, bool enableArtifacts, bool enableCapture)
     {
@@ -76,6 +76,7 @@ internal static class ControlRoutes
 
         if (enableCapture)
         {
+            MapCapturePolicy(scoped);
             scoped.MapPost("/v2/capture-commands", (HttpContext http, ReviewStore store, CaptureSigner signer, CancellationToken ct) =>
                 Write<RequestCaptureV2>(http, store, "capture:request", "HUMAN", true, request => request.IsValid(),
                     (tx, p, request, key) => ReviewStore.RequestCaptureAsync(tx, p, request, key, signer, ct), ct));

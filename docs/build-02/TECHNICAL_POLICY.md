@@ -28,3 +28,23 @@ chart operation nor a clinical conclusion.
 The reference SHALL persist the evidence digest, policy ID and version and
 evaluator identity with any eventual eligible revision. A scoped transaction owns
 the revision and outbox. The pure evaluator grants no delivery independently.
+
+The optional capture Control API uses the following human review operations.
+All are scoped by authenticated facility membership. Both POST operations require
+an idempotency key.
+
+| Operation | Required scope | Request |
+|---|---|---|
+| `GET /api/v2/capture-review-items/{rawId}` | `technical:review` | Current parser disposition, original provenance and latest technical outcome |
+| `POST /api/v2/capture-review-items/{rawId}/evaluate` | `technical:review` | `{}` |
+| `POST /api/v2/capture-review-items/{rawId}/decision` | `technical:approve` | `evaluationId`, `approve` and a safe `reasonCode` |
+
+Trusted provisioning supplies the approved V2 policy version. The server selects
+the single currently active version for the exact device, profile lock, mapping,
+issuer and enabled destination. Zero matches or overlapping matches hold the
+evidence. A policy version can be revoked and a replacement gets its own version.
+The evaluator serializes with capture ingress on the assignment lane and checks
+for conflicting source bytes and completed on-demand commands. A reviewer
+decision binds to one evaluation and a fresh check of original issuance,
+candidate and policy. Technical outcomes are append-only and their terminal
+decision is independent of any downstream release.
