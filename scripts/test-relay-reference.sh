@@ -165,8 +165,11 @@ if "$restore"; then
     step=application-commit
 fi
 if "$browser"; then
+    browser_environment=()
+    if [[ -n "$publication" ]]; then browser_environment+=(--env DC_RELAY_DROP_SAVE_RESPONSE=1); fi
     timeout 90 docker run --rm --network "$target_network" --init --read-only --tmpfs /tmp:rw,nosuid,nodev \
         --shm-size 256m --cap-drop ALL --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
+        "${browser_environment[@]}" \
         --mount "type=bind,src=$scratch/operator,dst=/operator,readonly" \
         --entrypoint /bin/sh "$browser_image" -eu -c '
             openssl x509 -inform DER -in /operator/site-ca.cer -out /tmp/relay-site-ca.pem

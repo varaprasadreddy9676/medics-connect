@@ -8,6 +8,8 @@ import { chromium } from 'playwright';
 
 const origin = 'https://relay-fixture-receiver:8467';
 const folder = process.argv[2];
+const dropSaveResponse = process.env.DC_RELAY_DROP_SAVE_RESPONSE === '1';
+const saveUrl = origin + '/workspace/save';
 if (process.platform !== 'linux' || process.argv.length !== 3 || !path.isAbsolute(folder ?? '')) {
   throw Error('Supply the absolute synthetic operator bundle directory on the private Linux browser runner.');
 }
@@ -60,19 +62,58 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await page.getByRole('status').innerText(), 'Staged for review');
 
-  const saved = page.waitForResponse(response => response.url() === origin + '/workspace/save' &&
-    response.request().method() === 'POST');
-  await page.getByRole('button', { name: 'Save result' }).click();
-  assert.equal((await saved).status(), 303);
+  const save = page.getByRole('button', { name: 'Save result' });
+  const isSave = request => request.url() === saveUrl && request.method() === 'POST';
+  const savedToken = dropSaveResponse ? await hidden.inputValue() : undefined;
+  if (dropSaveResponse) {
+    let upstreamCommitted = false;
+    await page.route(saveUrl, async route => {
+      if (!isSave(route.request())) {
+        await route.continue();
+        return;
+      }
+      try {
+        const entries = [...new URLSearchParams(route.request().postData() ?? '')];
+        if (route.request().headers().origin === origin && entries.length === 1 &&
+            entries[0][0] === name && entries[0][1] === savedToken) {
+          const upstream = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+          upstreamCommitted = upstream.status() === 303 && upstream.headers().location === '/workspace';
+          await upstream.dispose();
+        }
+      } catch {
+        upstreamCommitted = false;
+      } finally {
+        await route.abort('failed').catch(() => {});
+      }
+    }, { times: 1 });
+    await Promise.all([page.waitForEvent('requestfailed', isSave), save.click({ noWaitAfter: true })])
+      .catch(() => { throw Error('The synthetic browser did not lose the selected Save response.'); });
+    assert.ok(upstreamCommitted, 'The real receiver did not commit the selected Save before the response was lost.');
+    const recovered = await page.goto(origin + '/workspace', { waitUntil: 'domcontentloaded' });
+    assert.equal(recovered.status(), 200);
+  } else {
+    const saved = page.waitForResponse(response => isSave(response.request()));
+    await save.click();
+    assert.equal((await saved).status(), 303);
+  }
   await page.getByText('Application committed', { exact: true }).waitFor();
   const receipt = await page.locator('.action code').innerText();
   assert.match(receipt, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+  if (dropSaveResponse) {
+    const replay = await context.request.post(saveUrl, {
+      headers: { Origin: origin }, form: { [name]: savedToken }, maxRedirects: 0, maxRetries: 0,
+    }).catch(() => { throw Error('The exact synthetic Save replay failed.'); });
+    const replayed = replay.status() === 303 && replay.headers().location === '/workspace';
+    await replay.dispose();
+    assert.ok(replayed, 'The receiver did not accept exact Save replay.');
+  }
   await page.setViewportSize({ width: 390, height: 740 });
   await page.reload({ waitUntil: 'domcontentloaded' });
   assert.equal(await page.locator('.action code').innerText(), receipt);
   assert.equal(await page.getByRole('button', { name: 'Save result' }).count(), 0);
   assert.ok(await page.locator('body').evaluate(element => element.scrollWidth <= window.innerWidth));
   console.log('PASS private receiver mTLS workspace, lexical evidence, CSRF refusal and durable browser Save.');
+  if (dropSaveResponse) console.log('PASS lost browser Save response recovered with the same receipt after exact replay.');
 } finally {
   await context?.close();
   await rm(home, { recursive: true, force: true });
