@@ -23,8 +23,9 @@ class RunningImagesTests(unittest.TestCase):
                         for digit, service in zip("12", self.images)]
         self.second_inspection = None
         self.image_ids = {record["reference"]: record["imageId"] for record in self.records}
+        self.revision = "c" * 40
 
-    def inspect(self):
+    def inspect(self, expected_revision=None):
         def docker(args, failure_message):
             if args[:3] == ["docker", "container", "ls"]:
                 return "\n".join(record["id"] for record in self.records)
@@ -33,19 +34,26 @@ class RunningImagesTests(unittest.TestCase):
                 values = inspections.pop(0)
                 return "\n".join(json.dumps(value) for value in values)
             if args[:3] == ["docker", "image", "inspect"]:
-                return self.image_ids[args[-1]] + "\n"
+                return json.dumps({"id": self.image_ids[args[-1]], "sourceRevision": self.revision})
             self.fail(f"Unexpected inspection command: {args[:3]}")
 
         inspections = [self.records, self.second_inspection or self.records]
         with patch.object(pilot, "run", side_effect=docker), redirect_stdout(io.StringIO()):
-            return pilot.check_running_images("pilot", self.images)
+            return pilot.check_running_images("pilot", self.images, expected_revision)
 
     def test_exact_running_images(self):
         result = self.inspect()
         self.assertEqual(set(result), set(self.images))
         self.assertEqual(result["ingress"],
                          {"imageReference": self.images["ingress"], "imageId": "sha256:" + "1" * 64,
-                          "state": "running", "dockerHealth": None})
+                          "state": "running", "dockerHealth": None, "sourceRevision": self.revision})
+
+    def test_expected_source_revision(self):
+        self.assertEqual(self.inspect(self.revision)["ingress"]["sourceRevision"], self.revision)
+        with self.assertRaisesRegex(pilot.CheckFailed, "expected source revision"):
+            self.inspect("d" * 40)
+        self.revision = None
+        self.assertNotIn("sourceRevision", self.inspect()["ingress"])
 
     def test_missing_container(self):
         self.records.pop()

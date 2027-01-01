@@ -119,6 +119,25 @@ reports. The container uses ASP.NET's production settings file at its default
 content root. The optional worker reads the PostgreSQL password directly through
 Npgsql's passfile support. [Npgsql connection settings](https://www.npgsql.org/doc/connection-string-parameters.html)
 
+## Export pilot candidate images
+
+From the approved Git commit, use an existing Buildx builder that supports
+the OCI exporter and the selected platform. Choose exactly one HIS route
+and add `--enrollment` and `--operator` for the corresponding site services.
+
+```bash
+python3 -B ops/production/build-pilot-images.py --route relay --platform linux/amd64 \
+  --builder site-builder --enrollment --operator --output /protected/device-connect-candidate
+```
+
+The command exports OCI archives, requests build provenance and SBOM
+attestations, and writes `pilot-image-inventory.json` after every image
+exports. The inventory records the Git revision, platform, OCI digests and
+archive SHA-256 values. It builds from committed files and labels each image
+with the exact revision. Review the artifacts and use the approved signing
+and publication process before configuring registry digests for deployment.
+[Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker/)
+
 ## Render and launch in an approved site
 
 The commands below assume operator authorization for the site and correctly
@@ -586,7 +605,9 @@ selected profile. It compares each container's immutable image reference and
 actual image ID against the local image for the configured digest. It refuses
 stopped, unexpected, unhealthy or changing containers. The report records
 the selected route, timestamp, image references and IDs. It excludes
-container IDs, environment variables and secret mounts. Docker health is
+container IDs, environment variables and secret mounts. Add
+`--expected-source-revision` with the commit from the reviewed inventory
+to require the same revision label on every inspected image. Docker health is
 `null` when the image has no health check. Collect HTTPS, HIS receipt and
 other end-to-end checks separately.
 

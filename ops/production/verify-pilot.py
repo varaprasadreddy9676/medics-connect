@@ -34,6 +34,9 @@ CONTAINER_PROJECTION = (
 )
 
 
+IMAGE_PROJECTION = '{"id":{{json .Id}},"sourceRevision":{{json (index .Config.Labels "org.opencontainers.image.revision")}}}'
+
+
 class CheckFailed(Exception):
     pass
 
@@ -82,7 +85,7 @@ def write_private_json(path, record):
         os.fsync(output.fileno())
 
 
-def check_running_images(project, expected):
+def check_running_images(project, expected, expected_revision=None):
     def project_containers():
         output = run(["docker", "container", "ls", "--all", "--no-trunc",
                       "--filter", f"label=com.docker.compose.project={project}", "--format", "{{.ID}}"],
@@ -114,12 +117,17 @@ def check_running_images(project, expected):
         reference = expected[service]
         if record["reference"] != reference or not re.fullmatch(r"sha256:[a-f0-9]{64}", record["imageId"]):
             raise CheckFailed(f"The running container for {service} does not use its configured image reference.")
-        image_id = run(["docker", "image", "inspect", "--format", "{{.Id}}", reference],
-                       f"Could not read the local configured image for {service}.").strip()
-        if record["imageId"] != image_id:
+        image = json.loads(run(["docker", "image", "inspect", "--format", IMAGE_PROJECTION, reference],
+                               f"Could not read the local configured image for {service}."))
+        if record["imageId"] != image["id"]:
             raise CheckFailed(f"The running image ID for {service} differs from its configured digest.")
-        running[service] = {"imageReference": reference, "imageId": image_id, "state": record["state"],
+        revision = image["sourceRevision"] or ""
+        if expected_revision and revision != expected_revision:
+            raise CheckFailed(f"The image for {service} does not match the expected source revision.")
+        running[service] = {"imageReference": reference, "imageId": image["id"], "state": record["state"],
                             "dockerHealth": record["health"]}
+        if re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", revision):
+            running[service]["sourceRevision"] = revision
 
     if project_containers() != ids or inspect(ids) != original:
         raise CheckFailed("The running containers changed during verification. Repeat with a stable deployment.")
@@ -295,6 +303,7 @@ def main():
     parser.add_argument("--pg-service", help="Read the live checksum ledger using this approved libpq service.")
     parser.add_argument("--compose-executable", help="Use an installed standalone Compose executable.")
     parser.add_argument("--running-project", help="Verify the images of this running Docker Compose project.")
+    parser.add_argument("--expected-source-revision", help="Require this exact Git revision label on each running image.")
     parser.add_argument("--running-evidence", type=Path, help="Write verified running image IDs to a new private file.")
     parser.add_argument("--load-scope", type=Path, help="Protected JSON description of an approved completed load run.")
     parser.add_argument("--load-evidence", type=Path, help="Write aggregate capture and receipt timings to a new private file.")
@@ -309,6 +318,9 @@ def main():
         parser.error("Select an exact lowercase Docker Compose project name.")
     if args.running_evidence and not args.running_project:
         parser.error("--running-evidence requires --running-project.")
+    if args.expected_source_revision and (not args.running_project or
+            not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", args.expected_source_revision)):
+        parser.error("--expected-source-revision requires a full lowercase Git commit and --running-project.")
     if bool(args.load_scope) != bool(args.load_evidence) or (args.load_scope and not args.pg_service):
         parser.error("Load evidence requires --pg-service, --load-scope and --load-evidence.")
     if args.pending_work and not args.event_scope:
@@ -318,7 +330,7 @@ def main():
     try:
         images = check_deployment(args)
         if args.running_project:
-            running = check_running_images(args.running_project, images)
+            running = check_running_images(args.running_project, images, args.expected_source_revision)
             if args.running_evidence:
                 write_private_json(args.running_evidence, {"schemaVersion": "1.0", "route": args.route,
                                                          "project": args.running_project,
