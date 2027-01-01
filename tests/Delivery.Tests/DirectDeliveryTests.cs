@@ -11,6 +11,7 @@ using DeviceConnect.Consumer.Sample;
 using DeviceConnect.Contracts;
 using DeviceConnect.Delivery.Core;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace DeviceConnect.Delivery.Tests;
@@ -295,6 +296,39 @@ public sealed class DirectDeliveryTests : IDisposable
         var committed = Assert.IsType<DirectWorkspaceSnapshot>(restart.ReadWorkspace());
         Assert.Equal(receipt.Receipt.ReceiptId, committed.ReceiptId);
         Assert.Equal("SENT", committed.ReceiptState);
+    }
+
+    [Fact]
+    public void ExistingAutomaticJournalWithPendingReceiptCanReopenWithoutChangingItsEvidence()
+    {
+        var path = Path.Combine(scratch, "legacy.sqlite");
+        var journal = new ConsumerJournal(path, clock);
+        var message = DirectDelivery.ReadEvent(VectorBody);
+        Assert.Equal(ConsumerDisposition.Committed,
+            journal.Record(message, WireJson.Sha256(VectorBody), AttemptId, RevisionBody(ResultId, 1)));
+        var interrupted = Assert.IsType<ReceiptWork>(journal.TakeReceipt());
+
+        // Re-create the earlier journal schema while retaining its committed application and outbox state.
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "DROP TABLE workspace_staged; DROP TABLE consumer_mode;";
+            command.ExecuteNonQuery();
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var reopened = new ConsumerJournal(path, clock);
+        var work = Assert.IsType<ReceiptWork>(reopened.TakeReceipt());
+        Assert.Equal(interrupted.Receipt.ReceiptId, work.Receipt.ReceiptId);
+        Assert.Equal(interrupted.Body, work.Body);
+        Assert.True(reopened.FinishReceipt(work, new ReceiptReport(true, false)));
+        Assert.Equal(ConsumerDisposition.Duplicate, reopened.Record(message, WireJson.Sha256(VectorBody), AttemptId));
+        var replay = Assert.IsType<ReceiptWork>(reopened.TakeReceipt());
+        Assert.Equal(interrupted.Receipt.ReceiptId, replay.Receipt.ReceiptId);
+        Assert.Equal(interrupted.Body, replay.Body);
+        Assert.True(reopened.FinishReceipt(replay, new ReceiptReport(true, false)));
+        Assert.Null(reopened.TakeReceipt());
     }
 
     [Fact]

@@ -39,6 +39,10 @@ try
             NativeAclProbe.VerifyRestrictedControlDenied();
             return 0;
 
+        case ["verify-service-operator", var user, var sid, var role] when role is "operator" or "ordinary":
+            ServiceOperatorProbe.Verify(user, sid, operatorExpected: role == "operator");
+            return 0;
+
         case ["verify-key-denied", var probeKeyPath]:
             var wrapped = File.ReadAllBytes(probeKeyPath);
             try
@@ -55,7 +59,7 @@ try
             return 1;
 
         default:
-            Console.Error.WriteLine("Expected snapshot, verify-pipe-denied, verify-control-denied, or verify-key-denied <wrapped fixture key>.");
+            Console.Error.WriteLine("Expected snapshot, verify-pipe-denied, verify-control-denied, verify-key-denied <wrapped fixture key>, or verify-service-operator <fixture-user> <SID> <operator|ordinary>.");
             return 2;
     }
 }
@@ -64,7 +68,7 @@ catch (RpcException exception)
     Console.Error.WriteLine($"Native status RPC failed: {exception.StatusCode}.");
     return 1;
 }
-catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception)
+catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException or ArgumentException)
 {
     Console.Error.WriteLine($"Windows probe failed: {exception.GetType().Name}.");
     return 1;

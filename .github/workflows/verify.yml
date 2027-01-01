@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, reference, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-operators, reference, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -371,6 +371,23 @@ jobs:
     uses: ./.github/workflows/windows-desktop-first-run.yml
     with:
       capture_screenshots: ${{ inputs.selection == 'windows-desktop-evidence' }}
+  windows-operators:
+    name: Native Windows service operator and ordinary-user authorization
+    if: inputs.selection == 'windows-operators'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Verify exact service control rights for real disposable local users
+        shell: pwsh
+        run: |
+          ./scripts/build-agent.ps1
+          ./scripts/test-windows-service-operator.ps1 -DisposableWindowsHost
   windows-enrollment:
     name: Windows nonexportable key enrollment primitives
     if: inputs.selection == 'windows-enrollment'
