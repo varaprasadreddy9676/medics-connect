@@ -63,21 +63,23 @@ async function withOperator(label, viewport, task) {
     });
     page.on('pageerror', error => observed.push(`Page exception ${error.name}`));
     const password = (await readFile(path.join(root, `.dev/auth/operator-${label}-password`), 'utf8')).trim();
-    const authorizeRequest = page.waitForRequest(request => {
-      const url = new URL(request.url());
-      return url.origin === authority && url.pathname === realm + 'protocol/openid-connect/auth';
-    });
-    await page.goto(consoleOrigin, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-    const authorize = new URL((await authorizeRequest).url());
-    assert.equal(authorize.searchParams.get('client_id'), 'dc-web');
-    assert.equal(authorize.searchParams.get('response_type'), 'code');
-    assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256');
-    assert.ok(authorize.searchParams.get('code_challenge'));
-    await page.locator('#username').fill(`operator-${label}`);
-    await page.locator('#password').fill(password);
-    await page.locator('#kc-login').click();
     try {
+      await page.goto(consoleOrigin, { waitUntil: 'domcontentloaded' });
+      const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
+      await signIn.waitFor();
+      const [authorizeRequest] = await Promise.all([page.waitForRequest(request => {
+        const url = new URL(request.url());
+        return url.origin === authority && url.pathname === realm + 'protocol/openid-connect/auth';
+      }), signIn.click()]);
+      const authorize = new URL(authorizeRequest.url());
+      assert.equal(authorize.searchParams.get('client_id'), 'dc-web');
+      assert.equal(authorize.searchParams.get('response_type'), 'code');
+      assert.equal(authorize.searchParams.get('code_challenge_method'), 'S256');
+      assert.ok(authorize.searchParams.get('code_challenge'));
+      await page.waitForURL(url => url.origin === authority && url.pathname.startsWith(realm));
+      await page.locator('#username').fill(`operator-${label}`);
+      await page.locator('#password').fill(password);
+      await page.locator('#kc-login').click();
       await page.getByRole('heading', { name: 'Operations', exact: true }).waitFor();
       await page.getByLabel('V1 acquisition summary').waitFor();
       await page.getByRole('heading', { name: 'V2 capture commands', exact: true }).waitFor();
@@ -90,7 +92,8 @@ async function withOperator(label, viewport, task) {
       const isIdentityError = await page.getByText('The console could not connect to its configured identity service.').isVisible();
       console.error(JSON.stringify({ browserOrigin: current.origin, browserPath: current.pathname,
         callbackCodePresent: current.searchParams.has('code'), callbackErrorPresent: current.searchParams.has('error'),
-        isAccessDenied, isIdentityError, observed: observed.slice(-22) }));
+        isAccessDenied, isIdentityError, keycloakError: await page.locator('#kc-error-message').isVisible(),
+        loginFieldsVisible: await page.locator('#username').isVisible(), observed: observed.slice(-22) }));
       throw error;
     }
     assert.equal(new URL(page.url()).origin, consoleOrigin);
