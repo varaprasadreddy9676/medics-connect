@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:deviceconnect:capture:signed:2",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "assignmentId",
+    "generation",
+    "deviceSessionId",
+    "contextId",
+    "issuanceId",
+    "contextVersion",
+    "requestedDeadlineUtc",
+    "capability",
+    "commandId",
+    "gatewayId",
+    "deviceId",
+    "profileLockSha256",
+    "tenantId",
+    "facilityId",
+    "issuedAtUtc",
+    "correlationSha256"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "assignmentId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "generation": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,18}$"
+    },
+    "deviceSessionId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "contextId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "issuanceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "contextVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "requestedDeadlineUtc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "capability": {
+      "const": "REFERENCE_ACQUIRE"
+    },
+    "commandId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "gatewayId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "deviceId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "profileLockSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "tenantId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "facilityId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "issuedAtUtc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "correlationSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}
