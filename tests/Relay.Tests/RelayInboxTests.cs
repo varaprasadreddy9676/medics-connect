@@ -244,6 +244,8 @@ public sealed class RelayInboxTests : IDisposable
             Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(handoffs[1])));
             claim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
             Assert.Equal(first.Event.EventId, claim.EventId);
+            Assert.Equal(0, Assert.IsType<RelayEventStatus>(inbox.ReadStatus(claim.EventId)).Attempts);
+            Assert.NotNull(inbox.PrepareSend(claim));
         }
 
         var backupPath = Path.Combine(directory, "backup.sqlite");
@@ -256,8 +258,9 @@ public sealed class RelayInboxTests : IDisposable
         {
             Assert.Equal("2", backup.ReadCursor());
             var status = Assert.IsType<RelayEventStatus>(backup.ReadStatus(claim.EventId));
-            Assert.Equal(RelayEventState.Claimed, status.State);
+            Assert.Equal(RelayEventState.SendIntentRecorded, status.State);
             Assert.Equal(1, status.Attempts);
+            Assert.Null(backup.PrepareSend(claim));
         }
 
         var wrongKeyPath = Path.Combine(directory, "wrong-key.sqlite");
