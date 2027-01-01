@@ -209,7 +209,15 @@ if "$restore"; then
     step=backup-pre-application-inbox
     runner=$("${compose[@]}" ps -a -q relay-fixture-runner)
     [[ -n "$runner" && "$(docker inspect -f '{{.State.Running}}' "$runner")" == "false" ]]
-    timeout 15 python3 ops/relay-reference/check.py backup "$scratch"
+    mkdir -m 700 "$scratch/relay-backup"
+    timeout 25 docker run --rm --network none --read-only --tmpfs /tmp --cap-drop ALL \
+        --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
+        --mount "type=bind,src=$scratch/relay,dst=/configuration,readonly" \
+        --mount "type=bind,src=$scratch/relay-state,dst=/data" \
+        --mount "type=bind,src=$scratch/relay-backup,dst=/backup" --entrypoint dotnet "$runner_image" \
+        /app/DeviceConnect.Relay.dll --backup-journal /configuration /backup/older-inbox.sqlite |
+        grep -Fqx RELAY_REFERENCE_JOURNAL_BACKUP_COMPLETE
+    timeout 15 python3 ops/relay-reference/check.py verify-backup "$scratch"
     step=application-commit
 fi
 if "$browser"; then

@@ -72,6 +72,24 @@ exact attempt and handoff identity. Recovery from an earlier checkpoint
 without that attempt evidence requires separate verification and site
 reconciliation.
 
+To create a new backup, stop the reference relay, keep its original
+protected configuration and journal key, and provide a separate private
+backup directory owned by the relay identity. If using the Compose profile,
+mount that directory as `/backup` for the backup invocation. The command
+locks the stopped relay instance, checks the exact route and key, and
+publishes one new SQLite file after validating the snapshot. It refuses to
+replace an existing backup. The archive contains relay metadata and encrypted
+journal entries. Store the journal key separately under the site's backup
+policy.
+
+```sh
+dotnet /app/DeviceConnect.Relay.dll --backup-journal /configuration /backup/relay-2027-01-01.sqlite
+```
+
+The restore fixture takes its older snapshot through this command. It
+verifies the private file independently before restoring it. The snapshot
+uses the [SQLite backup API](https://www.sqlite.org/backup.html).
+
 For a real reference recovery, keep the normal relay process stopped and
 inspect the restored relay with the same protected binding and keys:
 

@@ -230,6 +230,55 @@ public sealed class RelayInboxTests : IDisposable
     }
 
     [Fact]
+    public void BackupSnapshotPreservesCursorAndAttemptAndRefusesWrongKeyOrExistingDestination()
+    {
+        if (!OperatingSystem.IsLinux() && !OperatingSystem.IsMacOS())
+            return;
+        var first = MakeItem(1);
+        var second = MakeItem(2);
+        RelaySendClaim claim;
+        using (var inbox = Open())
+        {
+            var handoffs = Commit(inbox, "0", first, second).Handoffs;
+            Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(handoffs[0])));
+            Assert.True(inbox.ConfirmCloudHandoff(binding, Acceptance(handoffs[1])));
+            claim = Assert.IsType<RelaySendClaim>(inbox.ClaimNext());
+            Assert.Equal(first.Event.EventId, claim.EventId);
+        }
+
+        var backupPath = Path.Combine(directory, "backup.sqlite");
+        RelayInbox.BackupSnapshot(FilePath, backupPath, binding, key);
+        var pending = RelayInbox.InspectPending(backupPath, binding, key);
+        Assert.Equal("2", pending.JournalCursor);
+        Assert.Equal(claim.AttemptId, Assert.Single(pending.Items, item => item.EventId == claim.EventId).AttemptId);
+        Assert.Equal(2, pending.Items.Length);
+        using (var backup = OpenPath(backupPath))
+        {
+            Assert.Equal("2", backup.ReadCursor());
+            var status = Assert.IsType<RelayEventStatus>(backup.ReadStatus(claim.EventId));
+            Assert.Equal(RelayEventState.Claimed, status.State);
+            Assert.Equal(1, status.Attempts);
+        }
+
+        var wrongKeyPath = Path.Combine(directory, "wrong-key.sqlite");
+        Assert.Throws<CryptographicException>(() => RelayInbox.BackupSnapshot(FilePath, wrongKeyPath, binding,
+            RandomNumberGenerator.GetBytes(32)));
+        Assert.False(File.Exists(wrongKeyPath));
+
+        var existingPath = Path.Combine(directory, "existing.sqlite");
+        var originalBytes = "preserve existing destination"u8.ToArray();
+        File.WriteAllBytes(existingPath, originalBytes);
+        Assert.Throws<IOException>(() => RelayInbox.BackupSnapshot(FilePath, existingPath, binding, key));
+        Assert.Equal(originalBytes, File.ReadAllBytes(existingPath));
+
+        var staleWalPath = Path.Combine(directory, "stale.sqlite");
+        File.WriteAllBytes(staleWalPath + "-wal", originalBytes);
+        Assert.Throws<IOException>(() => RelayInbox.BackupSnapshot(FilePath, staleWalPath, binding, key));
+        Assert.False(File.Exists(staleWalPath));
+        Assert.Equal(originalBytes, File.ReadAllBytes(staleWalPath + "-wal"));
+    }
+
+    [Fact]
     public void ExactlyOnePermitCanStartSendAndCrashAfterIntentDoesNotResend()
     {
         var item = MakeItem(1);
@@ -450,6 +499,9 @@ public sealed class RelayInboxTests : IDisposable
 
     private RelayInbox Open(long maximumBytes = 104_857_600, RelayRouteBinding? scope = null) =>
         new(FilePath, scope ?? binding, key, clock, verifier, maximumBytes: maximumBytes, minimumFreeBytes: 0);
+
+    private RelayInbox OpenPath(string path) => new(path, binding, key, clock, verifier,
+        maximumBytes: 104_857_600, minimumFreeBytes: 0);
 
     private string FilePath => Path.Combine(directory, "relay.sqlite");
 

@@ -20,26 +20,24 @@ def database(relative):
 
 
 try:
-    if stage == "backup":
-        backup = base / "older-inbox.sqlite"
-        if backup.exists():
-            raise ValueError("The stopped relay backup already exists.")
-        with closing(database("relay-state/relay.sqlite")) as relay:
+    if stage == "verify-backup":
+        backup = base / "relay-backup/older-inbox.sqlite"
+        if backup.stat().st_mode & 0o077 or any(backup.parent.glob(backup.name + "-*")):
+            raise ValueError("The stopped relay backup must be a private standalone file.")
+        with closing(database("relay-backup/older-inbox.sqlite")) as relay:
             rows = relay.execute("""
                 SELECT event_id,state,attempt_count,cloud_handoff IS NOT NULL,
                     application_evidence IS NULL,application_notification IS NULL
                 FROM relay_inbox_event
                 """).fetchall()
             if rows != [(expected["eventId"], 4, 1, 1, 1, 1)]:
-                raise ValueError("The stopped relay lacks the pre-application transport checkpoint.")
-            with closing(sqlite3.connect(backup, timeout=2)) as destination:
-                relay.backup(destination)
+                raise ValueError("The stopped relay backup lacks the pre-application transport checkpoint.")
         sys.exit(0)
     if stage == "restore":
         relay_dir = base / "relay-state"
         prior = base / "completed-inbox"
         prior.mkdir()
-        backup = base / "older-inbox.sqlite"
+        backup = base / "relay-backup/older-inbox.sqlite"
         replacement = relay_dir / "restored-inbox.sqlite"
         shutil.copyfile(backup, replacement)
         for name in ("relay.sqlite", "relay.sqlite-wal", "relay.sqlite-shm"):

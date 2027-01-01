@@ -108,6 +108,27 @@ internal static class ProtectedRelayFiles
         return bytes;
     }
 
+    internal static void BackupJournal(string configuration, ReferenceRelayOptions options, byte[] key, string destination)
+    {
+        if (!Path.IsPathFullyQualified(destination) || destination != Path.GetFullPath(destination) ||
+            Path.GetExtension(destination) != ".sqlite")
+            throw new ArgumentException("Choose a new absolute relay backup SQLite path.");
+
+        var backupDirectory = Path.GetDirectoryName(destination)!;
+        RequirePrivateDirectory(backupDirectory);
+        foreach (var protectedDirectory in new[] { configuration, options.StateDirectory })
+        {
+            if (backupDirectory == protectedDirectory ||
+                backupDirectory.StartsWith(protectedDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal) ||
+                protectedDirectory.StartsWith(backupDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new ArgumentException("The relay backup requires a separate protected directory.");
+        }
+
+        using var instance = new FileStream(Path.Combine(options.StateDirectory, "relay.lock"),
+            FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        RelayInbox.BackupSnapshot(Path.Combine(options.StateDirectory, "relay.sqlite"), destination, options.Binding, key);
+    }
+
     internal static byte[] ReadInboxKey(string folder)
     {
         var key = Read(folder, "inbox.key", 32);

@@ -14,28 +14,9 @@ public sealed partial class RelayInbox
         ArgumentNullException.ThrowIfNull(binding);
         if (!binding.IsValid() || protectedKey is not { Length: 32 } || !RelayWire.Cursor(afterCursor, out var after))
             throw new ArgumentException("An exact relay binding, protected key and canonical cursor are required.");
-        if (!File.Exists(path))
-            throw new FileNotFoundException("The relay journal is unavailable.");
-
-        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = Path.GetFullPath(path), Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = 2,
-        }.ToString());
-        db.Open();
+        using var db = OpenReadOnlyJournal(path);
         using var tx = db.BeginTransaction(deferred: true);
-        var scopeBytes = Encoding.UTF8.GetBytes(BindingTextFor(binding));
-        var key = DeriveIdentityKey(protectedKey, SHA256.HashData(scopeBytes));
-        try
-        {
-            using var scope = Command(db, tx, "SELECT scope_proof FROM relay_inbox_state WHERE id=1");
-            if (scope.ExecuteScalar() is not byte[] proof ||
-                !CryptographicOperations.FixedTimeEquals(proof, HMACSHA256.HashData(key, scopeBytes)))
-                throw new CryptographicException("The relay journal does not belong to this route or key.");
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(key);
-        }
+        VerifyJournalScope(db, tx, binding, protectedKey);
 
         var journalCursor = ReadHead(db, tx);
         if (after > journalCursor)
@@ -69,4 +50,45 @@ public sealed partial class RelayInbox
         return new("2.0", binding, RelayWire.Cursor(journalCursor), items.ToArray(),
             items.Count == 0 ? afterCursor : items[^1].Cursor, items.Count == pageSize && row.Read());
     }
+    private static SqliteConnection OpenReadOnlyJournal(string path)
+    {
+        if (!File.Exists(path))
+            throw new FileNotFoundException("The relay journal is unavailable.");
+
+        var db = new SqliteConnection(JournalConnection(path, SqliteOpenMode.ReadOnly));
+        try
+        {
+            db.Open();
+            return db;
+        }
+        catch
+        {
+            db.Dispose();
+            throw;
+        }
+    }
+
+    private static string JournalConnection(string path, SqliteOpenMode mode) => new SqliteConnectionStringBuilder
+    {
+        DataSource = Path.GetFullPath(path), Mode = mode, Pooling = false, DefaultTimeout = 2
+    }.ToString();
+
+    private static void VerifyJournalScope(SqliteConnection db, SqliteTransaction? tx,
+        RelayRouteBinding binding, byte[] protectedKey)
+    {
+        var scopeBytes = Encoding.UTF8.GetBytes(BindingTextFor(binding));
+        var key = DeriveIdentityKey(protectedKey, SHA256.HashData(scopeBytes));
+        try
+        {
+            using var scope = Command(db, tx, "SELECT scope_proof FROM relay_inbox_state WHERE id=1");
+            if (scope.ExecuteScalar() is not byte[] proof ||
+                !CryptographicOperations.FixedTimeEquals(proof, HMACSHA256.HashData(key, scopeBytes)))
+                throw new CryptographicException("The relay journal does not belong to this route or key.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
 }
