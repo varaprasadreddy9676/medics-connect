@@ -504,7 +504,7 @@ jobs:
           jq -e '.properties.seededRowCount == 10000000 and .counts.raw_record == 10000000
             and .counts.receipt == 10000000 and .counts.parse_job == 10000000
             and ([.reconciliation[]] | all)' "$evidence/history.json"
-      - uses: actions/upload-artifact@b7c566a772e6b6fb58ed0dc250532a479d7789f # v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: device-connect-synthetic-history-reference
