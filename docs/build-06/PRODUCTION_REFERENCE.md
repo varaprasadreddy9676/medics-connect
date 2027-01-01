@@ -406,6 +406,9 @@ handoff. Terminal receipts and unavailable counts do not trigger this alert. Ver
 delivery, confirm the console updates within its refresh interval, and verify
 that unavailable source counts are shown as unavailable. An uncertain outcome
 requires reconciliation with the receiving application before any retry.
+The Relay route view shows the grant validity window next to the delivery
+evidence. An expired, missing, inactive or future grant is shown separately
+from the backlog. Historic confirmed application receipts remain visible.
 
 Run the deterministic alert checks with
 `node --disable-warning=ExperimentalWarning --experimental-strip-types --test apps/web/test/operation-alerts.test.mjs`

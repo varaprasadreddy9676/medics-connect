@@ -25,6 +25,19 @@ internal sealed class RelayOperatorChecks(NpgsqlDataSource dataSource, Guid faci
         }
     }
 
+    internal async Task AssertAuthorizationAsync(string expected, bool hasWindow, CancellationToken ct)
+    {
+        var reply = await Read(actor, route, ct);
+        var page = reply.Payload ?? throw new InvalidOperationException("Relay operator status page missing.");
+        var authorization = page.GetProperty("authorization");
+        var kind = hasWindow ? JsonValueKind.String : JsonValueKind.Null;
+        Verify(reply.Status == 200 && authorization.GetProperty("state").GetString() == expected &&
+            authorization.GetProperty("startsAtUtc").ValueKind == kind && authorization.GetProperty("expiresAtUtc").ValueKind == kind,
+            "route grant state and validity window");
+        if (expected is "GRANT_EXPIRED" or "GRANT_MISSING_OR_REVOKED")
+            Verify(page.GetProperty("currentGrant").ValueKind == JsonValueKind.Null, "unusable grant is not current");
+    }
+
     internal async Task AssertOperationalCountsAsync(string relayState, CancellationToken ct)
     {
         var operational = actor with { Scopes = ["ops:read"] };

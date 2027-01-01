@@ -95,6 +95,7 @@ var operatorLogin = new NpgsqlConnectionStringBuilder(connectionString) { Userna
 await using var operatorDatabase = NpgsqlDataSource.Create(operatorLogin);
 var operatorChecks = new RelayOperatorChecks(operatorDatabase, site.Facility, site.Route, foreign.Route);
 await operatorChecks.AssertAsync("NO_DURABLE_HANDOFF", "NO_HANDOFF", "NO_APPLICATION_OUTCOME_RECORDED", ct);
+await operatorChecks.AssertAuthorizationAsync("GRANT_CURRENT", true, ct);
 await operatorChecks.AssertOperationalCountsAsync("AWAITING_HANDOFF", ct);
 await operatorChecks.AssertScopeAsync(ct);
 
@@ -195,11 +196,19 @@ await Execute("""
     WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route
     """, ("tenant", site.Tenant), ("facility", site.Facility), ("route", site.Route));
 await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "RECONCILIATION_REQUIRED", "APPLICATION_CONFIRMED", ct);
+await operatorChecks.AssertAuthorizationAsync("GRANT_MISSING_OR_REVOKED", false, ct);
 await Execute("""
     INSERT INTO dc.relay_route_grant (tenant_id,facility_id,route_id,relay_id,grant_epoch,starts_at,expires_at)
     VALUES (@tenant,@facility,@route,@relay,8,clock_timestamp()-interval '1 minute',clock_timestamp()+interval '1 hour')
     """, ("tenant", site.Tenant), ("facility", site.Facility), ("route", site.Route), ("relay", site.Relay));
 await VerifyCoverage(0, "1", "1", new(site.Relay, 8));
+await Execute("""
+    UPDATE dc.relay_route_grant SET starts_at=statement_timestamp()-interval '1 hour',
+        expires_at=statement_timestamp()-interval '1 minute'
+    WHERE tenant_id=@tenant AND facility_id=@facility AND route_id=@route AND grant_epoch=8
+    """, ("tenant", site.Tenant), ("facility", site.Facility), ("route", site.Route));
+await operatorChecks.AssertAuthorizationAsync("GRANT_EXPIRED", true, ct);
+await operatorChecks.AssertAsync("DURABLE_RELAY_ACCEPTED", "RECONCILIATION_REQUIRED", "APPLICATION_CONFIRMED", ct);
 Console.WriteLine("PASS scoped relay operator status, no inferred application outcome, and old-grant reconciliation.");
 Console.WriteLine("PASS independent relay target signature, scoped durable handoff, immutable receipt concurrency and revoked signer denial.");
 
