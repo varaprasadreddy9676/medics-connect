@@ -234,3 +234,14 @@ file if a response is lost. The API refuses stale delivery evidence and
 different cases cannot replace a recorded decision. This audit supports the
 site's manual correction procedure. A separate signed receipt still determines
 the original application outcome.
+
+
+Run the synthetic direct reconciliation regression with
+`DC_TEST_DIRECT_RECONCILIATION=1 ./scripts/test-build-02.sh capture-worker`
+on a disposable Linux host with the existing PostgreSQL test prerequisites.
+The manual `build-04-direct-reconciliation` workflow runs the same regression.
+It drives real parser and approval evidence into the direct queue, checks
+cross-facility and stale-evidence refusal, repeats an exact case concurrently,
+then settles the original uncertain attempt with a signed receipt and records
+a separate correction case. It checks the audit rows and original delivery
+state and attempt count independently.

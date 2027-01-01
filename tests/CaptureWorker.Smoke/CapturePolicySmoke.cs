@@ -35,14 +35,14 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
             ("foreign_destination", _foreignDestination), ("consumer_actor", Guid.NewGuid()),
             ("foreign_consumer", Guid.NewGuid()), ("consumer_subject", Consumer)));
 
-    public Task ApprovePolicyAsync(string mode) => sql("""
+    public Task ApprovePolicyAsync(string mode, Guid? destination = null) => sql("""
         INSERT INTO dc.capture_technical_policy
             (tenant_id,facility_id,policy_id,version,device_id,profile_lock,mapping_version,context_issuer,
                 destination_id,mode,effective_from,expires_at,approved_by)
         VALUES (@tenant,@facility,@policy,1,@device,@profile,'2.0.0',@issuer,@destination,@mode,
             clock_timestamp()-interval '1 minute',clock_timestamp()+interval '10 minutes',@actor)
         """, Scope(("policy", Guid.NewGuid()), ("device", device), ("profile", profile), ("issuer", contextIssuer),
-            ("destination", _destination), ("mode", mode), ("actor", actor)));
+            ("destination", destination ?? _destination), ("mode", mode), ("actor", actor)));
 
     public Task RevokePoliciesAsync() => sql("""
         UPDATE dc.capture_technical_policy SET revoked_at=clock_timestamp()

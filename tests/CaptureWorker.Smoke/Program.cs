@@ -15,6 +15,7 @@ using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
 var ct = deadline.Token;
 var correctionPublication = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_CORRECTION_PUBLICATION") == "1";
 var correctionAssertions = correctionPublication || Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_CORRECTION_ASSERTIONS") == "1";
+var directReconciliation = Environment.GetEnvironmentVariable("DC_TEST_DIRECT_RECONCILIATION") == "1";
 var operatorCommands = Environment.GetEnvironmentVariable("DC_TEST_CAPTURE_OPERATOR_COMMANDS") == "1";
 var postgres = Environment.GetEnvironmentVariable("DC_TEST_PG_ADMIN")
     ?? throw new InvalidOperationException("A disposable PostgreSQL fixture is required.");
@@ -48,6 +49,17 @@ if (correctionPublication)
         await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 if (operatorCommands)
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "023_capture_operator_cancel.sql"), ct));
+if (directReconciliation)
+{
+    if (correctionAssertions || operatorCommands)
+        throw new InvalidOperationException("Run direct reconciliation as a separate disposable smoke.");
+    await Execute("CREATE ROLE dc_dispatcher NOLOGIN NOBYPASSRLS");
+    foreach (var migration in new[] { "004_dispatch.sql", "015_relay_handoff.sql", "024_capture_direct_route.sql",
+        "025_capture_direct_delivery.sql", "026_capture_direct_receipt.sql", "030_direct_receipt_outcome.sql",
+        "031_direct_his_reconciliation.sql" })
+        await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
+    Environment.SetEnvironmentVariable("DC_CAPTURE_DIRECT_ENABLED", "1");
+}
 await Execute("GRANT dc_capture_worker TO capture_fixture_worker");
 
 var expected = new CaptureWorkerScope(Guid.NewGuid(), Guid.NewGuid());
@@ -165,6 +177,12 @@ try
         SELECT parser_manifest_sha256 || ':' || parser_package_sha256 FROM dc.capture_parse_attempt
         WHERE raw_id=@raw AND attempt_number=1
         """, ("raw", first)) is string pinned && pinned == manifest + ":" + archive, "expired exact package preserved");
+
+    if (directReconciliation)
+    {
+        await DirectReconciliationSmoke.VerifyAsync(new ReviewStore(controlSource), policy, expected, first, Execute, Scalar, ct);
+        return;
+    }
 
     var preliminary = await Accept(2, "EXACT-PRELIMINARY", "PRELIMINARY", "16.000");
     await Complete(await Claim(preliminary), "SOURCE_STATUS_PRELIMINARY");

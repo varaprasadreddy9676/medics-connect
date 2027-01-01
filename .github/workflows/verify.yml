@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-his-direct-reject, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-his-capture, build-04-his-private-save, build-04-his-direct-save, build-04-his-direct-reject, build-04-direct-reconciliation, build-04-capture-correction, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-reference, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -332,8 +332,8 @@ jobs:
             ./ops/compose.sh "${overlays[@]}" down --volumes --remove-orphans
           fi
   capture-correction:
-    name: Build 04 correction publication and private relay ordering
-    if: inputs.selection == 'build-04-capture-correction'
+    name: Build 04 correction and reconciliation
+    if: inputs.selection == 'build-04-capture-correction' || inputs.selection == 'build-04-direct-reconciliation'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -346,9 +346,10 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
-      - name: Verify approval against actual held parser evidence
+      - name: Verify approval and delivery evidence on disposable PostgreSQL
         env:
-          DC_TEST_CAPTURE_CORRECTION_PUBLICATION: '1'
+          DC_TEST_CAPTURE_CORRECTION_PUBLICATION: ${{ inputs.selection == 'build-04-capture-correction' && '1' || '0' }}
+          DC_TEST_DIRECT_RECONCILIATION: ${{ inputs.selection == 'build-04-direct-reconciliation' && '1' || '0' }}
         run: |
           if ! test -x "$(pg_config --bindir)/postgres"; then
             sudo apt-get update -qq
@@ -356,6 +357,7 @@ jobs:
           fi
           ./scripts/test-build-02.sh capture-worker
       - name: Verify private relay ordering and signed receiver replay
+        if: inputs.selection == 'build-04-capture-correction'
         run: ./scripts/test-build-04.sh relay-inbox
   artifact-reference:
     name: Build 02 versioned S3 and isolated ClamAV
