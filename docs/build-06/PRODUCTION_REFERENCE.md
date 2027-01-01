@@ -333,3 +333,59 @@ cutover and short-lived previous deployment handling with the site DBA. For
 rollback, use a signed previously approved image compatible with already
 applied migrations. Preserve evidence and recorded receipt state. A destructive
 schema downgrade requires a separate prepared restore and reconciliation.
+
+## Private operator console
+
+The standalone browser profile uses the Control network and a separate Nginx
+container. The console includes operations, technical review and delivery.
+Enable capture review or relay status only when the matching Control APIs are
+enabled for the site. The site HIS still initiates clinical capture through its
+approved integration.
+
+Build the console image with `ops/web/Dockerfile`, publish it to the approved
+registry, and record its immutable digest in a copy of
+`ops/production/operator.env.example` outside the checkout. Keep its secret root
+and Control network aligned with the existing cloud deployment. On that
+network, the base profile's `control` service resolves on port 8444.
+
+Register a public authorization-code client on the same Keycloak issuer as
+Control. Set PKCE to S256 and enter the exact operator HTTPS origin as the Web
+Origin, with the exact root URL (including its trailing slash) as the login and
+logout redirect. Use the Control audience mapper and the approved operator
+scopes and facility claims. The browser must trust the site TLS chain for both
+the console and Keycloak.
+
+Generate into a fresh directory. Use the DNS name on the Control server
+certificate, the exact issuer and the site's facility UUID.
+
+```bash
+python3 ops/production/render-operator.py \
+  --operator-host operator.device-connect.invalid \
+  --control-tls-name control.device-connect.invalid \
+  --issuer https://sso.device-connect.invalid/realms/device-connect \
+  --client-id device-connect-operator \
+  --facility-id 01234567-89ab-4def-8123-456789abcdef \
+  --output /etc/device-connect/operator-config
+```
+
+Mount the console leaf and key from `operator/server.pem` and
+`operator/server.key` under the secret root, and the independent trust chain
+for Control from `trust/control-ca.pem`. Grant UID/GID 16543 read access to
+those files and the generated configuration. Keep the private key restricted
+to the approved operators and the service account. Compose file-backed secrets
+use the host file's permissions. Expose the loopback listener through the
+approved private TLS pass-through for the console hostname.
+
+```bash
+operator=(docker compose --env-file /etc/device-connect/operator.env -f ops/production/compose.operator.yaml)
+"${operator[@]}" config --quiet
+"${operator[@]}" run --rm --no-deps --entrypoint nginx operator -t -c /configuration/nginx.conf
+"${operator[@]}" up -d
+./scripts/test-private-operator.sh \
+  https://operator.device-connect.invalid /path/to/operator-ca.pem \
+  https://sso.device-connect.invalid/realms/device-connect
+```
+
+After the anonymous smoke check, use the approved pilot account to sign in
+and confirm that only its assigned facility and scoped views are reachable.
+Use the site validation procedure to exercise any approval or delivery write.

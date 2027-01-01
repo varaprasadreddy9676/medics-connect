@@ -1,0 +1,51 @@
+name: device-connect-operator
+
+services:
+  operator:
+    image: "${DC_PROD_OPERATOR_IMAGE:?Use the approved operator OCI digest}"
+    user: "16543:16543"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,size=32m"]
+    entrypoint: [nginx, -c, /configuration/nginx.conf, -g, "daemon off;"]
+    ports: ["127.0.0.1:18448:8448"]
+    restart: unless-stopped
+    pids_limit: 64
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: "3"
+    secrets:
+      - source: operator_nginx
+        target: /configuration/nginx.conf
+      - source: operator_runtime
+        target: /configuration/runtime-config.json
+      - source: operator_cert
+        target: /configuration/server.pem
+      - source: operator_key
+        target: /configuration/server.key
+      - source: operator_control_ca
+        target: /configuration/control-ca.pem
+    networks: [control_private]
+
+networks:
+  control_private:
+    external: true
+    name: "${DC_PROD_CONTROL_NETWORK:?Set the dedicated control network}"
+
+secrets:
+  operator_nginx:
+    file: "${DC_PROD_OPERATOR_CONFIG:?Set the reviewed operator configuration directory}/nginx.conf"
+  operator_runtime:
+    file: "${DC_PROD_OPERATOR_CONFIG}/runtime-config.json"
+  operator_cert:
+    file: "${DC_PROD_SECRET_ROOT:?Set the external protected configuration directory}/operator/server.pem"
+  operator_key:
+    file: "${DC_PROD_SECRET_ROOT}/operator/server.key"
+  operator_control_ca:
+    file: "${DC_PROD_SECRET_ROOT}/trust/control-ca.pem"
