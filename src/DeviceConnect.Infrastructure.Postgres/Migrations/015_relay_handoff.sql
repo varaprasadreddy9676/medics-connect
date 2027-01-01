@@ -69,8 +69,10 @@ CREATE TABLE dc.relay_handoff (
     recorded_at timestamptz(3) NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant_id, facility_id, route_id, event_id),
     UNIQUE (tenant_id, facility_id, route_id, handoff_id),
-    FOREIGN KEY (tenant_id, facility_id, route_id, destination_id) REFERENCES dc.relay_route,
-    FOREIGN KEY (tenant_id, facility_id, route_id, grant_epoch, relay_id) REFERENCES dc.relay_route_grant,
+    FOREIGN KEY (tenant_id, facility_id, route_id, destination_id)
+        REFERENCES dc.relay_route (tenant_id, facility_id, route_id, destination_id),
+    FOREIGN KEY (tenant_id, facility_id, route_id, grant_epoch, relay_id)
+        REFERENCES dc.relay_route_grant (tenant_id, facility_id, route_id, grant_epoch, relay_id),
     FOREIGN KEY (tenant_id, facility_id, destination_id, event_id)
         REFERENCES dc.capture_result_event (tenant_id, facility_id, destination_id, event_id)
 );
