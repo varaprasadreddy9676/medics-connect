@@ -55,7 +55,12 @@ public partial class ProvisioningWindow : Window
 
     private async void Choose(object sender, RoutedEventArgs args)
     {
-        var picker = new OpenFileDialog { Filter = "Signed simulator package (*.zip)|*.zip", CheckFileExists = true };
+        var picker = new OpenFileDialog
+        {
+            Title = "Open signed simulator package",
+            Filter = "Signed simulator package (*.zip)|*.zip",
+            CheckFileExists = true
+        };
         if (picker.ShowDialog(this) != true)
             return;
 

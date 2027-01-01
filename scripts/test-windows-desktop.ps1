@@ -110,29 +110,77 @@ function Read-ReceiptText {
 }
 
 function Select-ProvisioningZip {
-    param([string]$Package)
+    param([Parameter(Mandatory)][string]$Package)
+
+    if (-not ('DeviceConnect.DesktopTest.FilePicker' -as [type])) {
+        Add-Type -Path (Join-Path $PSScriptRoot 'windows-file-picker-probe.cs')
+    }
+    $path = (Resolve-Path -LiteralPath $Package).Path
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or [IO.Path]::GetExtension($path) -ne '.zip') {
+        throw 'The chooser probe requires an existing synthetic ZIP fixture.'
+    }
 
     Invoke-DesktopButton -Id ChooseProvisioningPackage
-    $path = (Resolve-Path -LiteralPath $Package).Path
-    $ownsWindow = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $process.Id)
-    $edit = [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty,
-        [System.Windows.Automation.ControlType]::Edit)
-    $open = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Open')
+    $picker = [DeviceConnect.DesktopTest.FilePicker]
     $watch = [Diagnostics.Stopwatch]::StartNew()
+    $dialog = [IntPtr]::Zero
     do {
-        foreach ($window in $root.FindAll($scope::Children, $ownsWindow)) {
-            if ($window.Current.Name -ne 'Open') { continue }
-            $fileField = $window.FindFirst($scope::Descendants, $edit)
-            $openButton = $window.FindFirst($scope::Descendants, $open)
-            if ($fileField -and $openButton) {
-                $fileField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
-                $openButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-                return
+        if ($process.HasExited) { throw 'Desktop exited while opening the graphical package chooser.' }
+        $dialog = $picker::FindOwned([uint32]$process.Id)
+        if ($dialog -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 150
+    } while ($watch.Elapsed.TotalSeconds -lt 15)
+    if ($dialog -eq [IntPtr]::Zero) { throw 'The signed-package chooser did not expose its owned Win32 dialog.' }
+    Write-Host 'WPF chooser checkpoint: found the exact native dialog owned by synthetic first-run setup.'
+
+    if (-not $picker::TryFocus([uint32]$process.Id, $dialog) -or -not $picker::FocusFileName([uint32]$process.Id, $dialog)) {
+        throw 'The exact native chooser could not receive the File name mnemonic in the foreground.'
+    }
+    $watch.Restart()
+    $edit = [IntPtr]::Zero
+    do {
+        $candidate = $picker::FocusedEdit([uint32]$process.Id, $dialog)
+        if ($candidate -ne [IntPtr]::Zero) {
+            if ($picker::HasFileNameControlId($dialog, $candidate)) {
+                $edit = $candidate
+                break
+            }
+            try {
+                $focused = $automation::FromHandle($candidate)
+                if ($focused -and $focused.Current.ProcessId -eq $process.Id -and
+                    $focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
+                    $focused.Current.Name -match '^File name:?$') {
+                    $edit = $candidate
+                    break
+                }
+            }
+            catch [System.Windows.Automation.ElementNotAvailableException] {
+                # The chooser can recreate its editable control while changing focus.
             }
         }
-        Start-Sleep -Milliseconds 200
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt 5)
+    if ($edit -eq [IntPtr]::Zero) { throw 'The foreground native chooser did not expose a verified focused File name edit.' }
+    if (-not $picker::TypePath([uint32]$process.Id, $dialog, $edit, $path)) {
+        throw 'The native chooser lost the verified File name focus or rejected keyboard input.'
+    }
+    $watch.Restart()
+    do {
+        if ($picker::MatchesPath([uint32]$process.Id, $dialog, $edit, $path)) { break }
+        Start-Sleep -Milliseconds 100
+    } while ($watch.Elapsed.TotalSeconds -lt 5)
+    if (-not $picker::Submit([uint32]$process.Id, $dialog, $edit, $path)) {
+        throw 'The exact fixture path was not observed in the focused File name edit before submission.'
+    }
+    $watch.Restart()
+    do {
+        if ($picker::FindOwned([uint32]$process.Id) -eq [IntPtr]::Zero) {
+            Write-Host 'WPF chooser checkpoint: submitted the verified fixture through the native chooser.'
+            return
+        }
+        Start-Sleep -Milliseconds 150
     } while ($watch.Elapsed.TotalSeconds -lt 10)
-    throw 'The graphical package chooser did not expose its file and open controls.'
+    throw 'The owned native file dialog stayed open after submitting the exact fixture path.'
 }
 
 try {
