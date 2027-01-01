@@ -46,3 +46,53 @@ verification batch. It covers scoped denial, owned and altered replay,
 fixture differences, separation of actors, absent and unapproved signers,
 verification of both exact signatures, deployment scope, signer revocation,
 and changed parser grants.
+
+## Disposable browser proof
+
+Use a fresh synthetic workspace. Confirm the Build 02 capture parser
+conformance TRX is available before packaging the exact V2 parser approval.
+Prepare the web configuration and Studio accounts before Keycloak imports the
+realm.
+
+```sh
+./scripts/bootstrap-dev.sh
+DC_CAPTURE_PLUGIN_TEST_TRX=/absolute/path/to/capture-parser.trx ./scripts/package-capture-parser.sh
+python3 -B ops/web/setup.py --studio
+python3 -B ops/studio/reference-setup.py
+
+studio_compose() {
+    ./ops/compose.sh -f compose.yaml -f ops/compose.web.yaml -f ops/compose.studio.yaml \
+        -f ops/compose.studio-reference.yaml "$@"
+}
+studio_compose up -d --wait postgres
+./scripts/migrate.sh --build-05
+./ops/studio/seed-reference.sh
+studio_compose up -d --build keycloak control web
+```
+
+The console binds to loopback port 8448 and Keycloak to loopback port 8543.
+The control surface uses the existing loopback port 8444. PostgreSQL stays on
+the private Compose network. The Studio fixture mounts only its dedicated
+publication signer into the control service. The fixture seeds the approved
+reference parser identity from the staged signed V2 package and adds four
+scoped human actors plus an account in a different tenant. The browser
+authoring path uses the actual Studio reference preview and registry APIs
+without starting an acquisition or release service.
+
+On Linux install NSS `certutil` and the pinned browser dependencies, then
+run the browser proof after HTTPS and Keycloak are reachable.
+
+```sh
+npm ci --prefix ops/browser
+(cd ops/browser && npx playwright install --with-deps chromium)
+node ops/browser/studio-reference.mjs
+```
+
+The browser uses separate fresh profiles with the generated CA installed, and
+allows requests only to the two fixture TLS origins. It signs in through
+Keycloak's authorization code flow with PKCE and checks each effective
+server-side role. It runs the exact synthetic fixture through preview and
+draft, opens the version as another human to review, verifies both published
+CMS signatures against the pinned Studio certificate, and requests the
+synthetic deployment handoff as the fourth human. The fifth account sees its
+own empty registry and receives HTTP 404 for the first tenant's version.

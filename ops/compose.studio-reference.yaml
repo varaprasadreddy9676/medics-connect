@@ -1,0 +1,7 @@
+services:
+  control:
+    environment:
+      DC_STUDIO_SIGNER_CERT: /studio-signing/publication.pem
+      DC_STUDIO_SIGNER_KEY: /studio-signing/publication.key
+    volumes:
+      - ./.dev/studio/signer:/studio-signing:ro
