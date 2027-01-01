@@ -21,22 +21,26 @@ if [[ "$ready" != true ]]; then
     exit 1
 fi
 container=$(./ops/compose.sh "${compose_args[@]}" ps -q parser)
-[[ -n "$container" && "$container" != *$'\n'* ]]
-isolation=$(docker inspect --format '{{.State.Running}} {{.Config.User}} {{.HostConfig.NetworkMode}} {{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.ReadonlyRootfs}}' "$container")
-[[ "$isolation" == 'true 16520:16530 none 268435456 1000000000 true' ]]
-mounts=$(docker inspect --format '{{range .Mounts}}{{println .Destination .RW}}{{end}}' "$container" | sort)
-[[ "$mounts" == $'/ipc true\n/operations/run-parser.sh false\n/packages false' ]]
+if [[ -z "$container" || "$container" == *$'\n'* ]]; then
+    printf '%s\n' 'PARSER_ISOLATION_EXPECTED_SINGLE_CONTAINER' >&2
+    exit 1
+fi
+format='{"running":{{json .State.Running}},"user":{{json .Config.User}},"network":{{json .HostConfig.NetworkMode}},"memory":{{json .HostConfig.Memory}},"nanoCpus":{{json .HostConfig.NanoCpus}},"cpuQuota":{{json .HostConfig.CpuQuota}},"cpuPeriod":{{json .HostConfig.CpuPeriod}},"readOnlyRoot":{{json .HostConfig.ReadonlyRootfs}},"project":{{json (index .Config.Labels "com.docker.compose.project")}},"tmpfs":{{json .HostConfig.Tmpfs}},"mountConfiguration":{{json .HostConfig.Mounts}},"mounts":[{{range $i, $m := .Mounts}}{{if $i}},{{end}}{"destination":{{json $m.Destination}},"type":{{json $m.Type}},"name":{{json $m.Name}},"writable":{{json $m.RW}}}{{end}}]}'
+docker inspect --format "$format" "$container" | python3 -B ops/check-parser-inspect.py
 ./ops/compose.sh "${compose_args[@]}" exec -T parser sh -ec '
-  [ "$(id -u)" = 16520 ] && [ "$(id -g)" = 16530 ]
-  [ "$(ls /sys/class/net)" = lo ]
-  grep -Eq "^CapEff:[[:space:]]*0+$" /proc/self/status
-  grep -Eq "^NoNewPrivs:[[:space:]]*1$" /proc/self/status
-  [ -S /ipc/runtime/parser.sock ] && [ -r /ipc/runtime/nonce ]
-  [ ! -r /ipc/runtime/deployments.json ]
-  [ ! -w /packages ]
-  [ ! -e /var/run/docker.sock ]
+  fail() { printf "%s\n" "$1" >&2; exit 1; }
+  [ "$(id -u)" = 16520 ] || fail PARSER_ISOLATION_EFFECTIVE_UID_MISMATCH
+  [ "$(id -g)" = 16530 ] || fail PARSER_ISOLATION_EFFECTIVE_GID_MISMATCH
+  [ "$(ls /sys/class/net)" = lo ] || fail PARSER_ISOLATION_NON_LOOPBACK_INTERFACE
+  grep -Eq "^CapEff:[[:space:]]*0+$" /proc/self/status || fail PARSER_ISOLATION_EFFECTIVE_CAPABILITIES_PRESENT
+  grep -Eq "^NoNewPrivs:[[:space:]]*1$" /proc/self/status || fail PARSER_ISOLATION_NEW_PRIVILEGES_ALLOWED
+  [ -S /ipc/runtime/parser.sock ] || fail PARSER_ISOLATION_SOCKET_MISSING
+  [ -r /ipc/runtime/nonce ] || fail PARSER_ISOLATION_NONCE_UNREADABLE
+  [ ! -r /ipc/runtime/deployments.json ] || fail PARSER_ISOLATION_WORKER_CONFIG_READABLE
+  [ ! -w /packages ] || fail PARSER_ISOLATION_PACKAGE_WRITABLE
+  [ ! -e /var/run/docker.sock ] || fail PARSER_ISOLATION_DOCKER_SOCKET_PRESENT
   if env | cut -d= -f1 | grep -Eq "(_POSTGRES|_DATABASE|_PASSWORD|_SECRET|_PFX)$"; then
-      exit 1
+      fail PARSER_ISOLATION_CREDENTIAL_VARIABLE_PRESENT
   fi
 '
 printf '%s\n' 'PASS running parser UID, no network, dropped capabilities, resource limits and exact private mount policy.'
