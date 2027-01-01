@@ -23,6 +23,7 @@ def main():
     parser.add_argument("--his-artifact-preview", action="store_true", help="Enable artifact preview for the disposable Reference HIS capture operator.")
     parser.add_argument("--studio", action="store_true", help="Enable the approved synthetic Studio workspace.")
     parser.add_argument("--relay-status", action="store_true", help="Expose read-only relay status for provisioned operators.")
+    parser.add_argument("--direct-delivery-status", action="store_true", help="Expose direct capture delivery evidence.")
     args = parser.parse_args()
     if args.his_artifact_preview and not args.his_capture:
         parser.error("--his-artifact-preview requires --his-capture")
@@ -103,7 +104,8 @@ def main():
                                                                    name="Device Connect", clientId=preview_client_id,
                                                                    catalog=args.catalog, captureReview=args.capture_review, hisCapture=args.his_capture,
                                                                    hisCaptureArtifactPreview=args.his_artifact_preview,
-                                                                   studio=args.studio, relayStatus=args.relay_status))
+                                                                   studio=args.studio, relayStatus=args.relay_status,
+                                                                   directDeliveryStatus=args.direct_delivery_status))
     staged = realm_file.with_name(".web-realm.json")
     bootstrap.write_json(staged, realm, 0o444)
     staged.replace(realm_file)

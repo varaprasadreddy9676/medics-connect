@@ -5,6 +5,12 @@ internal static partial class ControlRoutes
 {
     private static void MapDirectCaptureReceipts(RouteGroupBuilder api)
     {
+        api.MapGet("/v2/direct-capture/routes/{routeId}/events/{eventId}",
+            (HttpContext http, ReviewStore store, string routeId, string eventId, CancellationToken ct) =>
+                WithId(http, routeId, route => WithId(http, eventId, id =>
+                    Run(http, store, "delivery:read", "HUMAN",
+                        (tx, principal) => ReviewStore.DirectCaptureDeliveryAsync(tx, principal, route, id, ct), ct))));
+
         api.MapPost("/v2/direct-capture/events/{eventId}/application-receipt",
             (HttpContext http, ReviewStore store, string eventId, CancellationToken ct) =>
                 WithId(http, eventId, id => ReadDirectCaptureReceiptAsync(http, store, id, ct)));

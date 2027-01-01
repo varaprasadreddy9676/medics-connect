@@ -11,6 +11,7 @@ export type RuntimeConfig = {
   hisCapture?: boolean
   hisCaptureArtifactPreview?: boolean
   studio?: boolean
+  directDeliveryStatus?: boolean
   relayStatus?: boolean
   maxPendingAgeSeconds?: number
 }

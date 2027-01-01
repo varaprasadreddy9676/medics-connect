@@ -124,6 +124,36 @@ dependencies on the reference host before running the probe. The manual
 `build-04-his-direct-save` workflow prepares the direct stack and runs the
 same probe on a disposable hosted runner.
 
+## Reconcile direct delivery in the operator console
+
+After the direct Control API and receipt migrations are enabled, generate
+the private operator profile with `--direct-delivery-status`. In the synthetic
+fixture, pass the same option to `ops/web/setup.py`. Sign in with a human
+operator assigned to the event's facility and granted `delivery:read`.
+Open **Direct HIS delivery**, then enter the exact route and delivery event
+UUIDs. This lookup is read-only. It returns the destination, result revision
+and representation digest. It reports application confirmation only when
+Control has durably recorded the separate signed application receipt.
+
+For the scripted check, use independently recorded receiving evidence from
+the approved synthetic site session. Save the route, event, facility,
+destination, result, application receipt and cloud acceptance UUIDs under
+`routeId`, `eventId`, `facilityId`, `destinationId`, `resultId`,
+`applicationReceiptId` and `cloudAcceptanceId`. Add the integer `revision`,
+the original `representationSha256` and `evidenceSha256` from the exact
+signed receipt envelope. Store the file in the restricted test directory.
+The verifier prompts for the short-lived scoped operator token.
+
+```sh
+./scripts/test-direct-delivery-evidence.py --origin https://operator.device-connect.invalid \
+  --ca /path/to/operator-ca.pem --expected /path/to/independent-receipt-evidence.json
+```
+
+The lookup returns 404 for an event outside the selected route or facility.
+If the action's outcome remains uncertain, reconcile with the receiving
+application before any retry. A transport acknowledgement alone cannot satisfy
+the script.
+
 ## Linked source preview development fixture
 
 Prepare the private artifact backend and application roles described in

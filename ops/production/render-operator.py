@@ -64,6 +64,7 @@ def configurations(args):
     config = dict(
         authority=authority, realm=realm, clientId=args.client_id, name="Device Connect",
         facilityId=str(facility), captureReview=args.capture_review, relayStatus=args.relay_status,
+        directDeliveryStatus=args.direct_delivery_status,
     )
     if args.max_pending_age_seconds is not None:
         if not 1 <= args.max_pending_age_seconds <= 86400:
@@ -83,6 +84,8 @@ def configurations(args):
             location(f"~ ^/api/v2/capture-review-items/{IDENTIFIER}$", "GET"),
             location(f"~ ^/api/v2/capture-review-items/{IDENTIFIER}/(evaluate|decision)$", "POST"),
         ]
+    if args.direct_delivery_status:
+        routes.append(location(f"~ ^/api/v2/direct-capture/routes/{IDENTIFIER}/events/{IDENTIFIER}$", "GET"))
     if args.relay_status:
         routes.append(location(f"~ ^/api/v2/relay/routes/{IDENTIFIER}/events$", "GET"))
     nginx = TEMPLATE.read_text(encoding="utf-8")
@@ -103,6 +106,7 @@ def main():
     parser.add_argument("--facility-id", required=True)
     parser.add_argument("--capture-review", action="store_true")
     parser.add_argument("--relay-status", action="store_true")
+    parser.add_argument("--direct-delivery-status", action="store_true")
     parser.add_argument("--max-pending-age-seconds", type=int)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()

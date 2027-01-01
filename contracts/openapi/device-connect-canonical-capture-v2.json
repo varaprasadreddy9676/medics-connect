@@ -3,7 +3,7 @@
   "info": {
     "title": "Device Connect V2 canonical capture results",
     "version": "2.0.0",
-    "description": "Read-only Control API for an authenticated destination client with results:read in both its token and facility grant. The feed contains technically eligible synthetic capture events with immutable revision representations."
+    "description": "Read-only Control API for an authenticated destination client with results:read in both its token and facility grant. The feed contains technically eligible synthetic capture events with immutable revision representations. A separate human-operator lookup exposes the durable delivery and receipt identifiers without source data."
   },
   "security": [
     {
@@ -193,6 +193,180 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/v2/direct-capture/routes/{routeId}/events/{eventId}": {
+      "get": {
+        "operationId": "readDirectCaptureDelivery",
+        "description": "Read the delivery for an exact direct route and event within the operator's facility. An application receipt is returned only for a durably confirmed delivery.",
+        "security": [
+          {
+            "oidc": [
+              "delivery:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "routeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          },
+          {
+            "name": "facilityId",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Identifier"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A scoped delivery state and any durable application confirmation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "schemaVersion",
+                    "routeId",
+                    "eventId",
+                    "delivery"
+                  ],
+                  "properties": {
+                    "schemaVersion": {
+                      "const": "2.0"
+                    },
+                    "routeId": {
+                      "$ref": "#/components/schemas/Identifier"
+                    },
+                    "eventId": {
+                      "$ref": "#/components/schemas/Identifier"
+                    },
+                    "delivery": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "destinationId",
+                        "resultId",
+                        "revision",
+                        "representationSha256",
+                        "state",
+                        "lastError",
+                        "attemptCount",
+                        "applicationReceipt"
+                      ],
+                      "properties": {
+                        "destinationId": {
+                          "$ref": "#/components/schemas/Identifier"
+                        },
+                        "resultId": {
+                          "$ref": "#/components/schemas/Identifier"
+                        },
+                        "revision": {
+                          "type": "integer",
+                          "minimum": 1
+                        },
+                        "representationSha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "state": {
+                          "enum": [
+                            "PENDING",
+                            "LEASED",
+                            "TRANSPORT_ACCEPTED",
+                            "APPLICATION_CONFIRMED",
+                            "APPLICATION_REJECTED",
+                            "UNCERTAIN",
+                            "DEAD_LETTER"
+                          ]
+                        },
+                        "lastError": {
+                          "type": [
+                            "null",
+                            "string"
+                          ]
+                        },
+                        "attemptCount": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "applicationReceipt": {
+                          "oneOf": [
+                            {
+                              "type": "null"
+                            },
+                            {
+                              "type": "object",
+                              "additionalProperties": false,
+                              "required": [
+                                "applicationReceiptId",
+                                "cloudAcceptanceId",
+                                "evidenceSha256",
+                                "recordedAtUtc"
+                              ],
+                              "properties": {
+                                "applicationReceiptId": {
+                                  "$ref": "#/components/schemas/Identifier"
+                                },
+                                "cloudAcceptanceId": {
+                                  "$ref": "#/components/schemas/Identifier"
+                                },
+                                "evidenceSha256": {
+                                  "type": "string",
+                                  "pattern": "^[0-9a-f]{64}$"
+                                },
+                                "recordedAtUtc": {
+                                  "type": "string",
+                                  "format": "date-time"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid identifier or facility selector."
+          },
+          "401": {
+            "description": "A valid bearer token is required."
+          },
+          "403": {
+            "description": "A human facility membership with delivery:read is required."
+          },
+          "404": {
+            "description": "Delivery unavailable in the selected route and facility."
+          },
+          "409": {
+            "description": "Delivery and durable application evidence disagree."
+          },
+          "429": {
+            "description": "Request rate limit exceeded."
+          },
+          "503": {
+            "description": "The Control API could not read its store."
           }
         }
       }
