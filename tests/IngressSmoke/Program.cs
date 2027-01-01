@@ -8,11 +8,18 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using DeviceConnect.Contracts;
+using DeviceConnect.Edge.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using Npgsql;
+
+if (args is [EdgeAckCrashProbe.ChildArgument])
+{
+    await EdgeAckCrashProbe.RunChildAsync();
+    return;
+}
 
 if (args.Length != 1)
     throw new ArgumentException("Supply the built cloud API DLL path.");
@@ -167,6 +174,10 @@ try
             WHERE tenant_id = @tenant AND payload = @payload
             """, ("tenant", laneA.Tenant), ("payload", fixture.DecodePayload())))! == 1, "atomic raw, receipt and parse job");
         await VerifyRuntimeScope(runtimeDsn, laneA, laneB);
+
+        var crashLane = new LaneIdentity(laneB.Tenant, laneB.Gateway, laneB.Assignment, 1,
+            laneB.Device, fixture.ProfileLockSha256);
+        await EdgeAckCrashProbe.RunAsync(b, crashLane, fixture.DecodePayload(), directory.FullName);
 
         var lostReply = fixture with { RawId = Guid.NewGuid().ToString("D"), Sequence = "2" };
         var originalLostReceipt = await DropCommittedResponseAsync(a, lostReply);
