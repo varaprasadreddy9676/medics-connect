@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, reference, load, remaining]
+        options: [all, contracts, edge, windows, reference, load, build-02-reference, remaining]
 permissions:
   contents: read
 jobs:
@@ -146,3 +146,48 @@ jobs:
       - name: Remove the disposable fixture
         if: always()
         run: ./ops/compose.sh down --volumes --remove-orphans
+  capture-reference:
+    name: Build 02 HTTPS capture and isolated parser
+    if: inputs.selection == 'build-02-reference'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_PROJECT_NAME: device-connect-capture-smoke
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Build and approve the exact synthetic parser
+        run: |
+          ./scripts/bootstrap-dev.sh
+          ./scripts/test-build-02.sh capture-parser-unit
+          DC_CAPTURE_PLUGIN_TEST_TRX="$PWD/artifacts/build-02/capture-plugin.trx" ./scripts/package-capture-parser.sh
+          python3 -B ops/capture/setup.py
+      - name: Start the disposable authenticated capture stack
+        run: |
+          npm ci --prefix ops/browser
+          npm exec --prefix ops/browser -- playwright install --with-deps chromium
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+          capture() { ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml "$@"; }
+          capture up -d --wait postgres keycloak
+          ./scripts/migrate.sh --build-02
+          ./ops/capture/seed.sh --standalone
+          capture up -d --build ingress control capture-parser capture-worker
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors --max-time 4 \
+            --cacert .dev/pki/tls-ca.pem --cert .dev/pki/gateway-a.pem --key .dev/pki/gateway-a.key \
+            https://localhost:8443/health/live >/dev/null
+      - name: Verify original capture bytes and scoped receipt
+        run: ./scripts/test-capture-reference.sh
+      - name: Remove the disposable capture stack
+        if: always()
+        run: |
+          if test -f .dev/capture-parser/worker.env; then
+            ./ops/compose.sh -f compose.yaml -f ops/compose.capture.yaml -f ops/compose.capture-parser.yaml \
+              down --volumes --remove-orphans
+          fi
