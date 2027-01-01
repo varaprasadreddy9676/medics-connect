@@ -96,11 +96,14 @@ internal static class Program
                 var untilExpiry = assignment.ExpiresAtUtc - DateTimeOffset.UtcNow;
                 shutdown.CancelAfter(untilExpiry > TimeSpan.Zero ? untilExpiry : TimeSpan.Zero);
                 Console.WriteLine("Synthetic edge gateway active.");
-                var capture = CaptureAsync(assignment.TcpPort.Value, journal, shutdown.Token);
+                var observation = new ConnectionObservation();
+                var capture = CaptureAsync(assignment.TcpPort.Value, journal, observation, shutdown.Token);
                 var upload = new EdgeUploader(http, assignment.CloudOrigin, journal).RunAsync(Report, shutdown.Token);
+                var heartbeat = new EdgeHeartbeat(http, assignment.CloudOrigin, journal)
+                    .RunAsync(() => observation.State, Report, shutdown.Token);
                 try
                 {
-                    var completed = await Task.WhenAny(capture, upload);
+                    var completed = await Task.WhenAny(capture, upload, heartbeat);
                     await completed;
                     await capture;
                 }
@@ -112,7 +115,7 @@ internal static class Program
                     await shutdown.CancelAsync();
                     try
                     {
-                        await Task.WhenAll(capture, upload);
+                        await Task.WhenAll(capture, upload, heartbeat);
                     }
                     catch (OperationCanceledException) when (shutdown.IsCancellationRequested)
                     {
@@ -160,7 +163,8 @@ internal static class Program
         });
     }
 
-    private static async Task CaptureAsync(int port, EdgeJournal journal, CancellationToken shutdown)
+    private static async Task CaptureAsync(
+        int port, EdgeJournal journal, ConnectionObservation observation, CancellationToken shutdown)
     {
         var retries = 0;
         while (true)
@@ -170,6 +174,7 @@ internal static class Program
             try
             {
                 await client.ConnectAsync(IPAddress.Loopback, port, shutdown);
+                observation.State = "CONNECTED";
                 retries = 0;
                 await using var stream = client.GetStream();
                 await ReferenceDeviceSession.RunAsync(stream, journal, TimeSpan.FromSeconds(2), Report, shutdown);
@@ -182,6 +187,7 @@ internal static class Program
                 }
             }
 
+            observation.State = "DISCONNECTED";
             var delay = TimeSpan.FromMilliseconds(Math.Min(250 * (1 << retries), 4_000));
             await Task.Delay(delay, shutdown);
             retries = Math.Min(retries + 1, 4);
@@ -242,4 +248,9 @@ internal static class Program
     }
 
     private static void Report(string code) => Console.Error.WriteLine(code);
+
+    private sealed class ConnectionObservation
+    {
+        public volatile string State = "UNKNOWN";
+    }
 }

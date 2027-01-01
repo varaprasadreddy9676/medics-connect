@@ -281,6 +281,25 @@ public sealed class JournalTests : IDisposable
         Assert.NotNull(restarted.ReadPending());
     }
 
+    [Fact]
+    public void HeartbeatContainsOnlyBoundedOperationalMetadata()
+    {
+        using var journal = OpenJournal();
+        journal.Capture(Encoding.ASCII.GetBytes(First), epoch);
+        using var client = new HttpClient(new CloudStub((_, _) =>
+            throw new InvalidOperationException("Creating an operational sample must not send a network request.")));
+
+        var heartbeat = new EdgeHeartbeat(client, SyntheticCloud, journal).CreateSample("CONNECTED");
+        Assert.True(heartbeat.IsValid());
+        Assert.Equal(1, heartbeat.TotalPendingRecords);
+        Assert.Equal(First.Length, heartbeat.PendingBytes);
+        Assert.Equal("CONNECTED", Assert.Single(heartbeat.Assignments).ConnectionState);
+        var document = JsonSerializer.Serialize(heartbeat, WireJson.Options);
+        Assert.DoesNotContain("SIM-0001", document);
+        Assert.DoesNotContain("TEST-ORDER-1001", document);
+        Assert.DoesNotContain("payloadBase64", document);
+    }
+
     private EdgeJournal OpenJournal(long maxStoredBytes = 104_857_600) =>
         new(JournalPath, lane, key, maxStoredBytes, minimumFreeBytes: 0);
 
