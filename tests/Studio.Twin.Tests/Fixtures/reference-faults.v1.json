@@ -1,0 +1,331 @@
+{
+  "schemaVersion": "1.0",
+  "fixtureId": "dc.twin.reference-faults",
+  "wire": "dc.sim.line.v1",
+  "frames": [
+    {
+      "frameId": "split-first",
+      "kind": "CAPTURE",
+      "messageId": "TWIN-0001",
+      "contextIdentifier": "TEST-ORDER-01",
+      "right": "0015.0",
+      "left": "16.00",
+      "payloadSha256": "443643a02fb6bc54f96b50afd994ff598459a23630f64f02cc27ef839cb1388a"
+    },
+    {
+      "frameId": "coalesced-second",
+      "kind": "CAPTURE",
+      "messageId": "TWIN-0002",
+      "contextIdentifier": "TEST-ORDER-01",
+      "right": "15.0",
+      "left": "16.00",
+      "payloadSha256": "cf4325f8a7d7301b5e001e9385eaa6d833343928abf96167d438806bff6ebb1e"
+    },
+    {
+      "frameId": "retried-third",
+      "kind": "CAPTURE",
+      "messageId": "TWIN-0003",
+      "contextIdentifier": "TEST-ORDER-02",
+      "right": "18.00",
+      "left": "19.0",
+      "payloadSha256": "458f6edf13e646443e8ff516adfc964db6dd6fa7086bb88ab537e1ff4c864a32"
+    },
+    {
+      "frameId": "changed-third",
+      "kind": "CAPTURE",
+      "messageId": "TWIN-0003",
+      "contextIdentifier": "TEST-ORDER-02",
+      "right": "18.01",
+      "left": "19.0",
+      "payloadSha256": "0efe9b3944d95ea8797d8d7e8ffe1bd54999ee9c2fb7d1f5a2e2d99c9baad553"
+    },
+    {
+      "frameId": "invalid-value",
+      "kind": "CAPTURE",
+      "messageId": "TWIN-0004",
+      "contextIdentifier": "TEST-ORDER-02",
+      "right": "BAD",
+      "left": "19.0",
+      "payloadSha256": "ca25f7f7531a356bfed2c702b61fd688f4978d1f68b0248e7c5c649b8c41bc69"
+    },
+    {
+      "frameId": "missing-context",
+      "kind": "CAPTURE",
+      "messageId": "TWIN-0005",
+      "contextIdentifier": "",
+      "right": "18.00",
+      "left": "19.0",
+      "payloadSha256": "7f843e8cbb5f814ba0fddec54ee4f44934ce22d27c79a668991bf8242e514b40"
+    },
+    {
+      "frameId": "late-context",
+      "kind": "CAPTURE",
+      "messageId": "TWIN-0005",
+      "contextIdentifier": "TEST-ORDER-LATE",
+      "right": "18.00",
+      "left": "19.0",
+      "payloadSha256": "17755888c573023957a350bed3858d83fb7f936478429d55df4e76167d47ca80"
+    },
+    {
+      "frameId": "malformed",
+      "kind": "UNRECOGNIZED",
+      "messageId": null,
+      "contextIdentifier": null,
+      "right": null,
+      "left": null,
+      "payloadSha256": "be9d5c96775bd49e1112ff3b3d5ba18ec16e3f38d75499a7c9c7aa3df5a9861e"
+    }
+  ],
+  "sessions": [
+    {
+      "restartJournalBefore": false,
+      "end": "PEER_EOF",
+      "writes": [
+        {
+          "slices": [
+            {
+              "frameId": "split-first",
+              "offset": 0,
+              "length": 16
+            }
+          ],
+          "expectedReplies": []
+        },
+        {
+          "slices": [
+            {
+              "frameId": "split-first",
+              "offset": 16,
+              "length": 37
+            },
+            {
+              "frameId": "coalesced-second",
+              "offset": 0,
+              "length": 51
+            }
+          ],
+          "expectedReplies": [
+            "ACK|TWIN-0001\n",
+            "ACK|TWIN-0002\n"
+          ]
+        }
+      ],
+      "expectedReports": [],
+      "expectedFrames": [
+        {
+          "frameId": "split-first",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "coalesced-second",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        }
+      ]
+    },
+    {
+      "restartJournalBefore": false,
+      "end": "PARTIAL_TIMEOUT",
+      "writes": [
+        {
+          "slices": [
+            {
+              "frameId": "retried-third",
+              "offset": 0,
+              "length": 16
+            }
+          ],
+          "expectedReplies": []
+        }
+      ],
+      "expectedReports": [
+        "PARTIAL_TIMEOUT"
+      ],
+      "expectedFrames": [
+        {
+          "frameId": "split-first",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "coalesced-second",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        }
+      ]
+    },
+    {
+      "restartJournalBefore": false,
+      "end": "PEER_EOF",
+      "writes": [
+        {
+          "slices": [
+            {
+              "frameId": "retried-third",
+              "offset": 0,
+              "length": 19
+            }
+          ],
+          "expectedReplies": []
+        }
+      ],
+      "expectedReports": [
+        "PARTIAL_DISCONNECT"
+      ],
+      "expectedFrames": [
+        {
+          "frameId": "split-first",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "coalesced-second",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        }
+      ]
+    },
+    {
+      "restartJournalBefore": false,
+      "end": "ACK_LOST",
+      "writes": [
+        {
+          "slices": [
+            {
+              "frameId": "retried-third",
+              "offset": 0,
+              "length": 51
+            }
+          ],
+          "expectedReplies": []
+        }
+      ],
+      "expectedReports": [],
+      "expectedFrames": [
+        {
+          "frameId": "split-first",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "coalesced-second",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "retried-third",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        }
+      ]
+    },
+    {
+      "restartJournalBefore": true,
+      "end": "PEER_EOF",
+      "writes": [
+        {
+          "slices": [
+            {
+              "frameId": "retried-third",
+              "offset": 0,
+              "length": 51
+            },
+            {
+              "frameId": "changed-third",
+              "offset": 0,
+              "length": 51
+            }
+          ],
+          "expectedReplies": [
+            "ACK|TWIN-0003\n",
+            "NAK|TWIN-0003|CONFLICT\n"
+          ]
+        },
+        {
+          "slices": [
+            {
+              "frameId": "invalid-value",
+              "offset": 0,
+              "length": 49
+            },
+            {
+              "frameId": "missing-context",
+              "offset": 0,
+              "length": 38
+            }
+          ],
+          "expectedReplies": [
+            "ACK|TWIN-0004\n",
+            "ACK|TWIN-0005\n"
+          ]
+        },
+        {
+          "slices": [
+            {
+              "frameId": "late-context",
+              "offset": 0,
+              "length": 53
+            },
+            {
+              "frameId": "malformed",
+              "offset": 0,
+              "length": 15
+            }
+          ],
+          "expectedReplies": [
+            "NAK|TWIN-0005|CONFLICT\n",
+            "NAK||BAD_FRAME\n"
+          ]
+        }
+      ],
+      "expectedReports": [
+        "CONFLICT",
+        "CONFLICT",
+        "BAD_FRAME"
+      ],
+      "expectedFrames": [
+        {
+          "frameId": "split-first",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "coalesced-second",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "retried-third",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "changed-third",
+          "captureDisposition": "CONFLICT",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "invalid-value",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "INVALID"
+        },
+        {
+          "frameId": "missing-context",
+          "captureDisposition": "QUEUED",
+          "referenceGrammar": "MISSING_CONTEXT"
+        },
+        {
+          "frameId": "late-context",
+          "captureDisposition": "CONFLICT",
+          "referenceGrammar": "VALID"
+        },
+        {
+          "frameId": "malformed",
+          "captureDisposition": "BAD_FRAME",
+          "referenceGrammar": "INVALID"
+        }
+      ]
+    }
+  ]
+}
