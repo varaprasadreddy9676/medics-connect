@@ -60,6 +60,30 @@ The native client requires migration 016 and reads approved enrollment trust fro
 
 Before sending redemption, the service component persists the exact CSR and signed proof under its Windows identity using DPAPI. A retry uses that exact request and requires the original grant again. The state stores digests of the grant code and nonce. An unexpected scope, trust change or conflicting result stays held. A verified credential is ready for activation by an exact signed assignment.
 
+### Install approved enrollment trust
+
+On the installed Windows gateway, prepare a local directory from the site's
+approved provisioning channel. Include `enrollment-policy.json` and the
+approved DER files `enrollment-https-authority.cer`,
+`enrollment-client-authority.cer`, and `enrollment-https-leaf.cer`. Supply
+the corresponding certificate SHA-256 digests in the policy. Make any
+required intermediate certificates available in the machine trust
+configuration before installation.
+
+From elevated PowerShell, run the installed service executable.
+
+```powershell
+$Agent = Join-Path $env:ProgramFiles 'Device Connect/Edge/DeviceConnect.Edge.WindowsService.exe'
+& $Agent --install-enrollment-trust $ApprovedTrustDirectory
+```
+
+The installer checks the configured HTTPS hostname, certificate chain and
+exact leaf digest. It writes the public authorities with the protected
+service configuration permissions and publishes the policy last. Repeating
+the same bundle is safe. The renewal procedure can update the approved prior
+certificate fingerprint through the same command. A different site or
+changed authority requires the site's supervised reprovisioning procedure.
+
 ### Authorized Windows grant delivery
 
 After installing the signed agent and provisioning the approved trust files,
@@ -84,7 +108,9 @@ It does not place the grant or key in command-line arguments.
 
 Run `./scripts/test-windows-enrollment-channel.ps1 -ProbeDll $ServiceProbe`
 from the installed test host to verify elevated status, native ACL denial and
-malformed input refusal. On an approved disposable gateway with matching trust,
+malformed input refusal. Add `-ApprovedTrustBundle $ApprovedTrustDirectory`
+on a disposable installed gateway to verify repeat installation and service
+visibility. On an approved disposable gateway with matching trust,
 add `-ApprovedGrantFile $ApprovedOneUseGrantFile` to verify redemption and
 exact replay of the same certificate. The engineering probe separately
 checks the protected state, proof, and signed-assignment binding.
@@ -117,7 +143,8 @@ activation still require field validation.
 Before changing the protected enrollment policy, check the completed
 `--enrollment-status` on the gateway. The site's administrator updates
 `priorCertificateSha256` to that exact certificate fingerprint, retaining the
-approved origin, certificate pins and tenant, facility and gateway. Obtain a
+approved origin, certificate pins and tenant, facility and gateway. Install
+the updated policy with the same approved trust command. Obtain a
 new approved renewal grant for that same fingerprint and deliver it through the
 existing administrator-only command.
 

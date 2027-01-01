@@ -24,6 +24,10 @@ internal sealed record EnrollmentPolicy(string SchemaVersion, string Origin, str
 
 internal sealed class WindowsEnrollmentTrust : IDisposable
 {
+    internal const string PolicyFile = "enrollment-policy.json";
+    internal const string HttpsAuthorityFile = "enrollment-https-authority.cer";
+    internal const string ClientAuthorityFile = "enrollment-client-authority.cer";
+    internal const string HttpsLeafFile = "enrollment-https-leaf.cer";
     private const string ClientAuthentication = "1.3.6.1.5.5.7.3.2";
     private const string ServerAuthentication = "1.3.6.1.5.5.7.3.1";
     private readonly X509Certificate2 httpsAuthority;
@@ -44,19 +48,18 @@ internal sealed class WindowsEnrollmentTrust : IDisposable
 
     internal static WindowsEnrollmentTrust? ReadInstalled()
     {
-        var path = Path.Combine(InstallerStorage.ConfigDirectory, "enrollment-policy.json");
+        var path = Path.Combine(InstallerStorage.ConfigDirectory, PolicyFile);
         InstallerStorage.VerifyConfiguration(path);
         if (!File.Exists(path))
             return null;
-        var policy = JsonSerializer.Deserialize<EnrollmentPolicy>(ReadBounded(path, 4096), WireJson.Options)
-            ?? throw new InvalidDataException("Enrollment trust is missing.");
+        var policy = ReadPolicy(path);
         byte[] Authority(string name)
         {
             var authorityPath = Path.Combine(InstallerStorage.ConfigDirectory, name);
             InstallerStorage.VerifyConfiguration(authorityPath);
             return ReadBounded(authorityPath, 8192);
         }
-        return Create(policy, Authority("enrollment-https-authority.cer"), Authority("enrollment-client-authority.cer"));
+        return Create(policy, Authority(HttpsAuthorityFile), Authority(ClientAuthorityFile));
     }
 
     internal static WindowsEnrollmentTrust Create(EnrollmentPolicy policy, byte[] https, byte[] client)
@@ -69,7 +72,8 @@ internal sealed class WindowsEnrollmentTrust : IDisposable
         try
         {
             clientRoot = X509CertificateLoader.LoadCertificate(client);
-            if (!IsAuthority(httpsRoot) || !IsAuthority(clientRoot) ||
+            if (!httpsRoot.RawData.AsSpan().SequenceEqual(https) || !clientRoot.RawData.AsSpan().SequenceEqual(client) ||
+                !IsAuthority(httpsRoot) || !IsAuthority(clientRoot) ||
                 httpsRoot.PublicKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(clientRoot.PublicKey.ExportSubjectPublicKeyInfo()))
                 throw new CryptographicException("HTTPS and issued credentials require distinct approved CA keys.");
             return new(policy, httpsRoot, clientRoot);
@@ -80,6 +84,24 @@ internal sealed class WindowsEnrollmentTrust : IDisposable
             clientRoot?.Dispose();
             throw;
         }
+    }
+
+    internal static EnrollmentPolicy ReadPolicy(string path) =>
+        JsonSerializer.Deserialize<EnrollmentPolicy>(ReadBounded(path, 4096), WireJson.Options)
+            ?? throw new InvalidDataException("Enrollment trust is missing.");
+
+    internal bool VerifyServerLeaf(byte[] exactCertificate, DateTimeOffset now)
+    {
+        if (WireJson.Sha256(exactCertificate) != Policy.HttpsCertificateSha256)
+            return false;
+        using var certificate = X509CertificateLoader.LoadCertificate(exactCertificate);
+        if (!certificate.RawData.AsSpan().SequenceEqual(exactCertificate) || certificate.HasPrivateKey ||
+            certificate.Extensions.OfType<X509BasicConstraintsExtension>().SingleOrDefault() is not { CertificateAuthority: false } ||
+            !certificate.MatchesHostname(new Uri(Policy.Origin).IdnHost, allowWildcards: false, allowCommonName: false))
+            return false;
+        using var chain = new X509Chain { ChainPolicy = ChainPolicy(httpsAuthority, ServerAuthentication) };
+        chain.ChainPolicy.VerificationTime = now.UtcDateTime;
+        return chain.Build(certificate);
     }
 
     internal HttpClient OpenHttp(X509Certificate2? prior)
@@ -139,9 +161,9 @@ internal sealed class WindowsEnrollmentTrust : IDisposable
         cert.Extensions.OfType<X509KeyUsageExtension>().SingleOrDefault() is { } usage &&
         usage.KeyUsages.HasFlag(X509KeyUsageFlags.KeyCertSign);
 
-    private static byte[] ReadBounded(string path, int limit)
+    internal static byte[] ReadBounded(string path, int limit)
     {
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
         if (file.Length is < 1 || file.Length > limit)
             throw new InvalidDataException("Approved enrollment trust exceeds its bounds.");
         var bytes = new byte[(int)file.Length];

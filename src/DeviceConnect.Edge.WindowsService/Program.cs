@@ -17,6 +17,8 @@ if (!OperatingSystem.IsWindows())
 // The per-machine MSI invokes this single fixed action after service registration.
 if (args is ["--prepare-data"])
     return InstallerStorage.Prepare();
+if (args is ["--install-enrollment-trust", var bundleDirectory])
+    return WindowsEnrollmentTrustInstaller.Install(bundleDirectory);
 if (args is ["--enrollment-status"])
     return await WindowsEnrollmentPipe.RunClientAsync(redeem: false);
 if (args is ["--redeem-enrollment"])

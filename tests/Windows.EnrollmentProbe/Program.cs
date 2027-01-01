@@ -39,6 +39,29 @@ catch (InvalidDataException)
 {
 }
 
+var serverRequest = new CertificateRequest("CN=Windows enrollment test server", otherKey, HashAlgorithmName.SHA256,
+    RSASignaturePadding.Pkcs1);
+var san = new SubjectAlternativeNameBuilder();
+san.AddDnsName("localhost");
+serverRequest.CertificateExtensions.Add(san.Build());
+serverRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+serverRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+using var server = serverRequest.Create(httpsCa, now.AddMinutes(-1), now.AddHours(1), RandomNumberGenerator.GetBytes(16));
+var installPolicy = policy with { HttpsCertificateSha256 = WireJson.Sha256(server.RawData) };
+using var installed = WindowsEnrollmentTrust.Create(installPolicy, httpsCa.RawData, issuer.RawData);
+Require(installed.VerifyServerLeaf(server.RawData, now) && !installed.VerifyServerLeaf(other.RawData, now),
+    "install verifies the exact approved HTTPS leaf");
+using var wrongHost = WindowsEnrollmentTrust.Create(installPolicy with { Origin = "https://other.example.invalid/" },
+    httpsCa.RawData, issuer.RawData);
+Require(!wrongHost.VerifyServerLeaf(server.RawData, now), "install refuses a mismatched hostname with the correct pin");
+var update = installPolicy with { PriorCertificateSha256 = new string('a', 64) };
+Require(WindowsEnrollmentTrustInstaller.CanUpdate(installPolicy, installPolicy) &&
+    WindowsEnrollmentTrustInstaller.CanUpdate(installPolicy, update) &&
+    !WindowsEnrollmentTrustInstaller.CanUpdate(update, installPolicy) &&
+    !WindowsEnrollmentTrustInstaller.CanUpdate(installPolicy, update with { Origin = "https://other.example.invalid/" }) &&
+    !WindowsEnrollmentTrustInstaller.CanUpdate(installPolicy, update with { FacilityId = Guid.NewGuid().ToString("D") }),
+    "only the approved prior certificate selector can change in the installed policy");
+
 var grant = Guid.NewGuid();
 var nonce = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));
 var code = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32));

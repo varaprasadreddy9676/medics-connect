@@ -4,6 +4,7 @@ param(
     [Parameter(Mandatory)]
     [string]$ProbeDll,
     [string]$ApprovedGrantFile,
+    [string]$ApprovedTrustBundle,
     [ValidatePattern('^[a-f0-9]{64}$')]
     [string]$ExpectedActivatedCertificateSha256,
     [DateTimeOffset]$CloudReceiptAfterUtc,
@@ -21,11 +22,23 @@ if ($executable.Name -ine 'DeviceConnect.Edge.WindowsService.exe') {
     throw 'The installed service does not use the expected executable.'
 }
 
+if ($ApprovedTrustBundle) {
+    $bundle = (Resolve-Path -LiteralPath $ApprovedTrustBundle).Path
+    & $executable.FullName --install-enrollment-trust $bundle
+    if ($LASTEXITCODE -ne 0) { throw 'The approved enrollment trust bundle was refused.' }
+    & $executable.FullName --install-enrollment-trust $bundle
+    if ($LASTEXITCODE -ne 0) { throw 'The identical enrollment trust bundle was not safely reusable.' }
+}
+
 $status = & $executable.FullName --enrollment-status
 if ($LASTEXITCODE -ne 0) { throw 'The elevated enrollment status request did not complete.' }
 $initial = $status | ConvertFrom-Json
 if ($initial.stage -notin @('NotConfigured', 'Ready', 'RetrySameGrant', 'Held', 'CertificateReady')) {
     throw 'The service returned an unknown enrollment stage.'
+}
+
+if ($ApprovedTrustBundle -and $initial.stage -eq 'NotConfigured') {
+    throw 'The Windows service did not observe the installed enrollment trust.'
 }
 
 $probe = (Resolve-Path -LiteralPath $ProbeDll).Path
