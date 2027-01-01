@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$PublishedDirectory = (Join-Path $PSScriptRoot '../artifacts/windows/edge-service'),
-    [string]$ProvisioningDirectory
+    [string]$ProvisioningDirectory,
+    [string]$AssignmentAuthorityCertificate
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
@@ -48,6 +49,20 @@ try {
     & (Join-Path $BinaryRoot $serviceExecutable) --prepare-data
     if ($LASTEXITCODE) { throw 'The authorized workstation storage and SCM preparation failed.' }
 
+    if ($ProvisioningDirectory -and $AssignmentAuthorityCertificate) {
+        throw 'Use either the signed assignment directory or a public certificate for graphical first-run.'
+    }
+    if ($AssignmentAuthorityCertificate) {
+        $authority = (Resolve-Path -LiteralPath $AssignmentAuthorityCertificate).Path
+        Assert-OrdinaryItem $authority
+        $target = Join-Path $RuntimeConfig 'assignment-authority.cer'
+        if (Test-Path -LiteralPath $target) { throw 'An existing assignment authority is retained.' }
+        $certificate = [Security.Cryptography.X509Certificates.X509CertificateLoader]::LoadCertificateFromFile($authority)
+        try {
+            [IO.File]::WriteAllBytes($target, $certificate.RawData)
+        }
+        finally { $certificate.Dispose() }
+    }
     if ($ProvisioningDirectory) {
         $config = (Resolve-Path -LiteralPath $ProvisioningDirectory).Path
         if (Get-ChildItem -LiteralPath $RuntimeConfig -Force | Select-Object -First 1) {
@@ -63,6 +78,17 @@ try {
             $permissions.SetOwner([System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
             Set-Acl -LiteralPath $target -AclObject $permissions
         }
+    }
+
+    $authorityPath = Join-Path $RuntimeConfig 'assignment-authority.cer'
+    if (Test-Path -LiteralPath $authorityPath -PathType Leaf) {
+        Assert-OrdinaryItem $authorityPath
+        $authorityAcl = Get-Acl -LiteralPath $authorityPath
+        $authorityAcl.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+        $operatorSid = (Get-LocalGroup -Name $OperatorGroup).SID
+        $authorityAcl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+            $operatorSid, 'Read', 'Allow'))
+        Set-Acl -LiteralPath $authorityPath -AclObject $authorityAcl
     }
 
     if (-not [System.Diagnostics.EventLog]::SourceExists($ServiceName)) {

@@ -9,5 +9,8 @@ public static class LocalMaintenanceContract
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DeviceConnectEdge");
 
     public static string ControlDirectory { get; } = Path.Combine(StorageRoot, "control");
+    public static string ProvisioningDirectory { get; } = Path.Combine(StorageRoot, "provisioning");
+    public static string PendingAssignment { get; } = Path.Combine(ProvisioningDirectory, "pending.zip");
+    public static string AssignmentAuthority { get; } = Path.Combine(StorageRoot, "config", "assignment-authority.cer");
     public static string CoordinationPath { get; } = Path.Combine(ControlDirectory, ControlFileName);
 }

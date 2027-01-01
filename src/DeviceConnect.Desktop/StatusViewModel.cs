@@ -50,6 +50,8 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial string LocalResponse { get; private set; } = Unmeasured;
     [ObservableProperty]
+    public partial string BindingStatus { get; private set; } = "No effective assignment has been verified.";
+    [ObservableProperty]
     public partial string MaintenanceStatus { get; private set; } = "No maintenance request has been recorded.";
     [ObservableProperty]
     public partial string MaintenanceAccess { get; private set; } = "Checking Windows maintenance access.";
@@ -86,6 +88,21 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
                 Apply(capture.Snapshot);
             else
                 ApplyOffline(observation);
+
+            if (latestSnapshot is { EffectiveAssignmentFingerprint.Length: > 0 } effective)
+            {
+                BindingStatus = effective.EffectiveAssignmentFingerprint == "LEGACY_SIGNED_ASSIGNMENT"
+                    ? "Effective binding · Administrator-provisioned signed assignment"
+                    : $"Effective package · {effective.EffectiveAssignmentFingerprint}";
+            }
+            else if (capture is not null)
+            {
+                BindingStatus = "The service has not verified an effective first-run binding.";
+            }
+            else if (BindingStatus.StartsWith("Effective", StringComparison.Ordinal))
+            {
+                BindingStatus = "Last observed " + BindingStatus.ToLowerInvariant();
+            }
 
             ReadMaintenance();
         }
@@ -143,6 +160,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         Configuration = snapshot.ConfigurationState switch
         {
             "BOUND" => "Signed synthetic assignment",
+            "BOUND_JOURNAL_UNAVAILABLE" => "Signed assignment · Journal unavailable",
             "NEEDS_SIGNED_ASSIGNMENT" => "Assignment needed",
             "ASSIGNMENT_REFUSED" => "Assignment refused",
             "ASSIGNMENT_EXPIRED" => "Assignment expired",
@@ -190,6 +208,13 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             ? "Windows reports the service is running. Verify read access or refresh to check local status again."
             : "Capture and delivery measurements will appear when the service responds.";
     }
+
+    [RelayCommand]
+    private void OpenProvisioning() =>
+        new ProvisioningWindow(authorizedOperator, latestSnapshot?.EffectiveAssignmentFingerprint)
+        {
+            Owner = Application.Current.MainWindow
+        }.ShowDialog();
 
     [RelayCommand]
     private void StartService() => Request(ServiceAction.Start);

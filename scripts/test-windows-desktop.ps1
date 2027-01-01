@@ -3,14 +3,15 @@ param(
     [string]$DesktopPath = (Join-Path $env:ProgramFiles 'Device Connect\Desktop\DeviceConnect.Desktop.exe'),
     [switch]$Lifecycle,
     [switch]$DisposableWindowsHost,
-    [switch]$RequireDelegatedRole
+    [switch]$RequireDelegatedRole,
+    [string]$SyntheticProvisioningPackage
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows -or -not [Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
     throw 'Use an interactive Windows x64 session with access to the Device Connect local status reader role.'
 }
-if ($Lifecycle -and -not $DisposableWindowsHost) {
+if (($Lifecycle -or $SyntheticProvisioningPackage) -and -not $DisposableWindowsHost) {
     throw 'Lifecycle verification is restricted to the explicitly selected disposable Windows workstation.'
 }
 if ($RequireDelegatedRole) {
@@ -94,6 +95,32 @@ function Read-ReceiptText {
     finally { $file.Dispose() }
 }
 
+function Select-ProvisioningZip {
+    param([string]$Package)
+
+    Invoke-DesktopButton -Id ChooseProvisioningPackage
+    $path = (Resolve-Path -LiteralPath $Package).Path
+    $ownsWindow = [System.Windows.Automation.PropertyCondition]::new($automation::ProcessIdProperty, $process.Id)
+    $edit = [System.Windows.Automation.PropertyCondition]::new($automation::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Edit)
+    $open = [System.Windows.Automation.PropertyCondition]::new($automation::NameProperty, 'Open')
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        foreach ($window in $root.FindAll($scope::Children, $ownsWindow)) {
+            if ($window.Current.Name -ne 'Open') { continue }
+            $fileField = $window.FindFirst($scope::Descendants, $edit)
+            $openButton = $window.FindFirst($scope::Descendants, $open)
+            if ($fileField -and $openButton) {
+                $fileField.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($path)
+                $openButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 200
+    } while ($watch.Elapsed.TotalSeconds -lt 10)
+    throw 'The graphical package chooser did not expose its file and open controls.'
+}
+
 try {
     Find-DesktopElement -Id ScmStatus -Text 'Local service reachable' | Out-Null
     Invoke-DesktopButton -Id RefreshStatus
@@ -148,6 +175,30 @@ try {
         $process = Start-Process -FilePath $exe -PassThru
         Find-DesktopElement -Id MaintenanceStatus -Text 'local status responded.' | Out-Null
         Write-Host 'The native desktop verified actual Windows start, stop, and restart, including receipt recovery after closing.'
+    }
+
+    if ($SyntheticProvisioningPackage) {
+        Find-DesktopElement -Id AssignmentStatus -Text 'Assignment needed' | Out-Null
+        Invoke-DesktopButton -Id StopService
+        Confirm-MaintenanceDialog
+        Find-DesktopElement -Id MaintenanceStatus -Text 'Windows confirmed that the service stopped.' -TimeoutSeconds 40 | Out-Null
+
+        Invoke-DesktopButton -Id OpenProvisioning
+        Select-ProvisioningZip -Package $SyntheticProvisioningPackage
+        Find-DesktopElement -Id ProvisioningPreview -Text 'Signature verified' | Out-Null
+        Invoke-DesktopButton -Id StageProvisioningPackage
+        Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
+        Invoke-DesktopButton -Id DiscardProvisioningPackage
+        Find-DesktopElement -Id ProvisioningFeedback -Text 'was discarded' | Out-Null
+        Invoke-DesktopButton -Id StageProvisioningPackage
+        Find-DesktopElement -Id ProvisioningFeedback -Text 'Package staged.' | Out-Null
+        Invoke-DesktopButton -Id CloseProvisioning
+
+        Invoke-DesktopButton -Id StartService
+        Find-DesktopElement -Id MaintenanceStatus -Text 'local status responded.' -TimeoutSeconds 40 | Out-Null
+        $sha = (Get-FileHash -LiteralPath $SyntheticProvisioningPackage -Algorithm SHA256).Hash.ToLowerInvariant()
+        Find-DesktopElement -Id EffectiveBinding -Text $sha | Out-Null
+        Write-Host 'Graphical preflight, staging, discard, restaging, and exact service activation passed.'
     }
 
     $process.CloseMainWindow() | Out-Null

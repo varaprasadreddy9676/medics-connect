@@ -16,10 +16,23 @@ public sealed record Assignment(
 
     public static Assignment Read(string directory)
     {
-        using var authority = X509CertificateLoader.LoadCertificate(ReadBounded(directory, "assignment-authority.cer", 8192));
-        var bytes = ReadBounded(directory, "assignment.json", 16_384);
+        return Read(ReadBounded(directory, "assignment-authority.cer", 8192),
+            ReadBounded(directory, "assignment.json", 16_384),
+            ReadBounded(directory, "assignment.p7s", 16_384),
+            ReadBounded(directory, "profile-lock.json", 65_536));
+    }
+
+    public static Assignment Read(ReadOnlySpan<byte> authorityCertificate, byte[] body, byte[] detachedSignature, byte[] profileLock)
+    {
+        if (authorityCertificate.Length is < 1 or > 8192 || body.Length is < 1 or > 16_384 ||
+            detachedSignature.Length is < 1 or > 16_384 || profileLock.Length is < 1 or > 65_536)
+            throw new InvalidDataException("Assignment input crosses size bound.");
+
+        using var authority = X509CertificateLoader.LoadCertificate(authorityCertificate);
+        var bytes = body.ToArray();
+        var lockBytes = profileLock.ToArray();
         var signature = new SignedCms(new ContentInfo(bytes), detached: true);
-        signature.Decode(ReadBounded(directory, "assignment.p7s", 16_384));
+        signature.Decode(detachedSignature.ToArray());
         var now = DateTimeOffset.UtcNow;
         if (signature.SignerInfos.Count != 1 || signature.SignerInfos[0].Certificate is not { } signer ||
             !CryptographicOperations.FixedTimeEquals(signer.GetCertHash(HashAlgorithmName.SHA256),
@@ -36,7 +49,6 @@ public sealed record Assignment(
         var assignment = JsonSerializer.Deserialize<Assignment>(bytes, WireJson.Options)
             ?? throw new InvalidDataException("Assignment body is missing.");
         assignment.Validate(now);
-        var lockBytes = ReadBounded(directory, "profile-lock.json", 65_536);
         if (!MatchesDigest(lockBytes, assignment.ProfileLockSha256))
             throw new CryptographicException("Profile lock is not bound to the assignment.");
         return assignment;

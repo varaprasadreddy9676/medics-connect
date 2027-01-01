@@ -21,4 +21,5 @@ message StatusSnapshot {
   optional int64 available_spool_bytes = 9;
   string last_cloud_receipt_at_utc = 10;
   string issue_code = 11;
+  string effective_assignment_fingerprint = 12;
 }

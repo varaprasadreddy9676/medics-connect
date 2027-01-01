@@ -44,6 +44,8 @@ internal static class InstallerStorage
             CreateProtectedDirectory(DataDirectory, service, FileSystemRights.Modify);
             step = "CONTROL_PATH";
             PrepareControlPath(operators);
+            step = "PROVISIONING";
+            PrepareProvisioning(service, operators);
             step = "SCM";
             // MSI registers an auto-start service before this action. The dev installer
             // keeps it disabled here and sets delayed-auto only after provisioning.
@@ -87,6 +89,25 @@ internal static class InstallerStorage
         }
         RejectReparse(file);
         VerifyPermissions(file.GetAccessControl(), owner: null, writer: null);
+    }
+
+    private static void PrepareProvisioning(SecurityIdentifier service, SecurityIdentifier operators)
+    {
+        var directory = new DirectoryInfo(LocalMaintenanceContract.ProvisioningDirectory);
+        CreateProtectedDirectory(directory.FullName, operators, FileSystemRights.Modify);
+        var security = directory.GetAccessControl();
+        security.SetAccessRule(new FileSystemAccessRule(service, FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None, AccessControlType.Allow));
+        directory.SetAccessControl(security);
+        VerifyProvisioningDirectory();
+    }
+
+    internal static void VerifyProvisioningDirectory()
+    {
+        var operators = (SecurityIdentifier)new NTAccount(Environment.MachineName, LocalMaintenanceContract.OperatorsGroup)
+            .Translate(typeof(SecurityIdentifier));
+        VerifyDirectory(new DirectoryInfo(LocalMaintenanceContract.ProvisioningDirectory), operators);
     }
 
     internal static void VerifyConfiguration(string path)

@@ -5,6 +5,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DeviceConnect.Edge.Core;
 using DeviceConnect.Edge.LocalStatus;
+using DeviceConnect.Workstation;
 using Microsoft.Data.Sqlite;
 
 namespace DeviceConnect.Edge.WindowsService;
@@ -13,6 +14,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
 {
     private readonly object journalAccess = new();
     private EdgeJournal? journal;
+    private volatile string effectiveAssignmentFingerprint = "";
     private volatile string configurationState = "CHECKING";
     private volatile string acquisitionState = "INACTIVE";
     private volatile string cloudState = "UNAVAILABLE";
@@ -23,18 +25,36 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
     protected override async Task ExecuteAsync(CancellationToken shutdown)
     {
         Assignment assignment;
+        SyntheticProvisioningPackage? bootstrap = null;
+        string effectivePath = Path.Combine(InstallerStorage.DataDirectory, "effective-assignment.zip");
         var settings = InstallerStorage.ConfigDirectory;
         try
         {
             foreach (string file in new[] { "assignment-authority.cer", "assignment.json", "assignment.p7s", "profile-lock.json" })
                 InstallerStorage.VerifyConfiguration(Path.Combine(settings, file));
-            assignment = Assignment.Read(settings);
-            configurationState = "BOUND";
-        }
-        catch (FileNotFoundException) when (!File.Exists(Path.Combine(settings, "assignment.json")))
-        {
-            configurationState = "NEEDS_SIGNED_ASSIGNMENT";
-            return;
+            if (File.Exists(effectivePath))
+            {
+                InstallerStorage.VerifyEvidence(effectivePath);
+                var effective = SyntheticProvisioningPackage.Read(effectivePath);
+                assignment = effective.Assignment;
+                effectiveAssignmentFingerprint = effective.Fingerprint;
+            }
+            else if (File.Exists(Path.Combine(settings, "assignment.json")))
+            {
+                assignment = Assignment.Read(settings);
+                effectiveAssignmentFingerprint = "LEGACY_SIGNED_ASSIGNMENT";
+            }
+            else if (File.Exists(LocalMaintenanceContract.PendingAssignment))
+            {
+                InstallerStorage.VerifyProvisioningDirectory();
+                bootstrap = SyntheticProvisioningPackage.Read(LocalMaintenanceContract.PendingAssignment);
+                assignment = bootstrap.Assignment;
+            }
+            else
+            {
+                configurationState = "NEEDS_SIGNED_ASSIGNMENT";
+                return;
+            }
         }
         catch (Exception error) when (error is CryptographicException or IOException or JsonException
             or ArgumentException or UnauthorizedAccessException or InvalidOperationException)
@@ -66,10 +86,29 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
         catch (Exception error) when (error is CryptographicException or IOException or UnauthorizedAccessException or SqliteException)
         {
             acquisitionIssue = "JOURNAL_UNAVAILABLE";
+            configurationState = effectiveAssignmentFingerprint.Length > 0
+                ? "BOUND_JOURNAL_UNAVAILABLE" : "ASSIGNMENT_REFUSED";
             logger.LogWarning("The encrypted journal is unavailable.");
             return;
         }
 
+        if (bootstrap is not null)
+        {
+            try
+            {
+                bootstrap.SaveAtomically(effectivePath, overwrite: false);
+                effectiveAssignmentFingerprint = bootstrap.Fingerprint;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                active.Dispose();
+                configurationState = "ASSIGNMENT_REFUSED";
+                logger.LogWarning("The synthetic assignment could not be activated.");
+                return;
+            }
+        }
+
+        configurationState = "BOUND";
         lock (journalAccess)
             journal = active;
 
@@ -242,6 +281,7 @@ internal sealed class WindowsEdgeWorker(ILogger<WindowsEdgeWorker> logger) : Bac
             SampledAtUtc = DateTimeOffset.UtcNow.ToString("O"),
             ServiceVersion = typeof(WindowsEdgeWorker).Assembly.GetName().Version?.ToString() ?? "UNKNOWN",
             ConfigurationState = configurationState,
+            EffectiveAssignmentFingerprint = effectiveAssignmentFingerprint,
             AcquisitionState = acquisitionState,
             CloudState = cloudState,
             IssueCode = measurements?.LastErrorCode ?? FirstIssue()

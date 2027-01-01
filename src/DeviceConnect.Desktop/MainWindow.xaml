@@ -58,6 +58,10 @@
                         <TextBlock Text="{Binding Configuration}" Style="{StaticResource Metric}" AutomationProperties.AutomationId="AssignmentStatus" />
                         <TextBlock Text="Device connection" Style="{StaticResource Label}" Margin="0,14,0,0" />
                         <TextBlock Text="{Binding Acquisition}" Style="{StaticResource Metric}" />
+                    <TextBlock Text="{Binding BindingStatus}" Style="{StaticResource Label}" Margin="0,12,0,0"
+                               AutomationProperties.AutomationId="EffectiveBinding" />
+                    <Button Content="First-run _setup" HorizontalAlignment="Left" Margin="0,10,0,0"
+                            Command="{Binding OpenProvisioningCommand}" AutomationProperties.AutomationId="OpenProvisioning" />
                     </StackPanel>
                 </Border>
                 <Border Grid.Column="2" Style="{StaticResource Panel}">
