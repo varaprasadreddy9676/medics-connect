@@ -1,0 +1,47 @@
+# Encrypted edge spool sizing
+
+Run the bounded synthetic probe on the proposed edge hardware. It uses the
+same encrypted SQLite V1 journal and capture API as the edge and retains all
+measured frames as pending. It creates and removes its own private temporary
+directory. The probe uses no real assignment, credentials, device or cloud.
+
+```sh
+dotnet restore --locked-mode ops/scale/Edge.Spool.Probe
+dotnet run --no-restore --project ops/scale/Edge.Spool.Probe -- --self-check
+dotnet run --no-restore --project ops/scale/Edge.Spool.Probe -- \
+  --synthetic 500 4 1 72 35 0 > /tmp/dc-edge-spool-72h.json
+```
+
+The last six arguments are records per batch, batch count, records per second,
+offline hours, headroom percentage and separately budgeted artifact bytes.
+Choose a conservative rate for the intended assignment. The example projects
+one record per second over 72 hours with 35% headroom and no provisioned
+artifact reserve. Batches accept 100–5,000 records and 3–10 batches. Other
+bounds are enforced before opening the journal.
+
+The report records observed database, WAL and shared-memory file lengths before
+and after a passive checkpoint and samples those files after each synthetic
+capture. A diagnostics connection keeps the WAL observable. The journal
+acknowledges each exact frame, and the probe checks pending record and byte
+counts after each batch and after reopen. It verifies the first original and
+its stable raw ID on exact replay.
+
+The projection takes the largest checkpointed database growth per record from
+any observed batch. It applies that ratio to the requested offline window,
+adds the baseline and separately observed WAL and shared-memory maxima, and
+then adds the requested headroom. The optional artifact allowance is added
+after the journal calculation and shown separately. File lengths are measured
+logical bytes. Backend artifacts, filesystem allocation, host reserve,
+long-running WAL behavior, multiple lanes, incident accumulation and physical
+72-hour endurance are outside this measurement. Use actual measurements with
+the intended workload and hardware before setting site limits.
+
+## Executed macOS subset
+
+On macOS ARM64, the probe acknowledged all 2,000 synthetic records, then
+reopened the journal and verified the original record and its exact replay.
+The largest observed database growth was 1,212.416 bytes per record. Peak WAL
+and shared-memory file lengths were 4,148,872 and 32,768 bytes respectively.
+At one record per second, a 72-hour window and 35% headroom, the example
+projects 429,949,117 bytes for 259,200 records. Its separate artifact reserve
+is zero. The `spool-sizing` workflow runs the same measurement on Windows.

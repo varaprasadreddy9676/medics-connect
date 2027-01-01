@@ -5,7 +5,10 @@ issued synthetic mTLS identities and isolated PostgreSQL tenant and device
 lanes. Its configured target is 100 gateways, 1,000 devices and five tenants,
 with 100 completed small writes per second over 30 minutes and a 300/s
 60-second burst. It also supports a controlled 24-hour ingress run. This
-profile measures the ingress and indexed receipt lookup subset.
+profile measures the ingress and indexed receipt lookup subset. The
+`scale-reference` hosted workflow runs that exact 30-minute ingress window
+and burst. It saves the client timing report and independently reconciles
+raw records, receipts and parse jobs in the disposable database.
 
 On a disposable authorized Linux reference host with Docker, prepare a fresh
 workspace and leave the reference stack's loopback port 8443 available.

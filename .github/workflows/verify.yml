@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, rollout-history, history-restore, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -312,6 +312,34 @@ jobs:
           if test -f .dev/compose.env; then
             ./ops/compose.sh down --volumes --remove-orphans
           fi
+  windows-spool-sizing:
+    name: Windows encrypted edge spool measurement
+    if: inputs.selection == 'spool-sizing'
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Measure the actual synthetic encrypted Windows journal
+        shell: pwsh
+        run: |
+          dotnet build ops/scale/Edge.Spool.Probe -c Release -p:RestoreLockedMode=true
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet ops/scale/Edge.Spool.Probe/bin/Release/net10.0/Edge.Spool.Probe.dll --self-check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet ops/scale/Edge.Spool.Probe/bin/Release/net10.0/Edge.Spool.Probe.dll --synthetic 500 4 1 72 35 0 `
+            > (Join-Path $env:RUNNER_TEMP 'device-connect-edge-spool.json')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: device-connect-windows-edge-spool
+          path: ${{ runner.temp }}/device-connect-edge-spool.json
+          if-no-files-found: error
+          retention-days: 14
   windows-desktop-first-run:
     if: inputs.selection == 'windows-desktop-first-run'
     uses: ./.github/workflows/windows-desktop-first-run.yml
