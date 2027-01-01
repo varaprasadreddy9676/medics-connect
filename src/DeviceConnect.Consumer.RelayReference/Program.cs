@@ -33,6 +33,8 @@ try
     var store = new ReceiverStore(options, signer);
     var builder = WebApplication.CreateBuilder([]);
     builder.Logging.ClearProviders();
+    if (options.WorkspaceOrigin is not null)
+        ReceiverWorkspace.AddServices(builder.Services);
     builder.Services.AddRequestTimeouts(request => request.DefaultPolicy = new() { Timeout = TimeSpan.FromSeconds(10) });
     builder.WebHost.ConfigureKestrel(server =>
     {
@@ -124,6 +126,8 @@ try
         var receipt = store.CommitApplication();
         return receipt is null ? Results.Conflict() : Results.NoContent();
     });
+    if (options.WorkspaceOrigin is not null)
+        ReceiverWorkspace.Map(app, options, store);
     await app.RunAsync();
     return 0;
 }

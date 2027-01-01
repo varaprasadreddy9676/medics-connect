@@ -172,6 +172,7 @@ target_ip = "172.29.246.10"
     "relayCertificateSha256": target_client_pin, "operatorCertificateSha256": sha(cert_der(operator_client[1])),
     "targetSignerSha256": signer_pin, "relayCloudKeySha256": public_key_sha(cloud_client[1]),
     "stateDirectory": "/data", "listenAddress": target_ip, "port": 8467, "expiresAtUtc": expiry,
+    "workspaceOrigin": "https://relay-fixture-receiver:8467/",
 }))
 (operator / "operator.json").write_bytes(encode({
     "schemaVersion": "2.0", "syntheticOnly": True, "eventId": ids["event"], "address": target_ip,
@@ -208,7 +209,7 @@ migrations = repo / "src/DeviceConnect.Infrastructure.Postgres/Migrations"
 migration_names = (
     "001_ingress.sql", "002_parse.sql", "003_review.sql", "005_issuance.sql", "006_artifacts.sql", "007_ownership.sql",
     "009_capture_commands.sql", "010_v2_parsing.sql", "012_capture_policy.sql", "014_canonical_capture.sql",
-    "015_relay_handoff.sql", "017_relay_application_receipt.sql",
+    "015_relay_handoff.sql", "017_relay_application_receipt.sql", "019_relay_receipt_skew.sql",
 )
 complete = ["".join(f"CREATE ROLE {role} NOLOGIN NOBYPASSRLS;\n" for role in
                     ("dc_ingress", "dc_control", "dc_worker", "dc_artifact_worker"))]

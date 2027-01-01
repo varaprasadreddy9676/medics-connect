@@ -121,6 +121,36 @@ internal sealed class ReceiverStore
         return exact;
     }
 
+    internal ReceiverWorkspaceSnapshot ReadWorkspace()
+    {
+        using var db = Open();
+        using var query = Command(db, null, """
+            SELECT t.representation,a.receipt_id,a.receipt_digest,a.signed_receipt,a.representation
+            FROM transit t LEFT JOIN application a USING (event_id) WHERE t.event_id=$event
+            """, ("$event", options.EventId.ToString("D")));
+        using var row = query.ExecuteReader();
+        if (!row.Read())
+            return new(null, null);
+        var body = (byte[])row[0];
+        if (WireJson.Sha256(body) != options.RepresentationSha256)
+            throw new InvalidDataException("The staged workspace representation failed integrity verification.");
+        var representation = JsonSerializer.Deserialize<CanonicalCaptureV2>(body, WireJson.Options);
+        if (representation is not { Panel.Observations: not null } || representation.ResultId != options.ResultId)
+            throw new InvalidDataException("The workspace representation is outside the configured result.");
+        if (row.IsDBNull(1))
+            return new(representation, null);
+
+        var exact = (byte[])row[3];
+        var receiptId = row.GetString(1);
+        if (WireJson.Sha256(exact) != row.GetString(2) || !body.AsSpan().SequenceEqual((byte[])row[4]) ||
+            RelayTargetReceiptSubmissionV2.Decode(exact)?.DecodeParts() is not { } parts ||
+            JsonSerializer.Deserialize<RelayTargetReceiptV2>(parts.Body, WireJson.Options) is not { } receipt ||
+            receipt.ApplicationReceiptId.ToString("D") != receiptId || receipt.EventId != options.EventId ||
+            receipt.ResultId != options.ResultId || receipt.RepresentationSha256 != options.RepresentationSha256)
+            throw new InvalidDataException("The workspace application evidence failed integrity verification.");
+        return new(representation, receiptId);
+    }
+
     internal byte[]? ReadReceipt()
     {
         using var db = Open();
@@ -190,3 +220,5 @@ internal sealed class ReceiverStore
         return command;
     }
 }
+
+internal sealed record ReceiverWorkspaceSnapshot(CanonicalCaptureV2? Representation, string? ReceiptId);

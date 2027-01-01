@@ -4,6 +4,14 @@ set +x
 cd "$(dirname "$0")/.."
 umask 077
 
+browser=false
+if [[ $# == 1 && $1 == --browser ]]; then
+    browser=true
+elif (($#)); then
+    printf 'Usage: %s [--browser]\n' "$0" >&2
+    exit 2
+fi
+
 if [[ "$(uname -s)" != Linux || "$(id -u)" == 0 ]]; then
     printf '%s\n' 'Run the private relay reference probe on a disposable non-root Linux Docker host.' >&2
     exit 2
@@ -21,12 +29,16 @@ project=${project,,}
 export DC_RELAY_FIXTURE_DIR="$scratch" DC_RELAY_FIXTURE_REPO="$PWD"
 export DC_RELAY_FIXTURE_UID=$(id -u) DC_RELAY_FIXTURE_GID=$(id -g)
 compose=(docker compose -p "$project" -f ops/compose.relay-reference.yaml)
+browser_image="$project-private-browser"
 step=prepare
 
 cleanup() {
     local result=$?
     trap - EXIT
     timeout 25 "${compose[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
+    if "$browser"; then
+        docker image rm "$browser_image" >/dev/null 2>&1 || true
+    fi
     rm -rf -- "$scratch"
     if (( result != 0 )); then
         printf 'Relay reference failed during %s (exit %s).\n' "$step" "$result" >&2
@@ -37,6 +49,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+if "$browser"; then
+    step=browser-image
+    timeout 300 docker build -t "$browser_image" -f ops/relay-reference/Browser.Dockerfile .
+fi
+step=prepare
 timeout 60 python3 ops/relay-reference/prepare.py "$scratch"
 step=database
 timeout 120 "${compose[@]}" up -d --wait --wait-timeout 60 relay-fixture-postgres
@@ -106,7 +123,17 @@ timeout 15 docker run --rm --network "container:$cloud" --cap-drop ALL --securit
 
 step=application-commit
 timeout 20 "${compose[@]}" kill -s SIGKILL relay-fixture-runner
-timeout 15 "${operator[@]}" --save /operator
+if "$browser"; then
+    timeout 90 docker run --rm --network "$target_network" --init --read-only --tmpfs /tmp:rw,nosuid,nodev \
+        --shm-size 256m --cap-drop ALL --security-opt no-new-privileges --user "$DC_RELAY_FIXTURE_UID:$DC_RELAY_FIXTURE_GID" \
+        --mount "type=bind,src=$scratch/operator,dst=/operator,readonly" \
+        --entrypoint /bin/sh "$browser_image" -eu -c '
+            openssl x509 -inform DER -in /operator/site-ca.cer -out /tmp/relay-site-ca.pem
+            NODE_EXTRA_CA_CERTS=/tmp/relay-site-ca.pem node relay-receiver.mjs /operator
+        '
+else
+    timeout 15 "${operator[@]}" --save /operator
+fi
 wait_for_sqlite committed
 [[ "$(timeout 10 "${db[@]}" -c 'SELECT count(*) FROM dc.relay_application_receipt')" == "0" ]]
 

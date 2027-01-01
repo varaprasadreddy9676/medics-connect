@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, scale-smoke, remaining]
+        options: [all, contracts, edge, windows, reference, load, build-02-reference, build-02-artifacts, build-03-web, windows-enrollment, build-04-relay, build-04-receiver-web, scale-smoke, remaining]
 permissions:
   contents: read
 jobs:
@@ -226,7 +226,7 @@ jobs:
           ./scripts/test-artifact-reference.sh
   relay-reference:
     name: Build 04 private relay and receiving application
-    if: inputs.selection == 'build-04-relay'
+    if: inputs.selection == 'build-04-relay' || inputs.selection == 'build-04-receiver-web'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -234,7 +234,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify the actual isolated private target and durable application receipt
-        run: ./scripts/test-relay-reference.sh
+        env:
+          RELAY_PHASE_SELECTION: ${{ inputs.selection }}
+        run: |
+          if [[ "$RELAY_PHASE_SELECTION" == build-04-receiver-web ]]; then
+            ./scripts/test-relay-reference.sh --browser
+          else
+            ./scripts/test-relay-reference.sh
+          fi
   scale-smoke:
     name: Multi-tenant synthetic ingress scale subset
     if: inputs.selection == 'scale-smoke'
