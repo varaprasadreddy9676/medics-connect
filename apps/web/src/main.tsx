@@ -127,7 +127,8 @@ function Workbench({ auth, config }: Loaded) {
           <h1 tabIndex={-1} ref={heading}>{active?.label ?? 'Access unavailable'}</h1>
           {!active && <Alert severity="info">Your account has no grants for the available workspace views.</Alert>}
           <Suspense fallback={<Stack role="status" direction="row" spacing={2}><CircularProgress size={20} /> <span>Loading view</span></Stack>}>
-            {active?.key === 'operations' && <Overview api={api} maxPendingAgeSeconds={config.maxPendingAgeSeconds} />}
+            {active?.key === 'operations' && <Overview api={api} maxPendingAgeSeconds={config.maxPendingAgeSeconds}
+              directDeliveryExpected={config.directDeliveryStatus} />}
             {active?.key === 'review' && <Review api={api} canApprove={availableScopes.has('technical:approve')} />}
             {active?.key === 'capture-review' && <CaptureReview api={api} canApprove={availableScopes.has('technical:approve')} />}
             {active?.key === 'his-capture' && <HisCapture key={hisCaptureScope} api={api} scope={hisCaptureScope}

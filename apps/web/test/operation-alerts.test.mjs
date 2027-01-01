@@ -35,3 +35,15 @@ test('surfaces operational failures and uncertainty only from available counts',
   data.relayOutcomes.availability = 'AVAILABLE'
   assert.equal(operationAlerts(data).at(-1).id, 'relay-rejected')
 })
+
+test('direct transport acceptance does not imply application confirmation or rejection', () => {
+  const data = snapshot()
+  data.directDelivery = { availability: 'AVAILABLE', counts: [{ state: 'TRANSPORT_ACCEPTED', count: 4 }] }
+  assert.deepEqual(operationAlerts(data), [])
+  data.directDelivery.counts.push({ state: 'UNCERTAIN', count: 2 }, { state: 'APPLICATION_REJECTED', count: 1 })
+  assert.deepEqual(operationAlerts(data).map(({ id, count }) => [id, count]), [
+    ['direct-delivery-uncertain', 2], ['direct-delivery-rejected', 1],
+  ])
+  data.directDelivery.availability = 'LIMIT_EXCEEDED'
+  assert.deepEqual(operationAlerts(data), [])
+})

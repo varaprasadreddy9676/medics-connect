@@ -23,7 +23,7 @@ Expect(operations, 200);
 var health = operations.Payload!.Value;
 if (health.GetProperty("acquisition").GetProperty("lastReceiptAtUtc").ValueKind != JsonValueKind.String)
     throw new InvalidOperationException("V1 acquisition evidence is unavailable.");
-foreach (var group in new[] { "captureCommands", "capturePolicy", "relayOutcomes" })
+foreach (var group in new[] { "captureCommands", "capturePolicy", "relayOutcomes", "directDelivery" })
 {
     var optional = health.GetProperty(group);
     if (optional.GetProperty("availability").GetString() != "UNAVAILABLE" || optional.GetProperty("counts").GetArrayLength() != 0)

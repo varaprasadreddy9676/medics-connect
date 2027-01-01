@@ -48,6 +48,17 @@ internal sealed partial class ReviewStore
         // Serialize cursor allocation and commits within one destination. Rollback leaves no hole.
         var route = $"capture-cursor:{principal.Tenant:D}:{principal.Facility:D}:{destination:D}";
         await Execute(tx, "SELECT pg_advisory_xact_lock(hashtextextended(@route,0))", ct, ("route", route));
+        var directEnabled = Environment.GetEnvironmentVariable("DC_CAPTURE_DIRECT_ENABLED") == "1";
+        // Older relay-only schemas have no capture_transport column. An installed direct
+        // destination still requires its enabled delivery profile even when the flag is off.
+        var captureTransport = (await Rows(tx, """
+            SELECT COALESCE(to_jsonb(d)->>'capture_transport','PRIVATE_RELAY')
+            FROM dc.destination d
+            WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination AND enabled
+            """, row => row.GetString(0), ct, Scope(principal, ("destination", destination)))).SingleOrDefault();
+        if (captureTransport is not ("PRIVATE_RELAY" or "DIRECT") || (captureTransport == "DIRECT" && !directEnabled))
+            throw new CaptureDirectRouteUnavailableException();
+
         await Execute(tx, """
             INSERT INTO dc.capture_result_revision (tenant_id,facility_id,result_id,revision,raw_id,evaluation_id,
                 destination_id,representation,representation_sha256)
@@ -55,18 +66,8 @@ internal sealed partial class ReviewStore
             """, ct, Scope(principal, ("result", result), ("raw", input.RawId), ("evaluation", outcome.EvaluationId),
                 ("destination", destination), ("body", bytes), ("digest", WireJson.Sha256(bytes))));
         var eventId = Guid.NewGuid();
-        var directEnabled = Environment.GetEnvironmentVariable("DC_CAPTURE_DIRECT_ENABLED") == "1";
-        var captureTransport = directEnabled
-            ? (await Rows(tx, """
-                SELECT capture_transport FROM dc.destination
-                WHERE tenant_id=@tenant AND facility_id=@facility AND destination_id=@destination
-                """, row => row.GetString(0), ct, Scope(principal, ("destination", destination))))
-                .SingleOrDefault()
-            : "PRIVATE_RELAY";
-        if (captureTransport is not ("PRIVATE_RELAY" or "DIRECT"))
-            throw new CaptureDirectRouteUnavailableException();
 
-        if (directEnabled && captureTransport == "DIRECT")
+        if (captureTransport == "DIRECT")
         {
             var directRoutes = await Rows(tx, """
                 SELECT route_id FROM dc.capture_direct_route

@@ -1486,7 +1486,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Facility-scoped redacted queue, hold, delivery and receipt metrics"
+            "description": "Facility-scoped redacted queue, hold, delivery and receipt metrics. The directDelivery group reports available exact counts, unavailable source access, or a limit exceeded at more than 10000 scoped rows."
           },
           "401": {
             "description": "Identity required"

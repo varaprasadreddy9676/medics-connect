@@ -480,4 +480,12 @@ The preflight verifies the local grant and matches the active route, destination
 origin and key ID in the scoped database. The live synthetic site capture must
 still prove receiver TLS, application commit and receipt. Use the
 [direct reconciliation check](../build-04/DIRECT_RECEIVING_WORKSPACE.md#reconcile-direct-delivery-in-the-operator-console)
-for that receipt.
+for that receipt. Operations shows scoped direct delivery counts and alerts on
+uncertainty, stopped delivery and signed rejections. The count is reported
+as unavailable if the relevant schema or read permission is missing, and as
+over the summary limit when there are more than 10,000 scoped events.
+
+If the direct destination is configured while the direct Control feature is
+disabled, technical approval returns `CAPTURE_DIRECT_ROUTE_UNAVAILABLE` and
+the approval transaction rolls back. Reconcile the selected deployment and
+route configuration before attempting approval again.

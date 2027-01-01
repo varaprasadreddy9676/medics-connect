@@ -61,6 +61,7 @@ export type FacilityHealth = {
   captureCommands?: OperationsCountGroup
   capturePolicy?: OperationsCountGroup
   relayOutcomes?: OperationsCountGroup
+  directDelivery?: OperationsCountGroup
 }
 
 export type ReviewSummary = { reviewId: string; state: string; reason: string | null; expectedVersion: number }

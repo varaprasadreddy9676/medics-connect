@@ -68,6 +68,11 @@ internal sealed partial class ReviewStore
                 ("dc.relay_handoff", "tenant_id facility_id route_id destination_id event_id handoff_id grant_epoch relay_id"),
                 ("dc.relay_application_receipt", "tenant_id facility_id route_id destination_id event_id handoff_id grant_epoch relay_id outcome")], ct);
 
+        var directDelivery = await ScopedCountsAsync(tx, p, """
+            SELECT state FROM dc.capture_direct_delivery
+            WHERE tenant_id=@tenant AND facility_id=@facility LIMIT 10001
+            """, [("dc.capture_direct_delivery", "tenant_id facility_id state")], ct);
+
         var observedAt = await ServerTimeAsync(tx, ct);
         var oldestAge = ingest.Oldest is { } oldest
             ? (long?)Math.Max(0, (DateTimeOffset.ParseExact(observedAt, WireJson.UtcFormat,
@@ -78,7 +83,7 @@ internal sealed partial class ReviewStore
             facilityId = p.Facility, observedAtUtc = observedAt,
             acquisition = new { ingest.Pending, ingest.Leased, ingest.Held, oldestPendingAgeSeconds = oldestAge,
                 lastReceiptAtUtc = ingest.LastReceipt is { } receipt ? WireJson.Utc(receipt) : null },
-            delivery, holdCodes, captureCommands, capturePolicy, relayOutcomes
+            delivery, holdCodes, captureCommands, capturePolicy, relayOutcomes, directDelivery
         });
     }
 

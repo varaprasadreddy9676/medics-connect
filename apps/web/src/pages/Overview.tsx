@@ -6,7 +6,11 @@ import { operationAlerts } from './operationAlerts'
 
 const numbers = new Intl.NumberFormat()
 
-export default function Overview({ api, maxPendingAgeSeconds }: { api: Api; maxPendingAgeSeconds?: number }) {
+export default function Overview({ api, maxPendingAgeSeconds, directDeliveryExpected }: {
+  api: Api
+  maxPendingAgeSeconds?: number
+  directDeliveryExpected?: boolean
+}) {
   const health = useQuery({
     queryKey: ['facility-health'],
     queryFn: ({ signal }) => api<FacilityHealth>('/api/v1/operations/health', { signal }),
@@ -59,6 +63,8 @@ export default function Overview({ api, maxPendingAgeSeconds }: { api: Api; maxP
         <CountSection title="V2 capture commands" group={snapshot.captureCommands} empty="No active commands or uncertain outcomes recorded." />
         <CountSection title="V2 capture policy" group={snapshot.capturePolicy} empty="No capture holds or pending reviews recorded." />
         <CountSection title="Relay outcomes" group={snapshot.relayOutcomes} empty="No events on enabled relay routes." />
+        {(directDeliveryExpected || (snapshot.directDelivery && snapshot.directDelivery.availability !== 'UNAVAILABLE')) &&
+          <CountSection title="Direct HIS delivery" group={snapshot.directDelivery} empty="No direct deliveries recorded." />}
       </div>
     </>}
   </>
