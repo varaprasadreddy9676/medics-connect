@@ -571,3 +571,33 @@ SHA-256 checksums with the selected route's checked-in manifest. It reports
 missing or mismatched migration names. This check does not apply migrations
 or start containers. Add live enrollment, Windows acquisition, independent
 HIS receipt and recovery evidence during site acceptance.
+
+
+### Compare an approved receipt after a database restore
+
+Before the approved recovery point, prepare a protected JSON selector for
+one confirmed synthetic capture from the selected site. Supply the canonical
+`tenantId`, `facilityId`, `routeId` and `eventId` UUIDs from that test record.
+Save the source evidence after the HIS has recorded its signed application
+receipt.
+
+```bash
+python3 -B ops/production/verify-pilot.py --route relay   --site-env /etc/device-connect/site.env --pg-service dc-maintenance   --event-scope /protected/rehearsal-event.json   --export-evidence /protected/original-receipt-evidence.json
+```
+
+After restoring into the isolated recovery environment, configure a distinct
+approved libpq service for the restored database. Use the same selector and
+saved reference file. Keep outbound delivery blocked during reconciliation.
+
+```bash
+python3 -B ops/production/verify-pilot.py --route relay   --site-env /etc/device-connect/site.env --pg-service dc-isolated-restore   --event-scope /protected/rehearsal-event.json   --compare-evidence /protected/original-receipt-evidence.json
+```
+
+Use `--route direct` for the direct HIS path. Both reads check the migration
+ledger first. The selected event check compares the original capture and
+receipt UUIDs, profile and representation digests, and fingerprints of the
+signed application evidence. The relay check also ties the receipt to the
+durable handoff. Retain the protected report with the independent HIS
+evidence and recovery timings. The result covers the selected confirmed
+capture. Continue the site's separate pending-work and backup review before
+authorizing any replay.

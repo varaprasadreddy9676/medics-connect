@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from uuid import UUID
 import re
 import subprocess
 import sys
@@ -87,6 +88,52 @@ def check_migrations(args):
     print(f"PASS all {len(expected)} required migrations match the installed checksum ledger.")
 
 
+def check_restore_evidence(args):
+    names = ("tenantId", "facilityId", "routeId", "eventId")
+    with args.event_scope.open("rb") as stream:
+        data = stream.read(4097)
+    if len(data) > 4096:
+        raise CheckFailed("The event selector exceeds its allowed size.")
+    selector = json.loads(data)
+    identities = {}
+    for name in names:
+        value = selector[name]
+        parsed = UUID(value)
+        if not parsed.int or str(parsed) != value:
+            raise CheckFailed("Use canonical, nonzero UUIDs in the approved event selector.")
+        identities[name] = value
+
+    variables = {"tenant": identities["tenantId"], "facility": identities["facilityId"],
+                 "route": identities["routeId"], "event": identities["eventId"],
+                 "route_kind": args.route, "direct": "on" if args.route == "direct" else "off"}
+    command = ["psql", "-X", "--no-password", "--quiet", "--tuples-only", "--no-align", "-v", "ON_ERROR_STOP=1"]
+    for name, value in variables.items():
+        command += ["-v", f"{name}={value}"]
+    command += [f"service={args.pg_service} sslmode=verify-full", "--file", str(HERE / "pilot-restore-evidence.sql")]
+    output = run(command, "Could not read the selected capture and application receipt evidence.",
+                 env={**os.environ, "PGCONNECT_TIMEOUT": "5"})
+    if not output.strip() or len(output) > 8192:
+        raise CheckFailed("The selected scope does not contain one exact confirmed application receipt.")
+    evidence = json.loads(output)
+    if (any(evidence[name] != value for name, value in identities.items()) or evidence["route"] != args.route or
+            evidence["outcome"] != "APPLICATION_CONFIRMED"):
+        raise CheckFailed("The recovered evidence does not match the selected event and route.")
+    if args.export_evidence:
+        fd = os.open(args.export_evidence, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as record:
+            json.dump(evidence, record, indent=2, sort_keys=True)
+            record.write("\n")
+            record.flush()
+            os.fsync(record.fileno())
+        print("PASS saved the selected capture and receipt digests to a new protected file.")
+    else:
+        with args.compare_evidence.open("rb") as original:
+            reference = original.read(8193)
+        if len(reference) > 8192 or json.loads(reference) != evidence:
+            raise CheckFailed("The restored event or receipt evidence differs from the saved reference.")
+        print("PASS the selected restored capture and exact application receipt match the saved reference.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route", required=True, choices=("direct", "relay"))
@@ -94,14 +141,22 @@ def main():
     parser.add_argument("--enrollment", action="store_true", help="Verify the optional enrollment deployment overlay.")
     parser.add_argument("--pg-service", help="Read the live checksum ledger using this approved libpq service.")
     parser.add_argument("--compose-executable", help="Use an installed standalone Compose executable.")
+    parser.add_argument("--event-scope", type=Path, help="Protected JSON selector for one approved capture event.")
+    evidence = parser.add_mutually_exclusive_group()
+    evidence.add_argument("--export-evidence", type=Path, help="Write original capture and receipt digests to a new private file.")
+    evidence.add_argument("--compare-evidence", type=Path, help="Compare restored evidence against the original private file.")
     args = parser.parse_args()
+    if bool(args.event_scope) != bool(args.export_evidence or args.compare_evidence) or (args.event_scope and not args.pg_service):
+        parser.error("Evidence comparison requires --pg-service, --event-scope, and one evidence output or comparison file.")
     try:
         check_deployment(args)
         if args.pg_service:
             check_migrations(args)
+        if args.event_scope:
+            check_restore_evidence(args)
     except CheckFailed as error:
         parser.exit(1, f"Pilot preflight refused. {error}\n")
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OSError, AttributeError):
         parser.exit(1, "Pilot preflight refused. Unexpected deployment or migration data.\n")
 
 
