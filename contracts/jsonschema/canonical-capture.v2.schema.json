@@ -1,0 +1,430 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Device Connect V2 canonical reference capture",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "resultId",
+    "revision",
+    "recordType",
+    "context",
+    "panel",
+    "source",
+    "decision"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "resultId": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "revision": {
+      "const": 1
+    },
+    "recordType": {
+      "const": "SYNTHETIC_CAPTURE"
+    },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contextId",
+        "issuanceId",
+        "revision",
+        "sourceRevision",
+        "sourceEvidenceSha256",
+        "identifier",
+        "subject"
+      ],
+      "properties": {
+        "contextId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "issuanceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "sourceRevision": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,18}$"
+        },
+        "sourceEvidenceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "identifier": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "issuer",
+            "type",
+            "value"
+          ],
+          "properties": {
+            "issuer": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "type": {
+              "enum": [
+                "ORDER",
+                "ACCESSION",
+                "SPECIMEN",
+                "ENCOUNTER",
+                "PATIENT",
+                "CAPTURE"
+              ]
+            },
+            "value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        },
+        "subject": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "issuer",
+                "type",
+                "value"
+              ],
+              "properties": {
+                "issuer": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "type": {
+                  "const": "PATIENT"
+                },
+                "value": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "panel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "observations"
+      ],
+      "properties": {
+        "code": {
+          "const": "REFERENCE_CAPTURE"
+        },
+        "observations": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "position",
+              "sourceField",
+              "laterality",
+              "type",
+              "valueOriginal",
+              "valueDecimal",
+              "decimalScale",
+              "unitOriginal",
+              "unitProfileDeclared"
+            ],
+            "properties": {
+              "position": {
+                "enum": [
+                  1,
+                  2
+                ]
+              },
+              "sourceField": {
+                "enum": [
+                  "R",
+                  "L"
+                ]
+              },
+              "laterality": {
+                "enum": [
+                  "RIGHT",
+                  "LEFT"
+                ]
+              },
+              "type": {
+                "const": "DECIMAL"
+              },
+              "valueOriginal": {
+                "type": "string",
+                "pattern": "^[0-9]{1,6}(\\.[0-9]{1,6})?$"
+              },
+              "valueDecimal": {
+                "type": "string",
+                "pattern": "^[0-9]{1,6}(\\.[0-9]{1,6})?$"
+              },
+              "decimalScale": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 6
+              },
+              "unitOriginal": {
+                "const": null
+              },
+              "unitProfileDeclared": {
+                "const": null
+              }
+            }
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rawId",
+        "receiptId",
+        "messageId",
+        "status",
+        "mode",
+        "commandId",
+        "deviceSessionId",
+        "gatewayId",
+        "deviceId",
+        "assignmentId",
+        "assignmentGeneration",
+        "acquisitionSequence",
+        "payloadSha256",
+        "profileLockSha256",
+        "parseAttemptId",
+        "parserPackageVersion",
+        "parserManifestSha256",
+        "parserPackageSha256",
+        "mappingVersion",
+        "candidateSha256",
+        "deviceAssertedCapture",
+        "gatewayReceivedAtUtc",
+        "cloudReceivedAtUtc"
+      ],
+      "properties": {
+        "rawId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "receiptId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "status": {
+          "const": "FINAL"
+        },
+        "mode": {
+          "enum": [
+            "ON_DEMAND",
+            "UNSOLICITED"
+          ]
+        },
+        "commandId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "deviceSessionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "gatewayId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "deviceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "assignmentId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "assignmentGeneration": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,18}$"
+        },
+        "acquisitionSequence": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,18}$"
+        },
+        "payloadSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "profileLockSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "parseAttemptId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "parserPackageVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "parserManifestSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "parserPackageSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "mappingVersion": {
+          "const": "2.0.0"
+        },
+        "candidateSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "deviceAssertedCapture": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "provenance",
+                "valueUtc",
+                "precision"
+              ],
+              "properties": {
+                "provenance": {
+                  "const": "DEVICE_ASSERTED"
+                },
+                "valueUtc": {
+                  "type": "string",
+                  "format": "date-time",
+                  "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
+                },
+                "precision": {
+                  "const": "MILLISECOND"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "provenance",
+                "valueUtc",
+                "precision"
+              ],
+              "properties": {
+                "provenance": {
+                  "const": "UNAVAILABLE"
+                },
+                "valueUtc": {
+                  "const": null
+                },
+                "precision": {
+                  "const": null
+                }
+              }
+            }
+          ]
+        },
+        "gatewayReceivedAtUtc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
+        },
+        "cloudReceivedAtUtc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
+        }
+      }
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "disposition",
+        "evaluationId",
+        "evidenceSha256",
+        "policyId",
+        "policyVersion",
+        "evaluatorId",
+        "reasonCode",
+        "evaluatedAtUtc"
+      ],
+      "properties": {
+        "disposition": {
+          "const": "TECHNICALLY_ELIGIBLE"
+        },
+        "evaluationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "evidenceSha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "policyId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "policyVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "evaluatorId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "reasonCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "evaluatedAtUtc": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
+        }
+      }
+    }
+  }
+}

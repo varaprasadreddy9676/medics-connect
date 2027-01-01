@@ -51,6 +51,8 @@ internal sealed partial class ReviewStore
             decision.Reason, principal.Actor, review is null ? null : latest?.EvaluationId, review?.Approve,
             review?.ReasonCode, current, now);
         await InsertCaptureOutcomeAsync(tx, principal, input, outcome, ct);
+        if (outcome.Disposition == "ELIGIBLE")
+            await AppendEligibleCaptureAsync(tx, principal, input, outcome, ct);
         await AuditAsync(tx, principal, rawId, "CAPTURE_TECH_" + outcome.Disposition, ct);
         return CapturePolicyReply(input, outcome, 201);
     }

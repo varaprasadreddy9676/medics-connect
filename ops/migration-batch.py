@@ -5,11 +5,15 @@ from pathlib import Path
 
 MIGRATIONS = Path(__file__).resolve().parent.parent / "src/DeviceConnect.Infrastructure.Postgres/Migrations"
 FILES = ("001_ingress.sql", "002_parse.sql", "003_review.sql", "004_dispatch.sql")
-if sys.argv[1:] == ["--build-02"]:
+selection = sys.argv[1:]
+if selection in (["--build-02"], ["--build-03"]):
     FILES = (*FILES, "005_issuance.sql", "006_artifacts.sql", "007_ownership.sql",
-             "009_capture_commands.sql", "010_v2_parsing.sql", "011_enrollment.sql")
-elif sys.argv[1:]:
-    raise SystemExit("Usage: ./scripts/migrate.sh [--build-02]")
+             "009_capture_commands.sql", "010_v2_parsing.sql", "011_enrollment.sql", "012_capture_policy.sql",
+             "014_canonical_capture.sql")
+    if selection == ["--build-03"]:
+        FILES = (*FILES, "013_catalog.sql")
+elif selection:
+    raise SystemExit("Usage: ./scripts/migrate.sh [--build-02|--build-03]")
 print("""BEGIN;
 SELECT pg_advisory_xact_lock(43676, 6101);
 CREATE TABLE IF NOT EXISTS public.dc_schema_migration (

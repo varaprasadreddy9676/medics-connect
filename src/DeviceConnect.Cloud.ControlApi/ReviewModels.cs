@@ -41,7 +41,7 @@ internal sealed record ConsumerReceiptRequest(string SchemaVersion, string Event
 internal sealed record TokenActor(string Issuer, string Subject, string[] Scopes, Guid? Facility);
 internal sealed record Principal(Guid Tenant, Guid Facility, Guid Actor, string Kind, string[] Scopes, Guid? Destination);
 
-internal readonly record struct Reply(int Status, JsonElement? Payload, string? Code)
+internal readonly record struct Reply(int Status, JsonElement? Payload, string? Code, byte[]? ExactBody = null)
 {
     public static Reply Error(int status, string code) => new(status, null, code);
     public static Reply Body<T>(int status, T body) => new(status, JsonSerializer.SerializeToElement(body, WireJson.Options), null);

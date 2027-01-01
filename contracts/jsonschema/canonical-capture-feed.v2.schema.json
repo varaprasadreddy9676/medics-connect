@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Device Connect V2 destination-scoped result feed",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "items",
+    "nextCursor",
+    "hasMore"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "2.0"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "eventId",
+          "destinationId",
+          "cursor",
+          "eventType",
+          "resultId",
+          "revision",
+          "representationSha256",
+          "resourcePath",
+          "createdAtUtc"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "const": "2.0"
+          },
+          "eventId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "destinationId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "cursor": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,18}$"
+          },
+          "eventType": {
+            "const": "CAPTURE_RESULT_ELIGIBLE"
+          },
+          "resultId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          },
+          "revision": {
+            "const": 1
+          },
+          "representationSha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "resourcePath": {
+            "type": "string",
+            "pattern": "^/api/v2/results/[0-9a-f-]{36}/revisions/1$"
+          },
+          "createdAtUtc": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z$"
+          }
+        }
+      }
+    },
+    "nextCursor": {
+      "anyOf": [
+        {
+          "const": "0"
+        },
+        {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,18}$"
+        }
+      ]
+    },
+    "hasMore": {
+      "type": "boolean"
+    }
+  }
+}

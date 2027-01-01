@@ -77,6 +77,7 @@ internal static partial class ControlRoutes
         if (enableCapture)
         {
             MapCapturePolicy(scoped);
+            MapCanonicalCapture(scoped);
             scoped.MapPost("/v2/capture-commands", (HttpContext http, ReviewStore store, CaptureSigner signer, CancellationToken ct) =>
                 Write<RequestCaptureV2>(http, store, "capture:request", "HUMAN", true, request => request.IsValid(),
                     (tx, p, request, key) => ReviewStore.RequestCaptureAsync(tx, p, request, key, signer, ct), ct));
@@ -184,6 +185,8 @@ internal static partial class ControlRoutes
     private static IResult Format(HttpContext http, Reply reply)
     {
         OperationalMetrics.RecordResponse("control", reply.Status, reply.Code ?? "OK");
+        if (reply.ExactBody is { } canonical)
+            return Results.Bytes(canonical, "application/json");
         if (reply.Payload is { } payload)
             return Results.Json(payload, WireJson.Options, statusCode: reply.Status);
 

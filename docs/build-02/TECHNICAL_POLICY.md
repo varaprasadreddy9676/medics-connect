@@ -48,3 +48,23 @@ for conflicting source bytes and completed on-demand commands. A reviewer
 decision binds to one evaluation and a fresh check of original issuance,
 candidate and policy. Technical outcomes are append-only and their terminal
 decision is independent of any downstream release.
+
+## Destination evidence
+
+Migration 014 adds V2 immutable result and feed rows. An eligible technical
+evaluation writes the exact representation and its destination event in the
+same transaction. A rollback allocates no visible cursor. Concurrent commits
+use one sequence fence per tenant, facility and destination. V1 review,
+outbox, and receipt tables retain their versioned behavior.
+
+The approved destination client uses `results:read` for
+`GET /api/v2/result-feed?after=0&limit=50` and the exact returned
+`GET /api/v2/results/{resultId}/revisions/{revision}`. Persist the cursor
+with a durable consumer inbox before advancing. The representation digest
+covers the exact UTF-8 response bytes. The event means technically eligible.
+Transport and application outcomes are outside this V2 feed.
+
+The synthetic profile exports one ordered pair with its original decimal
+lexemes and decimal scale. The source supplies no unit in the approved V2
+fixture. Device-asserted time is separately labeled and may be absent.
+Corrected, preliminary and QC evidence remains held by the reference policy.

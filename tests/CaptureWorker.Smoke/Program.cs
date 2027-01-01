@@ -30,7 +30,7 @@ await Execute("""
     """);
 foreach (var migration in new[] { "001_ingress.sql", "002_parse.sql", "003_review.sql", "005_issuance.sql",
     "006_artifacts.sql", "007_ownership.sql", "009_capture_commands.sql", "010_v2_parsing.sql",
-    "012_capture_policy.sql" })
+    "012_capture_policy.sql", "014_canonical_capture.sql" })
     await Execute(await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, migration), ct));
 await Execute("GRANT dc_capture_worker TO capture_fixture_worker");
 
@@ -254,7 +254,10 @@ try
     Check(await Scalar("SELECT count(*) FROM dc.capture_technical_outcome WHERE disposition='ELIGIBLE'") is 3L,
         "exactly three immutable eligibility outcomes");
     Check(await Scalar("SELECT count(*) FROM dc.result_revision") is 0L, "parser has no results authority");
-    Check(await Scalar("SELECT count(*) FROM dc.outbox") is 0L, "parser has no delivery authority");
+    Check(await Scalar("SELECT count(*) FROM dc.outbox") is 0L, "V1 outbox remains unchanged");
+    Check(await Scalar("SELECT count(*) FROM dc.capture_result_revision") is 3L, "each eligible outcome created one V2 result");
+    Check(await Scalar("SELECT count(*) FROM dc.capture_result_event") is 3L, "each eligible outcome created one V2 event");
+    await policy.AssertCanonicalFeedAsync(first);
 
     try
     {
@@ -265,7 +268,7 @@ try
     {
     }
 
-    Console.WriteLine("PASS PostgreSQL DC2 ingress, independent gRPC parser, fenced leases, exact technical decisions and preserved holds.");
+    Console.WriteLine("PASS PostgreSQL DC2 ingress, independent gRPC parser, fenced leases, exact technical decisions, canonical evidence and preserved holds.");
 
     async Task<CaptureParsingLease> Claim(Guid raw)
     {

@@ -1,11 +1,15 @@
+using System.Text.Json;
 using DeviceConnect.Cloud.CaptureWorker;
+using DeviceConnect.Contracts;
 
 internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope scope, Guid actor, Guid device,
     string profile, string contextIssuer, Func<string, (string Name, object Value)[], Task> sql, CancellationToken ct)
 {
     private const string TokenIssuer = "https://id.test.invalid/realms/capture";
     private const string Subject = "synthetic-reviewer";
+    private const string Consumer = "synthetic-capture-consumer";
     private readonly Guid _destination = Guid.NewGuid();
+    private readonly Guid _foreignDestination = Guid.NewGuid();
     private readonly CaptureWorkerScope _foreign = new(Guid.NewGuid(), Guid.NewGuid());
     private TokenActor Human => new(TokenIssuer, Subject, ["technical:review", "technical:approve"], scope.FacilityId);
     private (string Name, object Value)[] Scope(params (string Name, object Value)[] values) =>
@@ -14,13 +18,19 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
     public Task InitializeAsync() => sql("""
         INSERT INTO dc.facility (tenant_id,facility_id) VALUES (@foreign_tenant,@foreign_facility);
         INSERT INTO dc.destination (tenant_id,facility_id,destination_id,enabled,idempotent,approved_origin,key_id)
-        VALUES (@tenant,@facility,@destination,true,true,'https://example.invalid/','synthetic-reference');
+        VALUES (@tenant,@facility,@destination,true,true,'https://example.invalid/','synthetic-reference'),
+            (@foreign_tenant,@foreign_facility,@foreign_destination,true,true,'https://example.invalid/','synthetic-reference');
         INSERT INTO dc.control_principal (tenant_id,facility_id,actor_id,issuer,subject,actor_kind,allowed_scopes)
         VALUES (@tenant,@facility,@actor,@issuer,@subject,'HUMAN',ARRAY['technical:review','technical:approve']),
             (@foreign_tenant,@foreign_facility,@foreign_actor,@issuer,@subject,'HUMAN',ARRAY['technical:review','technical:approve']);
+        INSERT INTO dc.control_principal (tenant_id,facility_id,actor_id,issuer,subject,actor_kind,allowed_scopes,destination_id)
+        VALUES (@tenant,@facility,@consumer_actor,@issuer,@consumer_subject,'DESTINATION_CLIENT',ARRAY['results:read'],@destination),
+            (@foreign_tenant,@foreign_facility,@foreign_consumer,@issuer,@consumer_subject,'DESTINATION_CLIENT',
+             ARRAY['results:read'],@foreign_destination);
         """, Scope(("foreign_tenant", _foreign.TenantId), ("foreign_facility", _foreign.FacilityId),
             ("foreign_actor", Guid.NewGuid()), ("destination", _destination), ("actor", actor), ("issuer", TokenIssuer),
-            ("subject", Subject)));
+            ("subject", Subject), ("foreign_destination", _foreignDestination), ("consumer_actor", Guid.NewGuid()),
+            ("foreign_consumer", Guid.NewGuid()), ("consumer_subject", Consumer)));
 
     public Task ApprovePolicyAsync(string mode) => sql("""
         INSERT INTO dc.capture_technical_policy
@@ -56,6 +66,44 @@ internal sealed class CapturePolicySmoke(ReviewStore store, CaptureWorkerScope s
             (tx, p) => ReviewStore.EvaluateCaptureAsync(tx, p, raw, "outside-scope", null, ct), ct);
         if (detail.Status != 404 || evaluate.Status != 404 || scopeDenied.Status != 403)
             throw new InvalidOperationException("V2 scoped technical review exposed an unauthorized resource.");
+    }
+
+    public async Task AssertCanonicalFeedAsync(Guid firstRaw)
+    {
+        var consumer = new TokenActor(TokenIssuer, Consumer, ["results:read"], scope.FacilityId);
+        Task<Reply> Feed(TokenActor identity, long after, int limit) => store.ScopedAsync(identity, "results:read",
+            "DESTINATION_CLIENT", (tx, p) => ReviewStore.ReadCaptureFeedAsync(tx, p, after, limit, ct), ct);
+        Task<Reply> Result(TokenActor identity, Guid id, int version) => store.ScopedAsync(identity, "results:read",
+            "DESTINATION_CLIENT", (tx, p) => ReviewStore.ReadCanonicalCaptureAsync(tx, p, id, version, ct), ct);
+
+        var firstPage = await Feed(consumer, 0, 1);
+        var head = firstPage.Payload?.Deserialize<CanonicalCaptureFeedV2>(WireJson.Options);
+        if (firstPage.Status != 200 || head is not { Items: [var first], HasMore: true, NextCursor: "1" } ||
+            first.DestinationId != _destination || first.Cursor != "1")
+            throw new InvalidOperationException("First canonical event cursor or route is incorrect.");
+
+        var tailPage = await Feed(consumer, 1, 10);
+        var tail = tailPage.Payload?.Deserialize<CanonicalCaptureFeedV2>(WireJson.Options);
+        if (tailPage.Status != 200 || tail is not { Items: [var second, var third], HasMore: false, NextCursor: "3" } ||
+            second.Cursor != "2" || third.Cursor != "3")
+            throw new InvalidOperationException("Canonical cursor skipped or duplicated an eligible event.");
+
+        var reply = await Result(consumer, first.ResultId, first.Revision);
+        var bytes = reply.ExactBody ?? throw new InvalidOperationException("Canonical bytes were not returned.");
+        var canonical = JsonSerializer.Deserialize<CanonicalCaptureV2>(bytes, WireJson.Options);
+        if (reply.Status != 200 || WireJson.Sha256(bytes) != first.RepresentationSha256 ||
+            canonical is not { Revision: 1, Source.Status: "FINAL", Decision.Disposition: "TECHNICALLY_ELIGIBLE" } ||
+            canonical.Source.RawId != firstRaw || canonical.Panel.Observations[1].ValueOriginal != "16.00" ||
+            canonical.Panel.Observations[1].DecimalScale != 2 || canonical.Panel.Observations[1].UnitOriginal is not null ||
+            (await Result(consumer, first.ResultId, 2)).Status != 404)
+            throw new InvalidOperationException("Canonical result lost original values, provenance, or exact revision.");
+
+        var foreign = consumer with { Facility = _foreign.FacilityId };
+        var foreignFeed = await Feed(foreign, 0, 10);
+        if (foreignFeed.Payload?.Deserialize<CanonicalCaptureFeedV2>(WireJson.Options)?.Items.Length != 0 ||
+            (await Result(foreign, first.ResultId, 1)).Status != 404 ||
+            (await Feed(consumer with { Scopes = [] }, 0, 10)).Status != 403)
+            throw new InvalidOperationException("Canonical result or feed escaped the destination grant.");
     }
 
     public static void ExpectOutcome(Reply reply, int status, string disposition, string reason)
