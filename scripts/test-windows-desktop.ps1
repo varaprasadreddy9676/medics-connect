@@ -5,6 +5,7 @@ param(
     [switch]$DisposableWindowsHost,
     [switch]$RequireDelegatedRole,
     [switch]$CaptureScreenshots,
+    [switch]$MeasureRefreshPerformance,
     [string]$SyntheticProvisioningPackage,
     [string]$UnusableClientPackage,
     [guid]$ExpectedCaptureCommand = [Guid]::Empty,
@@ -36,6 +37,20 @@ Add-Type -AssemblyName UIAutomationTypes
 $automation = [System.Windows.Automation.AutomationElement]
 $scope = [System.Windows.Automation.TreeScope]
 $root = $automation::RootElement
+$performanceFile = $null
+if ($MeasureRefreshPerformance) {
+    if (-not $DisposableWindowsHost -or $Lifecycle -or $ExpectedCaptureCommand -ne [Guid]::Empty -or
+        -not $SyntheticProvisioningPackage -or -not $UnusableClientPackage -or $env:GITHUB_ACTIONS -ne 'true' -or
+        -not $env:RUNNER_TEMP) {
+        throw 'Refresh timings are available only in the disposable hosted synthetic first-run probe.'
+    }
+    $runnerTemp = Get-Item -LiteralPath $env:RUNNER_TEMP
+    if (-not $runnerTemp.PSIsContainer -or ($runnerTemp.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'The runner timing directory is unavailable.'
+    }
+    $performanceFile = Join-Path $runnerTemp.FullName 'dc-wpf-refresh-timings.json'
+    if (Test-Path -LiteralPath $performanceFile) { throw 'Refresh timing evidence must be fresh.' }
+}
 $screenshotDirectory = $null
 if ($CaptureScreenshots) {
     if (-not $DisposableWindowsHost -or $Lifecycle -or $ExpectedCaptureCommand -ne [Guid]::Empty -or
@@ -127,6 +142,85 @@ function Invoke-DesktopButton {
     }
     if ($button.Current.IsOffscreen) { $button.SetFocus() }
     $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+function Measure-AuthenticatedRefresh {
+    param([Parameter(Mandatory)]$ScmStatus)
+
+    $sample = Find-DesktopElement -Id AuthenticatedStatusSample -Text 'Sampled at '
+    $window = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($ScmStatus)
+    while ($window -and $window.Current.ProcessId -eq $process.Id -and
+        $window.Current.ControlType -ne [System.Windows.Automation.ControlType]::Window) {
+        $window = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($window)
+    }
+    if (-not $window -or $window.Current.ProcessId -ne $process.Id -or $window.Current.Name -ne 'Device Connect') {
+        throw 'The measured WPF window does not belong to the disposable desktop process.'
+    }
+    $bounds = $window.Current.BoundingRectangle
+    if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) {
+        throw 'The measured WPF window has no visible bounds.'
+    }
+
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $marker = '^On-demand authenticated sample at (.+)$'
+    $previous = [DateTimeOffset]::MinValue
+    $timings = @(foreach ($index in 1..30) {
+        $button = Find-DesktopElement -Id RefreshStatus -RequireEnabled
+        if ($button.Current.IsOffscreen -or -not $button.Current.IsKeyboardFocusable) {
+            throw 'The measured Refresh action is not a visible keyboard-operable command.'
+        }
+        $invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+        $requested = [DateTimeOffset]::UtcNow
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        $invoke.Invoke()
+        $visibleMilliseconds = $null
+        do {
+            $state = $sample.Current
+            if (-not $state.IsOffscreen -and $state.Name.StartsWith('Sampled at ') -and $state.HelpText -match $marker) {
+                $stamp = [DateTimeOffset]::ParseExact($Matches[1], 'O', $culture)
+                $visibleSample = 'Sampled at ' + $stamp.ToLocalTime().ToString('HH:mm:ss.fff', $culture)
+                if ($stamp -ge $requested -and $stamp -gt $previous -and $state.Name -eq $visibleSample -and
+                    $ScmStatus.Current.Name -eq 'Local service reachable') {
+                    $visibleMilliseconds = $elapsed.Elapsed.TotalMilliseconds
+                    $previous = $stamp
+                    break
+                }
+            }
+            Start-Sleep -Milliseconds 10
+        } while ($elapsed.Elapsed.TotalSeconds -lt 5)
+        if ($null -eq $visibleMilliseconds) {
+            throw "Refresh invocation $index did not yield a distinct visible authenticated on-demand sample."
+        }
+        [Math]::Round($visibleMilliseconds, 3)
+    })
+
+    $warm = @($timings | Select-Object -Skip 1 | Sort-Object)
+    $report = [ordered]@{
+        schemaVersion = 1
+        workload = 'Synthetic Windows first-run development service, before assignment, without simulator or cloud traffic'
+        measurement = 'Visible authenticated WPF status sample observed by UI Automation after real Refresh Invoke'
+        observation = 'Monotonic elapsed time includes UI Automation overhead and 10 ms requested polling delays; the first invocation follows application startup and its initial automatic sample.'
+        windowsVersion = [Environment]::OSVersion.Version.ToString()
+        windowBoundsPixels = @{ width = [int]$bounds.Width; height = [int]$bounds.Height }
+        sampleCount = $timings.Count
+        warmSampleCount = $warm.Count
+        firstMs = $timings[0]
+        warmPercentileMethod = 'nearest-rank'
+        warmMs = @{
+            p50 = $warm[([int][Math]::Ceiling(0.50 * $warm.Count) - 1)]
+            p95 = $warm[([int][Math]::Ceiling(0.95 * $warm.Count) - 1)]
+            p99 = $warm[([int][Math]::Ceiling(0.99 * $warm.Count) - 1)]
+        }
+        samplesMs = $timings
+    }
+    $json = $report | ConvertTo-Json -Depth 4
+    $file = [IO.FileStream]::new($performanceFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+        $file.Write($bytes, 0, $bytes.Length)
+    }
+    finally { $file.Dispose() }
+    Write-Host 'Measured 30 distinct UI Automation Refresh invocations on the synthetic first-run service.'
 }
 
 function Invoke-ConfirmedMaintenance {
@@ -247,6 +341,10 @@ function Select-ProvisioningZip {
 
 try {
     $initialStatus = Find-DesktopElement -Id ScmStatus -Text 'Local service reachable'
+    if ($MeasureRefreshPerformance) {
+        Find-DesktopElement -Id AssignmentStatus -Text 'Assignment needed' | Out-Null
+        Measure-AuthenticatedRefresh -ScmStatus $initialStatus
+    }
     Save-WpfCheckpoint -Checkpoint '01-status' -Element $initialStatus
     Invoke-DesktopButton -Id RefreshStatus
     Write-Host 'WPF checkpoint: desktop presented authenticated local service status.'

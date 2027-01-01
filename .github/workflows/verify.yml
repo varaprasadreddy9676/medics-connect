@@ -9,7 +9,7 @@ on:
         description: Phase checks to execute
         type: choice
         default: all
-        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-operators, reference, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
+        options: [all, contracts, edge, windows, windows-desktop-first-run, windows-desktop-evidence, windows-refresh-perf, windows-operators, reference, edge-ingress-outage, load, build-02-reference, build-02-artifacts, wire-transport, build-03-web, web-navigation, windows-enrollment, build-04-direct-web, build-04-relay, build-04-receiver-web, relay-inbox-restore, build-05-studio-web, scale-smoke, scale-reference, spool-sizing, rollout-history, history-restore, deployment-plan, dependency-audit, remaining]
 permissions:
   contents: read
 jobs:
@@ -83,7 +83,7 @@ jobs:
           global-json-file: global.json
       - run: dotnet test tests/Edge.Tests -c Release -p:RestoreLockedMode=true --filter FullyQualifiedName~ReferenceTransportTests
   reference-e2e:
-    if: inputs.selection == '' || inputs.selection == 'all' || inputs.selection == 'reference' || inputs.selection == 'remaining' || inputs.selection == 'build-04-direct-web'
+    if: inputs.selection == '' || inputs.selection == 'all' || inputs.selection == 'reference' || inputs.selection == 'remaining' || inputs.selection == 'build-04-direct-web' || inputs.selection == 'edge-ingress-outage'
     name: Linux Device Connect reference stack
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -114,7 +114,7 @@ jobs:
           dotnet test tests/Plugin.Tests -c Release --no-restore --logger 'trx;LogFileName=parser.trx' --results-directory "$RUNNER_TEMP/dc-test"
           DC_PLUGIN_TEST_TRX="$RUNNER_TEMP/dc-test/parser.trx" ./scripts/package-parser.sh
       - name: Verify existing delivery contracts
-        if: inputs.selection != 'build-04-direct-web'
+        if: inputs.selection != 'build-04-direct-web' && inputs.selection != 'edge-ingress-outage'
         run: |
           dotnet restore tests/Delivery.Tests --locked-mode
           dotnet test tests/Delivery.Tests -c Release --no-restore
@@ -125,7 +125,7 @@ jobs:
           ./scripts/migrate.sh
           ./scripts/seed-demo.sh
       - name: Execute device to HIS with actual operator authentication
-        if: inputs.selection != 'build-04-direct-web'
+        if: inputs.selection != 'build-04-direct-web' && inputs.selection != 'edge-ingress-outage'
         run: |
           python3 ops/faults/setup.py
           ./ops/compose.sh -f compose.yaml -f ops/compose.faults.yaml up -d --build
@@ -136,8 +136,13 @@ jobs:
         run: |
           ./ops/compose.sh up -d --build
           ./scripts/demo-e2e.sh --automated --direct-workspace
+      - name: Stop and restore ingress and drain the restarted edge journal
+        if: inputs.selection == 'edge-ingress-outage'
+        run: |
+          ./ops/compose.sh up -d --build ingress
+          ./scripts/test-edge-ingress-outage.sh --fresh-synthetic
       - name: Exercise synthetic recovery and real mTLS ingest load
-        if: inputs.selection != 'build-04-direct-web'
+        if: inputs.selection != 'build-04-direct-web' && inputs.selection != 'edge-ingress-outage'
         run: |
           ./scripts/test-backup-restore.sh
           ./scripts/test-reference-load.sh
@@ -380,10 +385,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   windows-desktop-first-run:
-    if: inputs.selection == 'windows-desktop-first-run' || inputs.selection == 'windows-desktop-evidence'
+    if: inputs.selection == 'windows-desktop-first-run' || inputs.selection == 'windows-desktop-evidence' || inputs.selection == 'windows-refresh-perf'
     uses: ./.github/workflows/windows-desktop-first-run.yml
     with:
       capture_screenshots: ${{ inputs.selection == 'windows-desktop-evidence' }}
+      measure_refresh_performance: ${{ inputs.selection == 'windows-refresh-perf' }}
   windows-operators:
     name: Native Windows service operator and ordinary-user authorization
     if: inputs.selection == 'windows-operators'

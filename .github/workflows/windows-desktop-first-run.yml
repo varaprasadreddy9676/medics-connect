@@ -7,9 +7,16 @@ on:
         description: Upload validated synthetic WPF checkpoint screenshots
         type: boolean
         default: false
+      measure_refresh_performance:
+        description: Measure 30 native WPF Refresh actions on the disposable synthetic service
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       capture_screenshots:
+        type: boolean
+        default: false
+      measure_refresh_performance:
         type: boolean
         default: false
 
@@ -48,10 +55,27 @@ jobs:
         shell: pwsh
         env:
           CAPTURE_WPF_SCREENSHOTS: ${{ inputs.capture_screenshots }}
+          MEASURE_WPF_REFRESH: ${{ inputs.measure_refresh_performance }}
         run: |
           $capture = $env:CAPTURE_WPF_SCREENSHOTS -eq 'true'
-          ./scripts/test-windows-first-run.ps1 -DisposableWindowsHost -CaptureScreenshots:$capture -DesktopPath 'src/DeviceConnect.Desktop/bin/Release/net10.0-windows/DeviceConnect.Desktop.exe'
+          $measure = $env:MEASURE_WPF_REFRESH -eq 'true'
+          ./scripts/test-windows-first-run.ps1 -DisposableWindowsHost -CaptureScreenshots:$capture -MeasureRefreshPerformance:$measure -DesktopPath 'src/DeviceConnect.Desktop/bin/Release/net10.0-windows/DeviceConnect.Desktop.exe'
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value 'Native graphical signed assignment first-run passed on Windows Server 2025 with the development service. Installer, standard-user authorization, and live cloud/device checks are separate gates.'
+      - name: Report synthetic WPF Refresh latency
+        if: inputs.measure_refresh_performance
+        shell: pwsh
+        run: |
+          $report = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'dc-wpf-refresh-timings.json') -Raw | ConvertFrom-Json
+          if ($report.sampleCount -ne 30 -or $report.warmSampleCount -ne 29) { throw 'The Refresh latency report is incomplete.' }
+          $value = "Synthetic WPF Refresh, UI Automation Invoke to visible authenticated sample ($($report.sampleCount) actions). First $($report.firstMs) ms. Warm p50 $($report.warmMs.p50) ms, p95 $($report.warmMs.p95) ms, p99 $($report.warmMs.p99) ms. Windows $($report.windowsVersion), $($report.windowBoundsPixels.width) × $($report.windowBoundsPixels.height) px. Scope covers the unassigned development service and includes UI Automation polling."
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $value
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.measure_refresh_performance
+        with:
+          name: wpf-synthetic-refresh-timings
+          if-no-files-found: error
+          retention-days: 7
+          path: ${{ runner.temp }}/dc-wpf-refresh-timings.json
       - name: Require complete synthetic screenshot evidence
         if: inputs.capture_screenshots
         shell: pwsh

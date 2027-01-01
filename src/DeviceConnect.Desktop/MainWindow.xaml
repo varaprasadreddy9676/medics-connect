@@ -29,7 +29,7 @@
                                AutomationProperties.HeadingLevel="Level1" />
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Command="{Binding RefreshCommand}" Content="_Refresh" Margin="0,0,8,0"
+                    <Button Command="{Binding RefreshCommand}" CommandParameter="manual" Content="_Refresh" Margin="0,0,8,0"
                             AutomationProperties.Name="Refresh workstation status"
                             AutomationProperties.AutomationId="RefreshStatus" />
                     <Button Command="{Binding ExportDiagnosticsCommand}" Content="Save _diagnostics"
@@ -42,7 +42,9 @@
                     <TextBlock Text="{Binding ServiceStatus}" Style="{StaticResource Metric}"
                                AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="ScmStatus" />
                     <TextBlock Text="{Binding StatusDetail}" Style="{StaticResource Label}" Margin="0,6,0,0" />
-                    <TextBlock Text="{Binding Sample}" Style="{StaticResource Label}" Margin="0,10,0,0" />
+                    <TextBlock Text="{Binding Sample}" Style="{StaticResource Label}" Margin="0,10,0,0"
+                               AutomationProperties.AutomationId="AuthenticatedStatusSample"
+                               AutomationProperties.HelpText="{Binding SampleDetails}" />
                     <TextBlock Text="{Binding LocalResponse}" Style="{StaticResource Label}" Margin="0,4,0,0"
                                AutomationProperties.Name="Measured local status response" />
                 </StackPanel>

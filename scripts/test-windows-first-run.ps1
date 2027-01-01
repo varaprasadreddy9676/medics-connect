@@ -4,7 +4,8 @@ param(
     [switch]$DisposableWindowsHost,
     [Parameter(Mandatory)]
     [string]$DesktopPath,
-    [switch]$CaptureScreenshots
+    [switch]$CaptureScreenshots,
+    [switch]$MeasureRefreshPerformance
 )
 . (Join-Path $PSScriptRoot 'windows-service-common.ps1')
 Assert-ElevatedWindows
@@ -82,6 +83,7 @@ try {
         '-DesktopPath', $desktop, '-DisposableWindowsHost', '-SyntheticProvisioningPackage', $good,
         '-UnusableClientPackage', $bad)
     if ($CaptureScreenshots) { $probeArguments += '-CaptureScreenshots' }
+    if ($MeasureRefreshPerformance) { $probeArguments += '-MeasureRefreshPerformance' }
     & $windowsPowerShell @probeArguments
     if ($LASTEXITCODE -ne 0) { throw "The native graphical first-run probe failed with exit code $LASTEXITCODE." }
 }

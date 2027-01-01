@@ -37,6 +37,8 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial string Sample { get; private set; } = "Waiting for a service sample";
     [ObservableProperty]
+    public partial string SampleDetails { get; private set; } = "No current authenticated service sample.";
+    [ObservableProperty]
     public partial string Configuration { get; private set; } = Unmeasured;
     [ObservableProperty]
     public partial string Acquisition { get; private set; } = Unmeasured;
@@ -82,7 +84,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
     }
 
     [RelayCommand]
-    private async Task Refresh(CancellationToken cancellationToken)
+    private async Task Refresh(string? trigger, CancellationToken cancellationToken)
     {
         try
         {
@@ -98,7 +100,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
             LocalResponse = capture is null ? Unmeasured : $"{capture.ElapsedMs:N0} ms local round trip";
 
             if (capture is not null)
-                Apply(capture.Snapshot);
+                Apply(capture.Snapshot, trigger == "manual");
             else
                 ApplyOffline(observation);
 
@@ -171,14 +173,19 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void Apply(StatusSnapshot snapshot)
+    private void Apply(StatusSnapshot snapshot, bool manual)
     {
         lastValidSample = ParseTime(snapshot.SampledAtUtc);
         ServiceStatus = "Local service reachable";
         StatusDetail = snapshot.IssueCode.Length == 0
             ? $"Authenticated local status · Service {snapshot.ServiceVersion}"
             : $"Local issue · {snapshot.IssueCode.Replace('_', ' ')}";
-        Sample = lastValidSample is { } created ? $"Sampled at {DisplayTime(created)}" : "Sample time unavailable";
+        Sample = lastValidSample is { } created
+            ? $"Sampled at {created.ToLocalTime().ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)}"
+            : "Sample time unavailable";
+        SampleDetails = lastValidSample is { } verified
+            ? $"{(manual ? "On-demand" : "Automatic")} authenticated sample at {verified.ToString("O", CultureInfo.InvariantCulture)}"
+            : "No current authenticated service sample.";
         Configuration = snapshot.ConfigurationState switch
         {
             "BOUND" => "Signed synthetic assignment",
@@ -242,6 +249,7 @@ internal sealed partial class StatusViewModel : ObservableObject, IDisposable
         HasCaptureStatus = false;
         CaptureStatus = CaptureEvidence = CaptureSession = Unmeasured;
         Sample = lastValidSample is { } time ? $"Last available sample at {DisplayTime(time)}" : "No verified service sample";
+        SampleDetails = "No current authenticated service sample.";
         ServiceStatus = observation.Missing ? "Windows service not installed" : observation.State switch
         {
             ServiceControllerStatus.Stopped => "Windows service stopped",
