@@ -130,13 +130,14 @@ python3 -B ops/production/build-pilot-images.py --route relay --platform linux/a
   --builder site-builder --enrollment --operator --output /protected/device-connect-candidate
 ```
 
-The command exports OCI archives, requests build provenance and SBOM
-attestations, and writes `pilot-image-inventory.json` after every image
-exports. The inventory records the Git revision, platform, OCI digests and
-archive SHA-256 values. It builds from committed files and labels each image
-with the exact revision. Review the artifacts and use the approved signing
-and publication process before configuring registry digests for deployment.
-[Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker/)
+The command exports OCI archives from committed files. It verifies each image's
+platform and source revision label and checks that the SBOM and SLSA provenance
+statements reference that image's digest. After all exports pass, it writes
+`pilot-image-inventory.json` with the Git revision, platform, OCI digests and
+archive SHA-256 values. Review the artifacts and use the approved signing and
+publication process before configuring registry digests for deployment.
+[Docker OCI exporter](https://docs.docker.com/build/exporters/oci-docker)
+[Docker attestation storage](https://docs.docker.com/build/metadata/attestations/attestation-storage/)
 
 ## Render and launch in an approved site
 

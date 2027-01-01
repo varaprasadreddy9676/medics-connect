@@ -1,7 +1,12 @@
 """Check pilot build selection and local OCI export arguments without Docker."""
 import csv
+import hashlib
 import importlib.util
+import io
+import json
 from pathlib import Path
+import tarfile
+import tempfile
 from types import SimpleNamespace
 import unittest
 
@@ -33,6 +38,48 @@ class PilotImageBuildTests(unittest.TestCase):
             self.assertIn(f"org.opencontainers.image.revision={revision}", command)
             self.assertEqual(next(csv.reader([command[command.index("--output") + 1]])),
                              ["type=oci", f"dest={archive}"])
+
+
+    def test_archive_requires_bound_sbom_provenance_and_revision(self):
+        revision = "a" * 40
+        platform = {"os": "linux", "architecture": "amd64"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "fixture.oci.tar"
+            with tarfile.open(archive, "w") as tar:
+                def add(name, payload):
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(payload)
+                    tar.addfile(entry, io.BytesIO(payload))
+
+                def blob(document):
+                    payload = json.dumps(document).encode()
+                    digest = hashlib.sha256(payload).hexdigest()
+                    add("blobs/sha256/" + digest, payload)
+                    return {"digest": "sha256:" + digest, "size": len(payload)}
+
+                config = blob({**platform, "config": {"Labels": {"org.opencontainers.image.revision": revision}}})
+                image = {**blob({"config": config}), "platform": platform}
+                annotations = {"vnd.docker.reference.type": "attestation-manifest",
+                               "vnd.docker.reference.digest": image["digest"]}
+
+                def attestation(predicates):
+                    layers = [{**blob({"predicateType": predicate,
+                                       "subject": [{"digest": {"sha256": image["digest"][7:]}}]}),
+                               "mediaType": "application/vnd.in-toto+json",
+                               "annotations": {"in-toto.io/predicate-type": predicate}} for predicate in predicates]
+                    return {**blob({"layers": layers}), "annotations": annotations}
+
+                sbom = "https://spdx.dev/Document"
+                provenance = "https://slsa.dev/provenance/v0.2"
+                index = blob({"manifests": [image, attestation((sbom, provenance))]})
+                add("index.json", json.dumps({"manifests": [index]}).encode())
+
+            builder.verify_oci_image(archive, index["digest"], "linux/amd64", revision)
+            with self.assertRaisesRegex(ValueError, "requested platform and revision"):
+                builder.verify_oci_image(archive, index["digest"], "linux/amd64", "b" * 40)
+            with self.assertRaisesRegex(ValueError, "exported digest"):
+                builder.verify_oci_image(archive, "sha256:" + "b" * 64, "linux/amd64", revision)
 
 
 if __name__ == "__main__":
