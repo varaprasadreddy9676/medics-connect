@@ -179,7 +179,11 @@ internal static class InstallerStorage
 
     private static void RejectReparse(FileSystemInfo entry)
     {
-        if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+        entry.Refresh();
+        var attributes = entry.Attributes;
+        if (attributes == (FileAttributes)(-1))
+            throw new StoragePolicyException("PATH_NOT_FOUND");
+        if ((attributes & FileAttributes.ReparsePoint) != 0)
             throw new StoragePolicyException("REPARSE_PATH");
     }
     private sealed class StoragePolicyException(string code) : UnauthorizedAccessException
