@@ -6,6 +6,7 @@ param(
     [ValidatePattern('^[a-fA-F0-9]{40}$')]
     [string]$SigningCertificateThumbprint,
     [string]$SigningTool,
+    [switch]$RequireTrustedSigning,
     [Parameter(Mandatory)]
     [string]$AssignmentAuthorityCertificate
 )
@@ -20,14 +21,25 @@ if ($SigningCertificateThumbprint -and (-not $SigningTool -or
     throw 'Provide an authorized Windows SDK signtool.exe path for the specified signing certificate.'
 }
 if ($SigningTool -and -not $SigningCertificateThumbprint) { throw 'A signing certificate must be selected explicitly.' }
+if ($RequireTrustedSigning -and -not $SigningCertificateThumbprint) {
+    throw 'Provide the approved Authenticode signing identity for a pilot candidate.'
+}
+$msiVersion = [version]$Version
+if ($msiVersion.Major -gt 255 -or $msiVersion.Minor -gt 255 -or $msiVersion.Build -gt 65535) {
+    throw 'Use a Windows Installer version within the supported component ranges.'
+}
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 $release = Join-Path $output $Version
+if (Test-Path -LiteralPath $release) {
+    throw 'Use an unused release version or output directory to preserve previous installer artifacts.'
+}
+$packageStage = Join-Path $output ('.building-' + [Guid]::NewGuid().ToString('N'))
 $stage = Join-Path $repo ('artifacts/windows/installer-build/' + [Guid]::NewGuid().ToString('N'))
 $edge = Join-Path $stage 'edge'
 $desktop = Join-Path $stage 'desktop'
 $desktopBuild = Join-Path $stage 'desktop-build'
-[IO.Directory]::CreateDirectory($release) | Out-Null
+[IO.Directory]::CreateDirectory($packageStage) | Out-Null
 
 $sign = @()
 if ($SigningCertificateThumbprint) {
@@ -67,19 +79,20 @@ try {
     $bundleProject = 'installer/wix/Bundle/DeviceConnectSetup.wixproj'
     Invoke-DotNet @('restore', $msiProject, '--locked-mode')
     Invoke-DotNet @('restore', $bundleProject, '--locked-mode')
-    $msiArgs = @('build', $msiProject, '-c', 'Release', '--no-restore', "-p:OutputPath=$release",
+    $msiArgs = @('build', $msiProject, '-c', 'Release', '--no-restore', "-p:OutputPath=$packageStage",
         "-p:EdgePublish=$edge", "-p:DesktopPublish=$desktop", "-p:DeviceConnectVersion=$Version") + $sign
     Invoke-DotNet $msiArgs
-    $msi = (Resolve-Path -LiteralPath (Join-Path $release 'DeviceConnect.msi')).Path
-    $bundleArgs = @('build', $bundleProject, '-c', 'Release', '--no-restore', "-p:OutputPath=$release",
+    $msi = (Resolve-Path -LiteralPath (Join-Path $packageStage 'DeviceConnect.msi')).Path
+    $bundleArgs = @('build', $bundleProject, '-c', 'Release', '--no-restore', "-p:OutputPath=$packageStage",
         "-p:DeviceConnectMsi=$msi", "-p:DeviceConnectVersion=$Version") + $sign
     Invoke-DotNet $bundleArgs
-    $bundle = (Resolve-Path -LiteralPath (Join-Path $release 'DeviceConnectSetup.exe')).Path
+    $bundle = (Resolve-Path -LiteralPath (Join-Path $packageStage 'DeviceConnectSetup.exe')).Path
 
     $inventory = foreach ($artifact in @($msi, $bundle)) {
         $signature = Get-AuthenticodeSignature -LiteralPath $artifact
         if ($SigningCertificateThumbprint -and (-not $signature.SignerCertificate -or
-                $signature.SignerCertificate.Thumbprint -ne $SigningCertificateThumbprint)) {
+                $signature.SignerCertificate.Thumbprint -ine $SigningCertificateThumbprint -or
+                ($RequireTrustedSigning -and $signature.Status -ne 'Valid'))) {
             throw 'An expected Authenticode signature was not emitted.'
         }
         [ordered]@{
@@ -87,15 +100,20 @@ try {
             byteLength = (Get-Item -LiteralPath $artifact).Length
             sha256 = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
             authenticodeStatus = $signature.Status.ToString()
+            signerThumbprint = if ($signature.SignerCertificate) { $signature.SignerCertificate.Thumbprint } else { $null }
         }
     }
     $manifest = [ordered]@{
         version = $Version
         platform = 'win-x64'
-        channel = 'development'
+        channel = if ($RequireTrustedSigning) { 'pilot-candidate' } else { 'development' }
         artifacts = @($inventory)
     }
-    $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $release 'installer-manifest.json')
-    Write-Host "Device Connect development installer artifacts are available in $release."
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $packageStage 'installer-manifest.json')
+    [IO.Directory]::Move($packageStage, $release)
+    Write-Host "Device Connect $($manifest.channel) installer artifacts are available in $release."
 }
-finally { Pop-Location }
+finally {
+    Pop-Location
+    if (Test-Path -LiteralPath $packageStage) { Remove-Item -LiteralPath $packageStage -Recurse -Force }
+}
